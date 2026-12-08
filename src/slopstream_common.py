@@ -35,6 +35,19 @@ BUTTON_LABELS = {
 # How long the copy button shows its "copied" label.
 COPIED_FEEDBACK_MILLISECONDS = 1500
 
+# Tabs shown by every user interface, in display order. Each interface picks its own tab.
+TABS = ("player", "playlist", "playlists", "file_browse")
+TAB_LABELS = {
+    "player": "player",
+    "playlist": "playlist",
+    "playlists": "playlists",
+    "file_browse": "file browse",
+}
+# What the tabs that are not implemented yet show under the application image.
+PLAYLIST_NONE_SELECTED_TEXT = "no playlist selected"
+PLAYLISTS_NONE_TEXT = "no playlists"
+UNIMPLEMENTED_TEXT = "unimplemented"
+
 # Dark mode colors shared by every user interface: blue text on a black background.
 COLORS = {
     "background": "#000000",
@@ -87,6 +100,7 @@ class PlayerStatus:
     position_monotonic_seconds: float = 0.0  # time.monotonic() seconds when position_seconds was measured
     duration_seconds: float | None = None  # seconds; None when unknown
     web_url: str = ""  # address that opens a new web interface; "" when there is none
+    app_status: str = ""  # application-wide status line shown right of the version
 
     def current_position_seconds(self) -> float:
         """Seconds into the media right now."""
@@ -127,6 +141,15 @@ class PlayerStatus:
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),
             "active_control": ACTIVE_CONTROL_FOR_STATE.get(self.state, ""),
+            "app_status_text": self.app_status,
+            "tabs": list(TABS),
+            "tab_labels": dict(TAB_LABELS),
+            # Text for the tabs that only show a message under the application image.
+            "tab_messages": {
+                "playlist": PLAYLIST_NONE_SELECTED_TEXT,
+                "playlists": PLAYLISTS_NONE_TEXT,
+                "file_browse": UNIMPLEMENTED_TEXT,
+            },
         }
 
 

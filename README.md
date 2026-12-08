@@ -14,6 +14,7 @@ time.
 ## Requirements
 
 - Python 3.10 or newer with tkinter (desktop interface)
+- POSIX `fcntl` file locking for configuration access
 - `ffplay` and `ffprobe` (FFmpeg) on `PATH`
 - Pillow (`pip install Pillow`) to show the application image in the desktop
   interface; without it the desktop interface runs without the image
@@ -21,28 +22,67 @@ time.
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--no-gui] [--no-web]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS] [--no-gui] [--no-web]
 ```
 
-- Media directories: `./media/` if present, plus every `--mediadir DIR` (may be
-  repeated). The first media file of the first media directory is opened in the
-  stopped state.
+- Media directories: `./media/` if present, followed by configured directories
+  and every `--mediadir DIR` (may be repeated). Duplicate paths are skipped.
+  The first media file of the first media directory is opened stopped.
 - Web interface: `http://<host>:61616/` on all network interfaces (`--port` to change).
 - Desktop interface: 640x480 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
   `--no-web` runs desktop only, and both together just exit.
 - When every interface is closed (desktop window closed and no browser
   connected), playing media pauses; stopped or paused media stays as it is. If
-  no interface returns within one minute, the player stops and slopstream
+  no interface returns within one minute by default, the player stops and slopstream
   exits. With `--no-web` nothing can return, so closing the desktop window
   stops the player and exits at once.
 
+### Configuration
+
+Startup creates `./data/slopstream_config.json` if it does not exist, even when
+both interfaces are disabled. The initial values are:
+
+```json
+{
+  "default_port": 61616,
+  "default_width_pixels": 640,
+  "default_height_pixels": 480,
+  "media_directories": ["./media"],
+  "reconnect_timeout_seconds": 60.0
+}
+```
+
+Relative media paths are relative to the current working directory. `./media`
+is always searched first if present, even if omitted from `media_directories`.
+`--port`, `--size`, and `--reconnect-timeout` override the corresponding
+settings for that run; `--mediadir` adds directories. Command-line options
+never modify the configuration, including when it is first created. Invalid
+or unreadable configuration stops startup with an error.
+
+Instances coordinate configuration creation and reads with an advisory lock
+on `slopstream_config.json.lock`; creation uses an atomic rename. Programs
+editing the file while slopstream runs must acquire the same sidecar lock
+before reading or writing it. The lock file must not be deleted while any
+instance is running.
+
 Both interfaces show the same lines: application name with the web address,
-copy, quit and quit all at its right, then the application image
-(`src/slopstream.jpeg`), then media name, full path, player controls (play,
-pause, stop) and status at the bottom of the window just above the version on
-the bottom line. The image fills the space between, shrinking with the window
-and never growing past its own size.
+copy, quit and quit all at its right; then the tabs and an outlined panel with
+the selected tab; then the bottom line with the version and, in the space to
+its right, the application status line. Each interface picks its own tab.
+
+- **player**: the application image (`src/slopstream.jpeg`), then media name,
+  full path, player controls (play, pause, stop) and player status at the
+  bottom of the panel.
+- **playlist**: the image and "no playlist selected" (not implemented yet).
+- **playlists**: the image and "no playlists" (not implemented yet).
+- **file browse**: the image and "unimplemented" (not implemented yet).
+
+The image fills the space left in the panel, shrinking with the window and
+never growing past its own size. The application status line shows which
+interfaces are open, application-wide messages (such as no media found), the
+reason when slopstream exits, and a browser's own news (disconnected, closed,
+copy failed).
 Both interfaces use dark mode: blue text on a black background, with the
 shared colors in `COLORS` in `src/slopstream_common.py`.
 
@@ -90,6 +130,7 @@ application. The source is in `src/`, one module per thread or job:
 | `slopstream.py` | main application: command line, startup and shutdown |
 | `slopstream_version.py` | `__version__`, the single version source |
 | `slopstream_common.py` | shared names, constants, `PlayerStatus`, application image lookup |
+| `slopstream_config.py` | data directory, locked configuration creation and loading |
 | `slopstream.jpeg` | the application image, shown by every interface |
 | `slopstream_media.py` | media directories and media file discovery |
 | `slopstream_backend.py` | `MediaPlayerInterface` and the media type backends |
@@ -104,9 +145,12 @@ application. The source is in `src/`, one module per thread or job:
 **`PlayerStatus`** (`slopstream_common`) is the immutable snapshot that travels
 up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `paused`), `media_name`, `media_path`, `media_id`, `message`,
-`position_seconds`, `position_monotonic_seconds`, `duration_seconds` and
-`web_url`. `to_dict()` returns everything an interface renders, so every
-interface shows the same thing; the web interface sends it as JSON.
+`position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
+`web_url` and `app_status` (the application status line). `message` belongs
+to the player; the control center stamps `web_url` and `app_status`.
+`to_dict()` returns everything an interface renders, including the tabs and
+their messages, so every interface shows the same thing; the web interface
+sends it as JSON.
 
 **`MediaPlayerInterface`** (`slopstream_backend`) is the player interface
 shared by the generic player and every media type backend:
@@ -146,8 +190,9 @@ queue work, so every interface thread may call them.
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |
 | lifecycle | `start()`, `shutdown()`, `wait_for_exit()`, `exit_requested()`, `add_exit_listener(listener)` |
 
-Status listeners and exit listeners are called on the control thread and must
-not block.
+`report(message)` puts a message on the application status line of every
+interface. Status listeners and exit listeners are called on the control
+thread and must not block.
 
 **`DesktopUI(control, width_pixels, height_pixels)`** (`slopstream_desktop`)
 must be created and run on the main thread. `run()` shows the window until it

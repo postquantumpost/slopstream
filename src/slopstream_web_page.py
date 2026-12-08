@@ -16,32 +16,48 @@ WEB_PAGE = """<!DOCTYPE html>
   #header { display: flex; align-items: center; gap: 6px; }
   #app_name { font-size: 2em; font-weight: bold; margin-right: auto; }
   #web_url { overflow-wrap: anywhere; }
+  #tab_bar { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  /* The outlined panel holds the selected tab's page and takes the space left over. */
+  #tab_panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; padding: 8px;
+    border: 1px solid var(--button_border); }
+  .tab_page { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  .tab_page[hidden] { display: none; }
+  .tab_message { margin-top: 8px; overflow-wrap: anywhere; }
   #media_name { font-size: 1.4em; font-weight: bold; margin-top: 8px; overflow-wrap: anywhere; }
   #media_path { overflow-wrap: anywhere; }
   #controls { margin-top: 10px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
   button:hover:enabled { background: var(--button_hover_background); }
-  button:disabled, #controls button.active:disabled { color: var(--disabled_text); border-color: var(--disabled_text);
+  button:disabled, button.active:disabled { color: var(--disabled_text); border-color: var(--disabled_text);
     background: var(--button_background); }
   #controls button { min-width: 6.5em; margin-right: 6px; }
-  #controls button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: var(--button_active_background); }
+  button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: var(--button_active_background); }
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
   /* The application image takes the space left over, pushing the lines below to the bottom. */
-  #image_area { flex: 1 1 0; min-height: 0; margin-top: 8px; }
-  #app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
+  .image_area { flex: 1 1 0; min-height: 0; }
+  .app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
+  /* The bottom line: the version, then the application-wide status in the space to its right. */
+  #bottom_line { display: flex; gap: 16px; margin-top: 6px; }
+  #version_text { flex: none; white-space: nowrap; }
+  #app_status_text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
 <div id="header"><div id="app_name">slopstream</div><a id="web_url" target="_blank" rel="noopener"></a>
 <button id="copy_url" hidden></button></div>
-<div id="image_area"><img id="app_image" src="/slopstream.jpeg" alt="slopstream"
+<div id="tab_bar"></div>
+<div id="tab_panel">
+<div class="tab_page" id="page_player" data-tab="player">
+<div class="image_area"><img class="app_image" src="/slopstream.jpeg" alt="slopstream"
  onerror="this.hidden = true"></div>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="controls"></div>
 <div id="status_text"></div>
-<div id="version_text"></div>
+</div>
+</div>
+<div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
 <audio id="player" preload="auto"></audio>
 <script>
 "use strict";
@@ -54,17 +70,67 @@ let latest = null;
 let loadedMediaUrl = "";
 let audioBlocked = false;  // the browser refused to start audio without a user gesture
 let closedMessage = "";  // set once this web interface is closed
+let localAppMessage = "";  // this browser's own news for the application status line
+let selectedTab = "";  // each web interface picks its own tab
 let copyFeedbackTimer = null;  // restores the copy button label after a copy
 
+// The player status line inside the player tab, and the application status line at the bottom.
 function renderStatusText() {
-  if (closedMessage) {
-    byId("status_text").textContent = closedMessage;
-    return;
+  if (latest && !closedMessage) {
+    byId("status_text").textContent = audioBlocked
+      ? latest.status_text + " \\u2014 click anywhere to hear it in this browser"
+      : latest.status_text;
   }
-  if (!latest) { return; }
-  byId("status_text").textContent = audioBlocked
-    ? latest.status_text + " \\u2014 click anywhere to hear it in this browser"
-    : latest.status_text;
+  byId("app_status_text").textContent = closedMessage || localAppMessage || (latest ? latest.app_status_text : "");
+}
+
+// A page for a tab that shows only the application image and a message.
+function makeMessagePage(tab) {
+  const page = document.createElement("div");
+  page.className = "tab_page";
+  page.id = "page_" + tab;
+  page.dataset.tab = tab;
+  const imageArea = document.createElement("div");
+  imageArea.className = "image_area";
+  const image = document.createElement("img");
+  image.className = "app_image";
+  image.src = "/slopstream.jpeg";
+  image.alt = "slopstream";
+  image.onerror = () => { image.hidden = true; };
+  imageArea.appendChild(image);
+  const message = document.createElement("div");
+  message.className = "tab_message";
+  page.append(imageArea, message);
+  return page;
+}
+
+function renderTabs(s) {
+  const bar = byId("tab_bar");
+  const key = s.tabs.join(",");
+  if (bar.dataset.tabs !== key) {
+    bar.dataset.tabs = key;
+    bar.replaceChildren();
+    for (const tab of s.tabs) {
+      const button = document.createElement("button");
+      button.textContent = s.tab_labels[tab] || tab;
+      button.dataset.tab = tab;
+      button.addEventListener("click", () => selectTab(tab));
+      bar.appendChild(button);
+      if (!byId("page_" + tab)) { byId("tab_panel").appendChild(makeMessagePage(tab)); }
+    }
+    if (!s.tabs.includes(selectedTab)) { selectedTab = s.tabs[0]; }
+  }
+  for (const [tab, text] of Object.entries(s.tab_messages)) {
+    const message = document.querySelector("#page_" + tab + " .tab_message");
+    if (message) { message.textContent = text; }
+  }
+  selectTab(selectedTab);
+}
+
+function selectTab(tab) {
+  selectedTab = tab;
+  for (const page of byId("tab_panel").children) { page.hidden = page.dataset.tab !== tab; }
+  for (const button of byId("tab_bar").children) { button.classList.toggle("active", button.dataset.tab === tab); }
 }
 
 // Create the buttons for actions inside container, keeping keepFirst children in place.
@@ -85,6 +151,7 @@ function renderButtons(container, actions, labels, onClick, keepFirst) {
 function render(s) {
   if (closedMessage) { return; }
   latest = s;
+  localAppMessage = "";
   byId("app_name").textContent = s.app_name;
   byId("media_name").textContent = s.display_media_name;
   byId("media_path").textContent = s.display_media_path;
@@ -99,6 +166,7 @@ function render(s) {
   copyUrl.hidden = !s.web_url;
   if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
   renderButtons(byId("header"), s.interface_controls, s.button_labels, interfaceAction, 3);
+  renderTabs(s);
   const controls = byId("controls");
   renderButtons(controls, s.controls, s.button_labels, perform, 0);
   for (const button of controls.children) {
@@ -201,11 +269,13 @@ function copyWebUrl() {
   const showResult = (ok) => {
     const copyUrl = byId("copy_url");
     copyUrl.textContent = ok ? latest.button_labels.copied : latest.button_labels.copy_url;
-    if (!ok) { byId("status_text").textContent = "copy failed \u2014 the browser keeps its clipboard closed"; }
+    if (!ok) { localAppMessage = "copy failed \u2014 the browser keeps its clipboard closed"; }
+    renderStatusText();
     clearTimeout(copyFeedbackTimer);
     copyFeedbackTimer = setTimeout(() => {
       copyFeedbackTimer = null;
       copyUrl.textContent = latest.button_labels.copy_url;
+      if (localAppMessage.startsWith("copy failed")) { localAppMessage = ""; }
       renderStatusText();
     }, COPIED_FEEDBACK_MILLISECONDS);
   };
@@ -221,7 +291,10 @@ const events = new EventSource("/api/events");
 events.onmessage = (event) => render(JSON.parse(event.data));
 events.addEventListener("close", () => closeInterface("slopstream has exited"));
 events.onerror = () => {
-  if (!closedMessage) { byId("status_text").textContent = "disconnected \\u2014 reconnecting"; }
+  if (!closedMessage) {
+    localAppMessage = "disconnected \\u2014 reconnecting";
+    renderStatusText();
+  }
 };
 </script>
 </body>

@@ -14,6 +14,8 @@ from slopstream_common import (
     CONTROL_ACTIONS,
     COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
+    TAB_LABELS,
+    TABS,
     PlayerStatus,
     find_app_image,
     log,
@@ -102,29 +104,54 @@ class DesktopUI:
         self._copy_button = tk.Button(header, text=BUTTON_LABELS["copy_url"], command=self._copy_web_url)
         self._copy_feedback_job: str | None = None
 
-        # The application image takes the space left over, pushing the lines below to the bottom.
-        image_area = tk.Frame(frame, width=1, height=1)
-        image_area.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
-        image_area.pack_propagate(False)  # sized by the window, not by the image inside it
-        frame.rowconfigure(1, weight=1)
-        self._image_label = tk.Label(image_area)
-        self._image_label.place(relx=0.5, rely=0.5, anchor="center")
+        # One tab button per tab; each selects the page shown inside the outlined panel.
+        tab_bar = tk.Frame(frame)
+        tab_bar.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self._tab_buttons: dict[str, object] = {}
+        for tab in TABS:
+            button = tk.Button(tab_bar, text=TAB_LABELS[tab], command=lambda t=tab: self._select_tab(t))
+            button.pack(side=tk.LEFT, padx=(0, 4))
+            self._tab_buttons[tab] = button
+        border = COLORS["button_border"]
+        panel = tk.Frame(frame, padx=8, pady=8, highlightthickness=1, highlightbackground=border, highlightcolor=border)
+        panel.grid(row=2, column=0, sticky="nsew")
+        frame.rowconfigure(2, weight=1)
+        panel.rowconfigure(0, weight=1)
+        panel.columnconfigure(0, weight=1)
+        # Every page fills the panel; the selected one is raised above the others.
+        self._tab_pages: dict[str, object] = {}
+        for tab in TABS:
+            page = tk.Frame(panel)
+            page.grid(row=0, column=0, sticky="nsew")
+            page.columnconfigure(0, weight=1)
+            page.rowconfigure(0, weight=1)
+            self._tab_pages[tab] = page
+
+        # Each page starts with the application image, which takes the space left over
+        # and pushes the lines below it to the bottom of the page.
         self._image_source = self._load_app_image()
-        self._image_photo: object | None = None  # keeps the shown Tk image alive
+        self._image_labels: dict[object, object] = {}  # image area -> the label showing the image in it
+        self._image_area_sizes_pixels: dict[object, tuple[int, int]] = {}
+        self._image_photos: dict[tuple[int, int], object] = {}  # Tk images by size, kept alive while shown
         self._image_resize_job: str | None = None
-        self._image_area_size_pixels = (0, 0)
-        if self._image_source is not None:
-            image_area.bind("<Configure>", self._on_image_area_configure)
+        for page in self._tab_pages.values():
+            image_area = tk.Frame(page, width=1, height=1)
+            image_area.grid(row=0, column=0, sticky="nsew")
+            image_area.pack_propagate(False)  # sized by the page, not by the image inside it
+            image_label = tk.Label(image_area)
+            image_label.place(relx=0.5, rely=0.5, anchor="center")
+            self._image_labels[image_area] = image_label
+            if self._image_source is not None:
+                image_area.bind("<Configure>", lambda event, area=image_area: self._on_image_area_configure(area, event))
 
-        self._name_label = tk.Label(frame, font=name_font, anchor="w", justify="left")
-        self._name_label.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        self._path_label = tk.Label(frame, anchor="w", justify="left")
-        self._path_label.grid(row=3, column=0, sticky="ew")
-        for label in (self._name_label, self._path_label):
-            label.bind("<Configure>", lambda event, widget=label: widget.configure(wraplength=event.width))
+        player_page = self._tab_pages["player"]
+        self._name_label = tk.Label(player_page, font=name_font, anchor="w", justify="left")
+        self._name_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self._path_label = tk.Label(player_page, anchor="w", justify="left")
+        self._path_label.grid(row=2, column=0, sticky="ew")
 
-        controls = tk.Frame(frame)
-        controls.grid(row=4, column=0, sticky="w", pady=(10, 0))
+        controls = tk.Frame(player_page)
+        controls.grid(row=3, column=0, sticky="w", pady=(10, 0))
         for action in CONTROL_ACTIONS:
             button = tk.Button(
                 controls, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
@@ -132,11 +159,29 @@ class DesktopUI:
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
 
-        self._status_label = tk.Label(frame, anchor="w", justify="left")
-        self._status_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
-        self._status_label.bind("<Configure>", lambda event: self._status_label.configure(wraplength=event.width))
-        self._version_label = tk.Label(frame, text=f"version {__version__}", anchor="w")
-        self._version_label.grid(row=6, column=0, sticky="ew")
+        self._status_label = tk.Label(player_page, anchor="w", justify="left")
+        self._status_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+
+        self._tab_message_labels: dict[str, object] = {}
+        for tab, page in self._tab_pages.items():
+            if tab != "player":
+                label = tk.Label(page, anchor="w", justify="left")
+                label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+                self._tab_message_labels[tab] = label
+
+        # The bottom line: the version, then the application-wide status in the space to its right.
+        bottom_line = tk.Frame(frame)
+        bottom_line.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        self._version_label = tk.Label(bottom_line, text=f"version {__version__}", anchor="nw")
+        self._version_label.pack(side=tk.LEFT, anchor="n")
+        self._app_status_label = tk.Label(bottom_line, anchor="w", justify="left")
+        self._app_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(16, 0))
+
+        for label in (self._name_label, self._path_label, self._status_label, self._app_status_label,
+                      *self._tab_message_labels.values()):
+            label.bind("<Configure>", lambda event, widget=label: widget.configure(wraplength=event.width))
+        self._selected_tab = ""
+        self._select_tab(TABS[0])
 
         control.add_listener(self._on_status)
 
@@ -159,30 +204,40 @@ class DesktopUI:
             log.warning("The picture will not load / its bytes are tangled and torn / (%s)", error)
             return None
 
-    def _on_image_area_configure(self, event: object) -> None:
-        self._image_area_size_pixels = (event.width, event.height)
+    def _on_image_area_configure(self, area: object, event: object) -> None:
+        self._image_area_sizes_pixels[area] = (event.width, event.height)
         if self._image_resize_job is not None:
             self._root.after_cancel(self._image_resize_job)
-        self._image_resize_job = self._root.after(IMAGE_RESIZE_DELAY_MILLISECONDS, self._show_image)
+        self._image_resize_job = self._root.after(IMAGE_RESIZE_DELAY_MILLISECONDS, self._show_images)
 
-    def _show_image(self) -> None:
-        """Fit the image inside its area, keeping its proportions and never enlarging it."""
+    def _show_images(self) -> None:
+        """Fit the image inside each area, keeping its proportions and never enlarging it."""
         from PIL import Image, ImageTk
 
         self._image_resize_job = None
-        area_width_pixels, area_height_pixels = self._image_area_size_pixels
         image_width_pixels, image_height_pixels = self._image_source.size
-        scale = min(1.0, area_width_pixels / image_width_pixels, area_height_pixels / image_height_pixels)
-        width_pixels = max(1, int(image_width_pixels * scale))
-        height_pixels = max(1, int(image_height_pixels * scale))
-        if self._image_photo is not None and (self._image_photo.width(), self._image_photo.height()) == (
-            width_pixels,
-            height_pixels,
-        ):
-            return
-        resized = self._image_source.resize((width_pixels, height_pixels), Image.LANCZOS)
-        self._image_photo = ImageTk.PhotoImage(resized, master=self._root)
-        self._image_label.configure(image=self._image_photo)
+        photos: dict[tuple[int, int], object] = {}
+        for area, (area_width_pixels, area_height_pixels) in self._image_area_sizes_pixels.items():
+            scale = min(1.0, area_width_pixels / image_width_pixels, area_height_pixels / image_height_pixels)
+            size_pixels = (max(1, int(image_width_pixels * scale)), max(1, int(image_height_pixels * scale)))
+            photo = photos.get(size_pixels) or self._image_photos.get(size_pixels)
+            if photo is None:
+                resized = self._image_source.resize(size_pixels, Image.LANCZOS)
+                photo = ImageTk.PhotoImage(resized, master=self._root)
+            photos[size_pixels] = photo
+            self._image_labels[area].configure(image=photo)
+        self._image_photos = photos  # pages share a size, so usually this is one image
+
+    def _select_tab(self, tab: str) -> None:
+        """Show one tab's page; the choice belongs to this interface alone."""
+        self._selected_tab = tab
+        self._tab_pages[tab].tkraise()
+        for name, button in self._tab_buttons.items():
+            selected = name == tab
+            button.configure(
+                relief=self._tk.SUNKEN if selected else self._tk.RAISED,
+                background=COLORS["button_active_background" if selected else "button_background"],
+            )
 
     def request_quit(self) -> None:
         """Thread-safe request to close the window."""
@@ -240,6 +295,9 @@ class DesktopUI:
         self._name_label.configure(text=view["display_media_name"])
         self._path_label.configure(text=view["display_media_path"])
         self._status_label.configure(text=view["status_text"])
+        self._app_status_label.configure(text=view["app_status_text"])
+        for tab, label in self._tab_message_labels.items():
+            label.configure(text=view["tab_messages"][tab])
         for action, button in self._buttons.items():
             active = action == view["active_control"]
             button.configure(

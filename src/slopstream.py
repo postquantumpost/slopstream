@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import signal
 import sys
 import threading
+from pathlib import Path
 
 from slopstream_common import APP_NAME, DEFAULT_HEIGHT_PIXELS, DEFAULT_PORT, DEFAULT_WIDTH_PIXELS, log
+from slopstream_config import DATA_DIR, load_config
 from slopstream_control import ControlCenter
 from slopstream_desktop import DesktopUI
 from slopstream_media import DEFAULT_MEDIA_DIR, find_default_media, resolve_media_dirs
@@ -45,6 +48,26 @@ def parse_geometry(text: str) -> tuple[int, int]:
     return width_pixels, height_pixels
 
 
+def parse_port(text: str) -> int:
+    try:
+        port = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("port must be an integer from 0 to 65535") from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be an integer from 0 to 65535")
+    return port
+
+
+def parse_timeout(text: str) -> float:
+    try:
+        timeout_seconds = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("timeout must be a finite non-negative number of seconds") from None
+    if not math.isfinite(timeout_seconds) or not 0 <= timeout_seconds <= threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError(f"timeout must be between 0 and {threading.TIMEOUT_MAX} seconds")
+    return timeout_seconds
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=APP_NAME, description="Yet another media player application.")
     parser.add_argument(
@@ -52,13 +75,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help=f"additional media directory; may be given multiple times (./{DEFAULT_MEDIA_DIR}/ is used if present)",
     )
     parser.add_argument(
-        "--port", type=int, default=DEFAULT_PORT,
-        help=f"web interface TCP port on all network interfaces (default {DEFAULT_PORT})",
+        "--port", type=parse_port,
+        help=f"web interface TCP port (config default {DEFAULT_PORT})",
     )
     parser.add_argument(
-        "--size", type=parse_geometry, default=(DEFAULT_WIDTH_PIXELS, DEFAULT_HEIGHT_PIXELS),
+        "--size", type=parse_geometry,
         metavar="WIDTHxHEIGHT",
-        help=f"desktop interface size in pixels (default {DEFAULT_WIDTH_PIXELS}x{DEFAULT_HEIGHT_PIXELS})",
+        help=f"desktop interface size in pixels (config default {DEFAULT_WIDTH_PIXELS}x{DEFAULT_HEIGHT_PIXELS})",
+    )
+    parser.add_argument(
+        "--reconnect-timeout", type=parse_timeout, metavar="SECONDS",
+        help="seconds to wait for an interface to reconnect (config default 60)",
     )
     parser.add_argument(
         "--no-gui", action="store_true",
@@ -77,15 +104,26 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(threadName)s %(levelname)s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    try:
+        config = load_config(DATA_DIR)
+    except (OSError, ValueError) as error:
+        log.error("The config can't load / its settings remain unread / %s: %s", DATA_DIR, error)
+        return 1
     if args.no_gui and args.no_web:
         log.info("No window, no web \u2014 / no one is left to listen / %s rests quietly", APP_NAME)
         return 0
-    width_pixels, height_pixels = args.size
-    media_dirs = resolve_media_dirs(args.mediadir)
+    width_pixels, height_pixels = args.size or (config.default_width_pixels, config.default_height_pixels)
+    port = args.port if args.port is not None else config.default_port
+    timeout_seconds = (
+        args.reconnect_timeout if args.reconnect_timeout is not None else config.reconnect_timeout_seconds
+    )
+    configured_dirs = [name for name in config.media_directories if Path(name) != DEFAULT_MEDIA_DIR]
+    media_dirs = resolve_media_dirs(configured_dirs + args.mediadir)
 
     control = ControlCenter(
         lambda on_status: MediaPlayer(on_status, width_pixels, height_pixels),
         web_enabled=not args.no_web,
+        no_interface_timeout_seconds=timeout_seconds,
     )
     control.start()
     first_media = find_default_media(media_dirs)
@@ -98,9 +136,9 @@ def main(argv: list[str] | None = None) -> int:
     web: WebUI | None = None
     if not args.no_web:
         try:
-            web = WebUI(control, args.port)
+            web = WebUI(control, port)
         except OSError as error:
-            log.error("Port %d is taken / another listener waits there / choose a new --port (%s)", args.port, error)
+            log.error("Port %d is taken / another listener waits there / choose a new --port (%s)", port, error)
             control.shutdown()
             return 1
         web.start()

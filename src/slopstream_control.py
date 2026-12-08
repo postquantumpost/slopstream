@@ -27,6 +27,9 @@ class ControlCenter:
     closes it pauses playing media and, unless an interface returns within
     no_interface_timeout_seconds, stops and asks the application to exit. Without
     a web interface nothing can return, so it stops and exits at once.
+
+    It also composes the application-wide status line: the open interfaces, the
+    latest report() message, and the reason for exiting once that begins.
     """
 
     def __init__(
@@ -44,7 +47,9 @@ class ControlCenter:
         self._web_enabled = web_enabled
         self._no_interface_timeout_seconds = no_interface_timeout_seconds  # seconds
         # Control thread only:
-        self._open_interfaces = 0
+        self._open_interfaces = {"desktop": 0, "web": 0}  # open interfaces, by kind
+        self._app_message = ""  # latest report() message
+        self._exit_reason = ""
         self._no_interface_deadline_monotonic_seconds: float | None = None  # time.monotonic() seconds
         self._exiting = False
         self._web_url = ""
@@ -126,7 +131,7 @@ class ControlCenter:
         self._commands.put(("web_url", url))
 
     def report(self, message: str) -> None:
-        """Show a message on every interface."""
+        """Show a message on the application-wide status line of every interface."""
         self._commands.put(("message", message))
 
     def perform(self, action: str) -> None:
@@ -159,16 +164,14 @@ class ControlCenter:
             elif kind == "status":
                 self._set_status(command[1])
             elif kind == "message":
-                with self._lock:
-                    status = dataclasses.replace(self._status, message=command[1])
-                self._set_status(status)
+                self._app_message = command[1]
+                self._restamp_status()
             elif kind == "web_url":
                 self._web_url = command[1]
-                with self._lock:
-                    status = self._status
-                self._set_status(status)
+                self._restamp_status()
             elif kind == "interface":
                 self._interface_changed(command[1], command[2])
+                self._restamp_status()
             elif kind == "exit":
                 self._begin_exit(command[1])
 
@@ -178,11 +181,11 @@ class ControlCenter:
         if kind == "desktop":
             self._player.set_desktop_output(opened)
         if opened:
-            self._open_interfaces += 1
+            self._open_interfaces[kind] += 1
             self._no_interface_deadline_monotonic_seconds = None
             return
-        self._open_interfaces = max(0, self._open_interfaces - 1)
-        if self._open_interfaces > 0:
+        self._open_interfaces[kind] = max(0, self._open_interfaces[kind] - 1)
+        if sum(self._open_interfaces.values()) > 0:
             return
         if not self._web_enabled:
             self._begin_exit("the desktop closed and there is no web interface")
@@ -198,8 +201,10 @@ class ControlCenter:
         if self._exiting:
             return
         self._exiting = True
+        self._exit_reason = reason
         self._no_interface_deadline_monotonic_seconds = None
         log.info("Stopping and exiting: %s", reason)
+        self._restamp_status()  # before the exit listeners close the interfaces
         self._player.stop()
         self._exit_event.set()
         with self._lock:
@@ -210,8 +215,26 @@ class ControlCenter:
             except Exception:
                 log.exception("exit listener failed")
 
+    def _app_status(self) -> str:
+        if self._exiting:
+            return f"exiting: {self._exit_reason}"
+        parts = []
+        if self._open_interfaces["desktop"]:
+            parts.append("desktop")
+        web_count = self._open_interfaces["web"]
+        if web_count:
+            parts.append(f"{web_count} web interface{'' if web_count == 1 else 's'}")
+        interfaces_text = " and ".join(parts) + " open" if parts else "no interface open"
+        return f"{interfaces_text} \u2014 {self._app_message}" if self._app_message else interfaces_text
+
+    def _restamp_status(self) -> None:
+        """Send the current status again with fresh application-wide fields."""
+        with self._lock:
+            status = self._status
+        self._set_status(status)
+
     def _set_status(self, status: PlayerStatus) -> None:
-        status = dataclasses.replace(status, web_url=self._web_url)
+        status = dataclasses.replace(status, web_url=self._web_url, app_status=self._app_status())
         with self._lock:
             self._status = status
             listeners = list(self._listeners)

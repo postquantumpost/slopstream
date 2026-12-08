@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,6 +21,7 @@ sys.path.insert(0, str(PROJECT_DIR / "src"))
 import slopstream  # noqa: E402
 import slopstream_backend  # noqa: E402
 import slopstream_common  # noqa: E402
+import slopstream_config  # noqa: E402
 import slopstream_control  # noqa: E402
 import slopstream_desktop  # noqa: E402
 import slopstream_media  # noqa: E402
@@ -120,6 +122,21 @@ class ControlChainTest(TempDirTestCase):
         self.addCleanup(control.shutdown)
         control.play()
         waiter.wait_for(lambda s: "no media is open" in s.message)
+
+    def test_application_status_line(self):
+        control, waiter = self.start_control(player_executable="true")
+        control.desktop_opened()
+        control.web_client_connected()
+        control.web_client_connected()
+        waiter.wait_for(lambda s: s.app_status == "desktop and 2 web interfaces open")
+        control.report("hello")
+        waiter.wait_for(lambda s: s.app_status == "desktop and 2 web interfaces open \u2014 hello")
+        self.assertEqual(control.status().message, "", "reports stay off the player status line")
+        control.web_client_disconnected()
+        control.desktop_closed()
+        waiter.wait_for(lambda s: s.app_status == "1 web interface open \u2014 hello")
+        control.quit_all("test")
+        waiter.wait_for(lambda s: s.app_status == "exiting: quit all from the test")
 
     def test_clock_reaches_end_without_desktop(self):
         control, waiter = self.start_control(duration_seconds=0.2)
@@ -239,6 +256,7 @@ class WebUITest(TempDirTestCase):
         self.assertIn("slopstream", page)
         self.assertIn("<audio", page)
         self.assertIn('id="copy_url"', page)
+        self.assertIn('id="tab_panel"', page)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
@@ -250,14 +268,17 @@ class WebUITest(TempDirTestCase):
         self.assertTrue(self.web.url.endswith(f":{self.web.port}/"))
 
         events = urllib.request.urlopen(self.base_url + "/api/events", timeout=WAIT_SECONDS)
-        self.assertEqual(self.read_event(events)["state"], "stopped")
+        pushed = [self.read_event(events)]
+        self.assertEqual(pushed[0]["state"], "stopped")
 
         request = urllib.request.Request(self.base_url + "/api/play", method="POST")
         with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
-        pushed = self.read_event(events)
-        self.assertEqual(pushed["state"], "playing")
-        self.assertEqual(pushed["active_control"], "play")
+        while pushed[-1]["state"] != "playing":
+            pushed.append(self.read_event(events))
+        # Connecting changed the application status line, which every interface is sent.
+        self.assertIn("1 web interface open", [event["app_status_text"] for event in pushed])
+        self.assertEqual(pushed[-1]["active_control"], "play")
 
         # Closing the only browser is losing every interface: playback pauses.
         events.close()
@@ -363,7 +384,99 @@ class WebUrlTest(unittest.TestCase):
 
 class MainTest(unittest.TestCase):
     def test_no_gui_and_no_web_just_exits(self):
-        self.assertEqual(slopstream.main(["--no-gui", "--no-web"]), 0)
+        with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
+            with mock.patch.object(slopstream, "DATA_DIR", Path(directory) / "data"):
+                self.assertEqual(slopstream.main(["--no-gui", "--no-web"]), 0)
+                self.assertTrue((Path(directory) / "data" / slopstream_config.CONFIG_NAME).is_file())
+
+
+class ConfigTest(TempDirTestCase):
+    def test_existing_config_and_cli_overrides_do_not_change_file(self):
+        data_dir = self.tmp_dir / "data"
+        config = slopstream_config.load_config(data_dir)
+        path = data_dir / slopstream_config.CONFIG_NAME
+        values = json.loads(path.read_text(encoding="utf-8"))
+        values.update(default_port=12345, default_width_pixels=800, default_height_pixels=600,
+                      media_directories=["./media", str(self.tmp_dir)], reconnect_timeout_seconds=8)
+        path.write_text(json.dumps(values), encoding="utf-8")
+        before = path.read_bytes()
+        self.assertEqual(config.default_port, 61616)
+
+        with mock.patch.object(slopstream, "DATA_DIR", data_dir), \
+             mock.patch.object(slopstream, "ControlCenter") as center, \
+             mock.patch.object(slopstream, "WebUI") as web, \
+             mock.patch.object(slopstream.signal, "signal"), \
+             mock.patch.object(slopstream, "resolve_media_dirs", return_value=[self.tmp_dir]) as resolve:
+            web.return_value.port = 7777
+            web.return_value.url = "http://example/"
+            self.assertEqual(slopstream.main([
+                "--no-gui", "--port", "7777", "--size", "320x240",
+                "--reconnect-timeout", "0", "--mediadir", str(self.tmp_dir),
+            ]), 0)
+            self.assertEqual(center.call_args.kwargs["no_interface_timeout_seconds"], 0)
+            self.assertEqual(web.call_args.args[1], 7777)
+            player = center.call_args.args[0](lambda status: None)
+            self.assertEqual((player._width_pixels, player._height_pixels), (320, 240))
+            resolve.assert_called_once_with([str(self.tmp_dir), str(self.tmp_dir)])
+            center.return_value.open_media.assert_called_once_with(self.media)
+        self.assertEqual(path.read_bytes(), before)
+
+        with mock.patch.object(slopstream, "DATA_DIR", data_dir), \
+             mock.patch.object(slopstream, "ControlCenter") as center, \
+             mock.patch.object(slopstream, "WebUI") as web, \
+             mock.patch.object(slopstream.signal, "signal"), \
+             mock.patch.object(slopstream, "resolve_media_dirs", return_value=[self.tmp_dir]) as resolve:
+            self.assertEqual(slopstream.main(["--no-gui"]), 0)
+            self.assertEqual(center.call_args.kwargs["no_interface_timeout_seconds"], 8)
+            self.assertEqual(web.call_args.args[1], 12345)
+            player = center.call_args.args[0](lambda status: None)
+            self.assertEqual((player._width_pixels, player._height_pixels), (800, 600))
+            resolve.assert_called_once_with([str(self.tmp_dir)])
+            center.return_value.open_media.assert_called_once_with(self.media)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_concurrent_startup_creates_one_complete_config(self):
+        command = [sys.executable, str(PROJECT_DIR / "slopstream.py"), "--no-gui", "--no-web"]
+        processes = [subprocess.Popen(command, cwd=self.tmp_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                     for _ in range(6)]
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=WAIT_SECONDS)
+            self.assertEqual(process.returncode, 0, (stdout, stderr))
+        path = self.tmp_dir / "data" / slopstream_config.CONFIG_NAME
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["media_directories"], ["./media"])
+        self.assertEqual(slopstream_config.load_config(path.parent), slopstream_config.AppConfig())
+
+    def test_invalid_config_fails_without_replacing_it(self):
+        data_dir = self.tmp_dir / "data"
+        slopstream_config.load_config(data_dir)
+        path = data_dir / slopstream_config.CONFIG_NAME
+        path.write_text('{"default_port": false}', encoding="utf-8")
+        with mock.patch.object(slopstream, "DATA_DIR", data_dir):
+            self.assertEqual(slopstream.main(["--no-gui", "--no-web"]), 1)
+        self.assertEqual(path.read_text(encoding="utf-8"), '{"default_port": false}')
+
+    def test_creation_does_not_persist_command_line_overrides(self):
+        data_dir = self.tmp_dir / "data"
+        with mock.patch.object(slopstream, "DATA_DIR", data_dir):
+            self.assertEqual(slopstream.main([
+                "--no-gui", "--no-web", "--port", "42", "--size", "200x300",
+                "--reconnect-timeout", "7", "--mediadir", str(self.tmp_dir),
+            ]), 0)
+        self.assertEqual(slopstream_config.load_config(data_dir), slopstream_config.AppConfig())
+
+    def test_invalid_field_values_are_rejected(self):
+        data_dir = self.tmp_dir / "data"
+        slopstream_config.load_config(data_dir)
+        path = data_dir / slopstream_config.CONFIG_NAME
+        defaults = json.loads(path.read_text(encoding="utf-8"))
+        for field, value in (("default_port", True), ("default_port", 65536),
+                             ("default_width_pixels", 0), ("media_directories", [1]),
+                             ("reconnect_timeout_seconds", float("nan")),
+                             ("reconnect_timeout_seconds", 10 ** 400)):
+            with self.subTest(field=field, value=value):
+                path.write_text(json.dumps({**defaults, field: value}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    slopstream_config.load_config(data_dir)
 
 
 if __name__ == "__main__":
