@@ -9,22 +9,31 @@ Thread layout:
 
 Control flows down:  UI -> ControlCenter -> MediaPlayer -> backend (audio/video).
 Status flows up:     backend -> MediaPlayer -> ControlCenter -> every UI listener.
+
+The backend keeps the playback clock. Audio follows that clock in two places:
+the desktop speakers (an ffplay process, only while the desktop UI is open) and
+every connected web browser (an HTML audio element fed from this web server).
 """
 
 from __future__ import annotations
 
 import abc
 import argparse
+import collections
 import dataclasses
 import json
 import logging
+import mimetypes
 import os
 import queue
+import select
 import signal
 import socket
 import subprocess
 import sys
 import threading
+import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Iterator
@@ -53,8 +62,11 @@ STATE_PAUSED = "paused"
 ACTIVE_CONTROL_FOR_STATE = {STATE_PLAYING: "play", STATE_PAUSED: "pause", STATE_STOPPED: "stop"}
 
 STOP_TIMEOUT_SECONDS = 2.0  # seconds to wait for a player process to exit after SIGTERM
+PROBE_TIMEOUT_SECONDS = 10.0  # seconds to wait for ffprobe to report a media duration
+NO_INTERFACE_TIMEOUT_SECONDS = 60.0  # seconds without any interface before stopping and exiting
 SSE_KEEPALIVE_SECONDS = 15.0  # seconds between keepalive comments on idle event streams
 SSE_CLIENT_QUEUE_SIZE = 32  # pending status messages per web client before dropping old ones
+MEDIA_CHUNK_BYTES = 64 * 1024  # bytes per write when sending a media file to a browser
 
 log = logging.getLogger(APP_NAME)
 
@@ -73,7 +85,26 @@ class PlayerStatus:
     state: str = STATE_NO_MEDIA
     media_name: str = ""
     media_path: str = ""
+    media_id: int = 0  # changes every time a media file is opened
     message: str = ""
+    position_seconds: float = 0.0  # seconds into the media at position_monotonic_seconds
+    position_monotonic_seconds: float = 0.0  # time.monotonic() seconds when position_seconds was measured
+    duration_seconds: float | None = None  # seconds; None when unknown
+
+    def current_position_seconds(self) -> float:
+        """Seconds into the media right now."""
+        if self.state != STATE_PLAYING:
+            return self.position_seconds
+        elapsed_seconds = max(0.0, time.monotonic() - self.position_monotonic_seconds)
+        position_seconds = self.position_seconds + elapsed_seconds
+        if self.duration_seconds is not None:
+            position_seconds = min(position_seconds, self.duration_seconds)
+        return position_seconds
+
+    def media_url(self) -> str:
+        if not self.media_path:
+            return ""
+        return f"/media/{self.media_id}/{urllib.parse.quote(Path(self.media_path).name)}"
 
     def status_text(self) -> str:
         return f"{self.state} \u2014 {self.message}" if self.message else self.state
@@ -87,8 +118,11 @@ class PlayerStatus:
             "state": self.state,
             "media_name": self.media_name,
             "media_path": self.media_path,
+            "media_url": self.media_url(),
             "display_media_name": self.media_name or "(no media)",
             "display_media_path": self.media_path or "",
+            "position_seconds": self.current_position_seconds(),
+            "duration_seconds": self.duration_seconds,
             "message": self.message,
             "status_text": self.status_text(),
             "controls": list(CONTROL_ACTIONS),
@@ -161,99 +195,195 @@ class MediaPlayerInterface(abc.ABC):
 
     @abc.abstractmethod
     def pause(self) -> None:
-        """Pause playback."""
+        """Pause playback. Does nothing unless playing."""
 
     @abc.abstractmethod
     def stop(self) -> None:
-        """Stop playback."""
+        """Stop playback and return to the start of the media."""
 
     @abc.abstractmethod
     def record(self, output_path: Path) -> None:
         """Record into output_path."""
 
     @abc.abstractmethod
+    def set_desktop_output(self, enabled: bool) -> None:
+        """Send audio (and video) to the local desktop, or stop sending it."""
+
+    @abc.abstractmethod
     def close(self) -> None:
         """Release every resource held."""
 
 
-# Backend callback: (state, message).
-BackendStateCallback = Callable[[str, str], None]
+@dataclasses.dataclass(frozen=True)
+class BackendEvents:
+    """How a backend talks to the generic player.
 
-
-class FfplayBackend(MediaPlayerInterface):
-    """Plays one media file with an ffplay subprocess.
-
-    Pausing uses SIGSTOP/SIGCONT on the ffplay process. A watcher thread waits for
-    the process so the end of the media is reported without polling.
+    report(state, message, position_seconds, position_monotonic_seconds, duration_seconds)
+        publishes the backend status; call it on the player thread only.
+    post(function) runs function on the player thread; safe from any thread.
     """
 
-    executable = "ffplay"
-    kind = "media"
+    report: Callable[[str, str, float, float, "float | None"], None]
+    post: Callable[[Callable[[], None]], None]
 
-    def __init__(self, on_state: BackendStateCallback, width_pixels: int, height_pixels: int) -> None:
-        self._on_state = on_state
+
+class MediaBackend(MediaPlayerInterface):
+    """Media type specific player base. Every method runs on the player thread.
+
+    The backend owns the playback clock. While desktop output is enabled an ffplay
+    process plays from the clock position; pausing uses SIGSTOP/SIGCONT on it.
+    A watcher thread waits for ffplay and posts its exit back to the player thread.
+    """
+
+    kind = "media"
+    player_executable = "ffplay"
+    probe_executable = "ffprobe"
+
+    def __init__(self, events: BackendEvents, width_pixels: int, height_pixels: int) -> None:
+        self._events = events
         self._width_pixels = width_pixels
         self._height_pixels = height_pixels
-        self._lock = threading.Lock()  # guards _process, _paused and _watcher
-        self._process: subprocess.Popen | None = None
-        self._paused = False
-        self._watcher: threading.Thread | None = None
         self._path: Path | None = None
+        self._state = STATE_NO_MEDIA
+        self._duration_seconds: float | None = None  # seconds; None when unknown
+        self._position_seconds = 0.0  # seconds into the media when the clock last started or stopped
+        self._started_monotonic_seconds: float | None = None  # time.monotonic() seconds; set only while playing
+        self._desktop_output = False
+        self._process: subprocess.Popen | None = None
+        self._process_paused = False
+        self._watcher: threading.Thread | None = None
 
+    # media type customization
     def player_arguments(self, path: Path) -> list[str]:
         """Extra ffplay arguments for this media type."""
         return []
 
+    def probe_duration_seconds(self, path: Path) -> float | None:
+        """Media duration in seconds, or None when it can not be determined."""
+        command = [
+            self.probe_executable, "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", "--", str(path),
+        ]
+        try:
+            result = subprocess.run(
+                command, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_SECONDS, check=False
+            )
+            return float(result.stdout.decode("utf-8", errors="replace").strip())
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            log.warning("Length unknown / %s could not measure it / %s", self.probe_executable, path)
+            return None
+
+    # clock
+    def position_seconds(self) -> float:
+        if self._started_monotonic_seconds is None:
+            return self._position_seconds
+        position_seconds = self._position_seconds + time.monotonic() - self._started_monotonic_seconds
+        if self._duration_seconds is not None:
+            position_seconds = min(position_seconds, self._duration_seconds)
+        return position_seconds
+
+    def seconds_until_end(self) -> float | None:
+        """Seconds until the media ends, or None when not playing or the length is unknown."""
+        if self._state != STATE_PLAYING or self._duration_seconds is None:
+            return None
+        return max(0.0, self._duration_seconds - self.position_seconds())
+
+    def reached_end(self) -> None:
+        self._stop_desktop()
+        self._set_stopped()
+        self._report("finished")
+
+    # MediaPlayerInterface
     def open(self, path: Path) -> None:
-        self.stop()
+        self._stop_desktop()
         self._path = path
-        self._on_state(STATE_STOPPED, "")
+        self._duration_seconds = self.probe_duration_seconds(path)
+        self._set_stopped()
+        self._report()
 
     def play(self) -> None:
         if self._path is None:
-            self._on_state(STATE_NO_MEDIA, "nothing is open")
+            self._report("nothing is open")
             return
-        with self._lock:
-            process = self._process
-            if process is not None and self._paused:
-                process.send_signal(signal.SIGCONT)
-                self._paused = False
-        if process is not None:
-            self._on_state(STATE_PLAYING, "")
+        if self._state == STATE_PLAYING:
             return
-        command = [self.executable, "-hide_banner", "-loglevel", "error", "-autoexit"]
+        message = ""
+        if self._process is not None and self._process_paused:
+            self._process.send_signal(signal.SIGCONT)
+            self._process_paused = False
+        elif self._desktop_output:
+            message = self._start_desktop()
+        self._started_monotonic_seconds = time.monotonic()
+        self._state = STATE_PLAYING
+        self._report(message)
+
+    def pause(self) -> None:
+        if self._state != STATE_PLAYING:
+            return
+        self._position_seconds = self.position_seconds()
+        self._started_monotonic_seconds = None
+        if self._process is not None and not self._process_paused:
+            self._process.send_signal(signal.SIGSTOP)
+            self._process_paused = True
+        self._state = STATE_PAUSED
+        self._report()
+
+    def stop(self) -> None:
+        self._stop_desktop()
+        if self._path is not None:
+            self._set_stopped()
+        self._report()
+
+    def record(self, output_path: Path) -> None:
+        raise UnsupportedActionError(f"recording is not supported for {self.kind} yet")
+
+    def set_desktop_output(self, enabled: bool) -> None:
+        if enabled == self._desktop_output:
+            return
+        self._desktop_output = enabled
+        if not enabled:
+            self._stop_desktop()
+        elif self._state == STATE_PLAYING:
+            message = self._start_desktop()
+            if message:
+                self._report(message)
+
+    def close(self) -> None:
+        self._stop_desktop()
+
+    # helpers
+    def _set_stopped(self) -> None:
+        self._state = STATE_STOPPED
+        self._position_seconds = 0.0
+        self._started_monotonic_seconds = None
+
+    def _report(self, message: str = "") -> None:
+        self._events.report(
+            self._state, message, self.position_seconds(), time.monotonic(), self._duration_seconds
+        )
+
+    def _start_desktop(self) -> str:
+        """Start ffplay at the clock position; returns an error message or ''."""
+        assert self._path is not None
+        command = [self.player_executable, "-hide_banner", "-loglevel", "error", "-autoexit"]
+        start_seconds = self.position_seconds()
+        if start_seconds > 0:
+            command += ["-ss", f"{start_seconds:.3f}"]
         command += self.player_arguments(self._path) + ["--", str(self._path)]
         try:
             process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
             )
         except FileNotFoundError:
-            self._on_state(
-                STATE_STOPPED,
-                f"The player is gone / {self.executable} not found on PATH / install FFmpeg, friend",
-            )
-            return
+            return f"The speakers wait / {self.player_executable} not found on PATH / install FFmpeg, friend"
         watcher = threading.Thread(target=self._watch, args=(process,), name=f"{self.kind}-watch", daemon=True)
-        with self._lock:
-            self._process = process
-            self._paused = False
-            self._watcher = watcher
+        self._process, self._process_paused, self._watcher = process, False, watcher
         watcher.start()
-        self._on_state(STATE_PLAYING, "")
+        return ""
 
-    def pause(self) -> None:
-        with self._lock:
-            process = self._process
-            if process is None or self._paused:
-                return
-            process.send_signal(signal.SIGSTOP)
-            self._paused = True
-        self._on_state(STATE_PAUSED, "")
-
-    def stop(self) -> None:
-        with self._lock:
-            process, watcher, paused = self._process, self._watcher, self._paused
-            self._process, self._watcher, self._paused = None, None, False
+    def _stop_desktop(self) -> None:
+        process, watcher, paused = self._process, self._watcher, self._process_paused
+        self._process, self._watcher, self._process_paused = None, None, False
         if process is None:
             return
         try:
@@ -267,32 +397,26 @@ class FfplayBackend(MediaPlayerInterface):
             if watcher.is_alive():
                 process.kill()
                 watcher.join()
-        self._on_state(STATE_STOPPED, "")
-
-    def record(self, output_path: Path) -> None:
-        raise UnsupportedActionError(f"recording is not supported for {self.kind} yet")
-
-    def close(self) -> None:
-        self.stop()
 
     def _watch(self, process: subprocess.Popen) -> None:
+        """Watcher thread: wait for ffplay, then hand the result to the player thread."""
         _, stderr_bytes = process.communicate()
-        with self._lock:
-            if process is not self._process:
-                return  # stop() took care of it
-            self._process, self._watcher, self._paused = None, None, False
+        self._events.post(lambda: self._desktop_exited(process, stderr_bytes))
+
+    def _desktop_exited(self, process: subprocess.Popen, stderr_bytes: bytes) -> None:
+        if process is not self._process:
+            return  # _stop_desktop() took care of it
+        self._process, self._watcher, self._process_paused = None, None, False
         if process.returncode == 0:
-            self._on_state(STATE_STOPPED, "finished")
+            if self._state == STATE_PLAYING and self._duration_seconds is None:
+                self.reached_end()  # without a known length, ffplay finishing is the end
             return
         lines = stderr_bytes.decode("utf-8", errors="replace").strip().splitlines()
         detail = lines[-1] if lines else "no details"
-        self._on_state(
-            STATE_STOPPED,
-            f"The stream stumbled / {self.executable} exit code {process.returncode} / {detail}",
-        )
+        self._report(f"The speakers stumbled / {self.player_executable} exit code {process.returncode} / {detail}")
 
 
-class AudioBackend(FfplayBackend):
+class AudioBackend(MediaBackend):
     """Audio only media."""
 
     kind = "audio"
@@ -301,7 +425,7 @@ class AudioBackend(FfplayBackend):
         return ["-nodisp"]
 
 
-class VideoBackend(FfplayBackend):
+class VideoBackend(MediaBackend):
     """Video, or video with audio."""
 
     kind = "video"
@@ -314,22 +438,23 @@ class VideoBackend(FfplayBackend):
         ]
 
 
-BackendFactory = Callable[[Path, BackendStateCallback, int, int], MediaPlayerInterface]
+BackendFactory = Callable[[Path, BackendEvents, int, int], MediaBackend]
 
 
 def default_backend_factory(
-    path: Path, on_state: BackendStateCallback, width_pixels: int, height_pixels: int
-) -> MediaPlayerInterface:
+    path: Path, events: BackendEvents, width_pixels: int, height_pixels: int
+) -> MediaBackend:
     """Pick the media type specific backend for path."""
     backend_class = VideoBackend if path.suffix.lower() in VIDEO_EXTENSIONS else AudioBackend
-    return backend_class(on_state, width_pixels, height_pixels)
+    return backend_class(events, width_pixels, height_pixels)
 
 
 class MediaPlayer(MediaPlayerInterface):
     """Generic media player running on its own thread.
 
     Public methods only queue commands, so they are safe to call from any thread.
-    The player thread forwards them to the media type specific backend.
+    The player thread forwards them to the media type specific backend and wakes
+    up on its own when the playing media reaches its end.
     """
 
     def __init__(
@@ -346,7 +471,10 @@ class MediaPlayer(MediaPlayerInterface):
         self._commands: queue.Queue = queue.Queue()
         self._lock = threading.Lock()  # guards _status
         self._status = PlayerStatus()
-        self._backend: MediaPlayerInterface | None = None  # player thread only
+        self._backend: MediaBackend | None = None  # player thread only
+        self._desktop_output = False  # player thread only
+        self._next_media_id = 1  # player thread only
+        self._events = BackendEvents(report=self._backend_report, post=self._post)
         self._thread = threading.Thread(target=self._run, name="MediaPlayer")
 
     def start(self) -> None:
@@ -375,25 +503,30 @@ class MediaPlayer(MediaPlayerInterface):
     def record(self, output_path: Path) -> None:
         self._commands.put(("record", (Path(output_path),)))
 
+    def set_desktop_output(self, enabled: bool) -> None:
+        self._commands.put(("set_desktop_output", (bool(enabled),)))
+
     def close(self) -> None:
         self._commands.put(("close", ()))
 
+    def _post(self, function: Callable[[], None]) -> None:
+        self._commands.put(("call", (function,)))
+
     def _run(self) -> None:
         while True:
-            command = self._commands.get()
+            # Sleep until the next command, or until the playing media reaches its end.
+            timeout_seconds = self._backend.seconds_until_end() if self._backend is not None else None
+            try:
+                command = self._commands.get(timeout=timeout_seconds)
+            except queue.Empty:
+                if self._backend is not None:
+                    self._backend.reached_end()
+                continue
             if command is None:
                 break
             name, args = command
             try:
-                if name == "open":
-                    self._open_backend(*args)
-                elif self._backend is None:
-                    self._publish(message=f"can not {name}: no media is open")
-                else:
-                    getattr(self._backend, name)(*args)
-                    if name == "close":
-                        self._backend = None
-                        self._publish(state=STATE_NO_MEDIA, media_name="", media_path="", message="")
+                self._dispatch(name, args)
             except UnsupportedActionError as error:
                 self._publish(message=str(error))
             except Exception as error:  # keep the player thread alive
@@ -403,6 +536,26 @@ class MediaPlayer(MediaPlayerInterface):
             self._backend.close()
             self._backend = None
 
+    def _dispatch(self, name: str, args: tuple) -> None:
+        if name == "call":
+            args[0]()
+        elif name == "open":
+            self._open_backend(*args)
+        elif name == "set_desktop_output":
+            self._desktop_output = args[0]
+            if self._backend is not None:
+                self._backend.set_desktop_output(self._desktop_output)
+        elif self._backend is None:
+            self._publish(message=f"can not {name}: no media is open")
+        else:
+            getattr(self._backend, name)(*args)
+            if name == "close":
+                self._backend = None
+                self._publish(
+                    state=STATE_NO_MEDIA, media_name="", media_path="", message="",
+                    position_seconds=0.0, duration_seconds=None,
+                )
+
     def _open_backend(self, path: Path) -> None:
         if self._backend is not None:
             self._backend.close()
@@ -411,18 +564,33 @@ class MediaPlayer(MediaPlayerInterface):
             self._publish(
                 state=STATE_NO_MEDIA, media_name="", media_path="",
                 message=f"The file you seek / is not where it once was / {path}",
+                position_seconds=0.0, duration_seconds=None,
             )
             return
+        media_id = self._next_media_id
+        self._next_media_id += 1
         with self._lock:
-            self._status = PlayerStatus(state=STATE_STOPPED, media_name=path.stem, media_path=str(path))
-        self._backend = self._backend_factory(path, self._backend_state, self._width_pixels, self._height_pixels)
+            self._status = PlayerStatus(
+                state=STATE_STOPPED, media_name=path.stem, media_path=str(path), media_id=media_id
+            )
+        self._backend = self._backend_factory(path, self._events, self._width_pixels, self._height_pixels)
+        self._backend.set_desktop_output(self._desktop_output)
         self._backend.open(path)
 
-    def _backend_state(self, state: str, message: str) -> None:
-        """Status from the backend; called on the player thread or a backend watcher thread."""
-        self._publish(state=state, message=message)
+    def _backend_report(
+        self,
+        state: str,
+        message: str,
+        position_seconds: float,
+        position_monotonic_seconds: float,
+        duration_seconds: float | None,
+    ) -> None:
+        self._publish(
+            state=state, message=message, position_seconds=position_seconds,
+            position_monotonic_seconds=position_monotonic_seconds, duration_seconds=duration_seconds,
+        )
 
-    def _publish(self, **changes: str) -> None:
+    def _publish(self, **changes: object) -> None:
         with self._lock:
             self._status = dataclasses.replace(self._status, **changes)
             status = self._status
@@ -439,13 +607,31 @@ class ControlCenter:
     """Command and control thread. Each user interface action is a method.
 
     Methods only queue work and never block, so every interface thread can call them.
+
+    The control center also tracks which interfaces are open. When the last one
+    closes it pauses playing media and, unless an interface returns within
+    no_interface_timeout_seconds, stops and asks the application to exit. Without
+    a web interface nothing can return, so it stops and exits at once.
     """
 
-    def __init__(self, player_factory: PlayerFactory) -> None:
+    def __init__(
+        self,
+        player_factory: PlayerFactory,
+        web_enabled: bool = True,
+        no_interface_timeout_seconds: float = NO_INTERFACE_TIMEOUT_SECONDS,
+    ) -> None:
         self._commands: queue.Queue = queue.Queue()
-        self._lock = threading.Lock()  # guards _status and _listeners
+        self._lock = threading.Lock()  # guards _status, _listeners and _exit_listeners
         self._status = PlayerStatus()
         self._listeners: list[StatusListener] = []
+        self._exit_listeners: list[Callable[[], None]] = []
+        self._exit_event = threading.Event()
+        self._web_enabled = web_enabled
+        self._no_interface_timeout_seconds = no_interface_timeout_seconds  # seconds
+        # Control thread only:
+        self._open_interfaces = 0
+        self._no_interface_deadline_monotonic_seconds: float | None = None  # time.monotonic() seconds
+        self._exiting = False
         self._player = player_factory(self._player_status_changed)
         self._thread = threading.Thread(target=self._run, name="ControlCenter")
 
@@ -455,9 +641,24 @@ class ControlCenter:
         self._thread.start()
 
     def shutdown(self) -> None:
-        self._player.shutdown()
         self._commands.put(None)
         self._thread.join()
+        self._player.shutdown()
+
+    def request_exit(self, reason: str) -> None:
+        """Stop the player and ask the application to exit."""
+        self._commands.put(("exit", reason))
+
+    def wait_for_exit(self) -> None:
+        self._exit_event.wait()
+
+    def exit_requested(self) -> bool:
+        return self._exit_event.is_set()
+
+    def add_exit_listener(self, listener: Callable[[], None]) -> None:
+        """listener is called on the control thread once an exit is requested; it must not block."""
+        with self._lock:
+            self._exit_listeners.append(listener)
 
     # status
     def status(self) -> PlayerStatus:
@@ -473,6 +674,19 @@ class ControlCenter:
         with self._lock:
             if listener in self._listeners:
                 self._listeners.remove(listener)
+
+    # interface presence
+    def desktop_opened(self) -> None:
+        self._commands.put(("interface", "desktop", True))
+
+    def desktop_closed(self) -> None:
+        self._commands.put(("interface", "desktop", False))
+
+    def web_client_connected(self) -> None:
+        self._commands.put(("interface", "web", True))
+
+    def web_client_disconnected(self) -> None:
+        self._commands.put(("interface", "web", False))
 
     # user interface actions
     def play(self) -> None:
@@ -503,19 +717,69 @@ class ControlCenter:
 
     def _run(self) -> None:
         while True:
-            command = self._commands.get()
+            timeout_seconds = None
+            if self._no_interface_deadline_monotonic_seconds is not None:
+                timeout_seconds = max(0.0, self._no_interface_deadline_monotonic_seconds - time.monotonic())
+            try:
+                command = self._commands.get(timeout=timeout_seconds)
+            except queue.Empty:
+                self._begin_exit(f"no interface returned within {self._no_interface_timeout_seconds:g} seconds")
+                continue
             if command is None:
                 break
             kind = command[0]
             if kind == "player":
                 _, method, args = command
-                getattr(self._player, method)(*args)
+                if not self._exiting:
+                    getattr(self._player, method)(*args)
             elif kind == "status":
                 self._set_status(command[1])
             elif kind == "message":
                 with self._lock:
                     status = dataclasses.replace(self._status, message=command[1])
                 self._set_status(status)
+            elif kind == "interface":
+                self._interface_changed(command[1], command[2])
+            elif kind == "exit":
+                self._begin_exit(command[1])
+
+    def _interface_changed(self, kind: str, opened: bool) -> None:
+        if self._exiting:
+            return
+        if kind == "desktop":
+            self._player.set_desktop_output(opened)
+        if opened:
+            self._open_interfaces += 1
+            self._no_interface_deadline_monotonic_seconds = None
+            return
+        self._open_interfaces = max(0, self._open_interfaces - 1)
+        if self._open_interfaces > 0:
+            return
+        if not self._web_enabled:
+            self._begin_exit("the desktop closed and there is no web interface")
+            return
+        self._player.pause()
+        self._no_interface_deadline_monotonic_seconds = time.monotonic() + self._no_interface_timeout_seconds
+        log.info(
+            "Every interface closed; pausing. Exiting in %g seconds unless one returns.",
+            self._no_interface_timeout_seconds,
+        )
+
+    def _begin_exit(self, reason: str) -> None:
+        if self._exiting:
+            return
+        self._exiting = True
+        self._no_interface_deadline_monotonic_seconds = None
+        log.info("Stopping and exiting: %s", reason)
+        self._player.stop()
+        self._exit_event.set()
+        with self._lock:
+            exit_listeners = list(self._exit_listeners)
+        for listener in exit_listeners:
+            try:
+                listener()
+            except Exception:
+                log.exception("exit listener failed")
 
     def _set_status(self, status: PlayerStatus) -> None:
         with self._lock:
@@ -534,6 +798,7 @@ class ControlCenter:
 class DesktopUI:
     """Local Tk desktop interface. Must be created and run on one thread (the main thread).
 
+    While it runs, media audio and video play on the local desktop.
     Status changes arrive on the control thread; they wake Tk through a pipe that Tk
     watches with a file handler, so no Tk call is ever made from another thread.
     """
@@ -596,21 +861,23 @@ class DesktopUI:
         control.add_listener(self._on_status)
 
     def request_quit(self) -> None:
-        """Thread-safe and signal-safe request to close the window."""
+        """Thread-safe request to close the window."""
         self._quit_requested.set()
         self._wake()
 
     def run(self) -> None:
-        """Run the Tk event loop; call on the main thread."""
+        """Run the Tk event loop until the window closes; call on the main thread."""
         # Tk blocks in C while waiting for events, so Python signal handlers would not
         # run until the next Tk event. Signals also write to the wake pipe to wake Tk.
         previous_wakeup_fd = signal.set_wakeup_fd(self._wake_write, warn_on_full_buffer=False)
+        self._control.desktop_opened()
         try:
             self._render(self._control.status())
             self._root.mainloop()
         finally:
             signal.set_wakeup_fd(previous_wakeup_fd)
             self._control.remove_listener(self._on_status)
+            self._control.desktop_closed()
             with self._wake_lock:
                 wake_read, wake_write = self._wake_read, self._wake_write
                 self._wake_read = self._wake_write = None
@@ -684,16 +951,29 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="status_text"></div>
 <div id="spacer"></div>
 <div id="version_text"></div>
+<audio id="player" preload="auto"></audio>
 <script>
 "use strict";
+const SYNC_TOLERANCE_SECONDS = 0.5;  // seconds of drift from the server clock before seeking
 const byId = (id) => document.getElementById(id);
+const audio = byId("player");
 let shownControls = "";
+let latest = null;
+let loadedMediaUrl = "";
+let audioBlocked = false;  // the browser refused to start audio without a user gesture
+
+function renderStatusText() {
+  if (!latest) { return; }
+  byId("status_text").textContent = audioBlocked
+    ? latest.status_text + " \\u2014 click anywhere to hear it in this browser"
+    : latest.status_text;
+}
 
 function render(s) {
+  latest = s;
   byId("app_name").textContent = s.app_name;
   byId("media_name").textContent = s.display_media_name;
   byId("media_path").textContent = s.display_media_path;
-  byId("status_text").textContent = s.status_text;
   byId("version_text").textContent = s.version_text;
   const controls = byId("controls");
   if (shownControls !== s.controls.join(",")) {
@@ -710,7 +990,47 @@ function render(s) {
   for (const button of controls.children) {
     button.classList.toggle("active", button.dataset.action === s.active_control);
   }
+  syncAudio(s);
+  renderStatusText();
 }
+
+// The server owns the playback clock; this browser's audio follows it.
+function syncAudio(s) {
+  if (s.media_url !== loadedMediaUrl) {
+    loadedMediaUrl = s.media_url;
+    audio.pause();
+    if (s.media_url) {
+      audio.src = s.media_url;
+    } else {
+      audio.removeAttribute("src");
+      audio.load();
+    }
+  }
+  if (!s.media_url) { return; }
+  if (Math.abs(audio.currentTime - s.position_seconds) > SYNC_TOLERANCE_SECONDS) {
+    audio.currentTime = s.position_seconds;
+  }
+  if (s.state !== "playing") {
+    audioBlocked = false;
+    if (!audio.paused) { audio.pause(); }
+    return;
+  }
+  if (audio.paused) {
+    audio.play().then(() => {
+      audioBlocked = false;
+      renderStatusText();
+    }).catch((error) => {
+      if (error.name === "NotAllowedError") {
+        audioBlocked = true;
+        renderStatusText();
+      }
+    });
+  }
+}
+
+document.addEventListener("click", () => {
+  if (audioBlocked && latest) { syncAudio(latest); }
+});
 
 async function perform(action) {
   try {
@@ -730,6 +1050,85 @@ events.onerror = () => { byId("status_text").textContent = "disconnected \\u2014
 """
 
 
+def parse_byte_range(header: str, size_bytes: int) -> tuple[int, int] | None:
+    """Parse a single-range HTTP Range header into inclusive (first, last) byte offsets.
+
+    Returns None when the header should be ignored (malformed or multiple ranges).
+    Raises ValueError when the range can not be satisfied.
+    """
+    unit, _, spec = header.partition("=")
+    if unit.strip().lower() != "bytes" or "," in spec:
+        return None
+    first_text, dash, last_text = (part.strip() for part in spec.partition("-"))
+    if not dash or not (first_text or last_text):
+        return None
+    if (first_text and not first_text.isdigit()) or (last_text and not last_text.isdigit()):
+        return None
+    if not first_text:
+        suffix_bytes = int(last_text)
+        if suffix_bytes == 0 or size_bytes == 0:
+            raise ValueError("empty suffix range")
+        return max(0, size_bytes - suffix_bytes), size_bytes - 1
+    first = int(first_text)
+    last = int(last_text) if last_text else size_bytes - 1
+    if first >= size_bytes:
+        raise ValueError("range starts past the end")
+    if last < first:
+        return None
+    return first, min(last, size_bytes - 1)
+
+
+class _EventClient:
+    """Pending status messages for one browser event stream.
+
+    A pipe signals new messages so the handler thread can wait for either a
+    message or the browser closing the connection, without polling.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()  # guards _pending and the pipe descriptors
+        self._pending: collections.deque = collections.deque(maxlen=SSE_CLIENT_QUEUE_SIZE)
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        os.set_blocking(write_fd, False)
+        self._read_fd: int | None = read_fd
+        self._write_fd: int | None = write_fd
+
+    def fileno(self) -> int:
+        assert self._read_fd is not None
+        return self._read_fd
+
+    def push(self, item: str | None) -> None:
+        """Queue a payload; None ends the stream. Drops the oldest payload when full."""
+        with self._lock:
+            if self._write_fd is None:
+                return
+            self._pending.append(item)
+            try:
+                os.write(self._write_fd, b"!")
+            except BlockingIOError:
+                pass  # the pipe is full, so a wakeup is already pending
+
+    def take(self) -> list[str | None]:
+        with self._lock:
+            if self._read_fd is not None:
+                try:
+                    while os.read(self._read_fd, 4096):
+                        pass
+                except BlockingIOError:
+                    pass
+            items = list(self._pending)
+            self._pending.clear()
+        return items
+
+    def close(self) -> None:
+        with self._lock:
+            for fd in (self._read_fd, self._write_fd):
+                if fd is not None:
+                    os.close(fd)
+            self._read_fd = self._write_fd = None
+
+
 class _WebServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -747,13 +1146,15 @@ class WebUI:
     """Web interface served on every network interface.
 
     The serving thread accepts connections; each request runs on its own thread.
-    Status changes are pushed to browsers with Server-Sent Events.
+    Status changes are pushed to browsers with Server-Sent Events. Each open event
+    stream is one active web interface. Browsers play the current media themselves
+    from /media/<media id>/<file name>, following the player clock.
     """
 
     def __init__(self, control: ControlCenter, port: int = DEFAULT_PORT) -> None:
         self._control = control
         self._clients_lock = threading.Lock()  # guards _clients and _closing
-        self._clients: set[queue.Queue] = set()
+        self._clients: set[_EventClient] = set()
         self._closing = False
         handler = self._make_handler()
         if socket.has_dualstack_ipv6():
@@ -775,7 +1176,7 @@ class WebUI:
         with self._clients_lock:
             self._closing = True
             for client in self._clients:
-                self._put_latest(client, None)
+                client.push(None)
         self._server.shutdown()
         self._thread.join()
         self._server.server_close()
@@ -784,32 +1185,23 @@ class WebUI:
         payload = json.dumps(status.to_dict())
         with self._clients_lock:
             for client in self._clients:
-                self._put_latest(client, payload)
+                client.push(payload)
 
-    @staticmethod
-    def _put_latest(client: queue.Queue, item: str | None) -> None:
-        """Queue item, dropping the oldest pending message for a slow client."""
-        while True:
-            try:
-                client.put_nowait(item)
-                return
-            except queue.Full:
-                try:
-                    client.get_nowait()
-                except queue.Empty:
-                    pass
-
-    def _register_client(self) -> queue.Queue | None:
-        client: queue.Queue = queue.Queue(maxsize=SSE_CLIENT_QUEUE_SIZE)
+    def _register_client(self) -> _EventClient | None:
+        client = _EventClient()
         with self._clients_lock:
             if self._closing:
+                client.close()
                 return None
             self._clients.add(client)
+        self._control.web_client_connected()
         return client
 
-    def _unregister_client(self, client: queue.Queue) -> None:
+    def _unregister_client(self, client: _EventClient) -> None:
         with self._clients_lock:
             self._clients.discard(client)
+        client.close()
+        self._control.web_client_disconnected()
 
     def _make_handler(self) -> type:
         web = self
@@ -838,6 +1230,8 @@ class WebUI:
                     self._send_json(200, web._control.status().to_dict())
                 elif self.path == "/api/events":
                     self._serve_events()
+                elif self.path.startswith("/media/"):
+                    self._serve_media()
                 else:
                     self._send_json(404, {"error": "not found"})
 
@@ -852,6 +1246,53 @@ class WebUI:
                 web._control.perform(action)
                 self._send_json(202, {"accepted": action})
 
+            def _serve_media(self) -> None:
+                """Send the currently open media file, honoring a single byte range."""
+                status = web._control.status()
+                parts = self.path.split("/")
+                if len(parts) != 4 or not status.media_path or parts[2] != str(status.media_id):
+                    self._send_json(404, {"error": "not the current media"})
+                    return
+                try:
+                    media_file = open(status.media_path, "rb")
+                except OSError as error:
+                    self._send_json(404, {"error": f"can not open media: {error.strerror}"})
+                    return
+                with media_file:
+                    size_bytes = os.fstat(media_file.fileno()).st_size
+                    first, last, code = 0, size_bytes - 1, 200
+                    range_header = self.headers.get("Range")
+                    if range_header:
+                        try:
+                            byte_range = parse_byte_range(range_header, size_bytes)
+                        except ValueError:
+                            self.send_response(416)
+                            self.send_header("Content-Range", f"bytes */{size_bytes}")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        if byte_range is not None:
+                            (first, last), code = byte_range, 206
+                    content_type = mimetypes.guess_type(status.media_path)[0] or "application/octet-stream"
+                    self.send_response(code)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(last - first + 1))
+                    if code == 206:
+                        self.send_header("Content-Range", f"bytes {first}-{last}/{size_bytes}")
+                    self.end_headers()
+                    media_file.seek(first)
+                    remaining_bytes = last - first + 1
+                    try:
+                        while remaining_bytes > 0:
+                            chunk = media_file.read(min(MEDIA_CHUNK_BYTES, remaining_bytes))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining_bytes -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass  # browsers drop media requests whenever they seek
+
             def _serve_events(self) -> None:
                 client = web._register_client()
                 if client is None:
@@ -864,17 +1305,21 @@ class WebUI:
                     self.end_headers()
                     self._send_event(json.dumps(web._control.status().to_dict()))
                     while True:
-                        try:
-                            # Timed wait only to detect browsers that went away.
-                            item = client.get(timeout=SSE_KEEPALIVE_SECONDS)
-                        except queue.Empty:
+                        # Wake for a status message or the browser going away; the
+                        # timeout only paces keepalives that expose dead connections.
+                        readable, _, _ = select.select([client, self.connection], [], [], SSE_KEEPALIVE_SECONDS)
+                        if self.connection in readable and not self.connection.recv(4096):
+                            break  # the browser closed the stream
+                        if client in readable:
+                            items = client.take()
+                            if None in items:
+                                break
+                            for item in items:
+                                self._send_event(item)
+                        elif not readable:
                             self.wfile.write(b": keepalive\n\n")
                             self.wfile.flush()
-                            continue
-                        if item is None:
-                            break
-                        self._send_event(item)
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 finally:
                     web._unregister_client(client)
@@ -916,7 +1361,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         metavar="WIDTHxHEIGHT",
         help=f"desktop interface size in pixels (default {DEFAULT_WIDTH_PIXELS}x{DEFAULT_HEIGHT_PIXELS})",
     )
-    parser.add_argument("--no-gui", action="store_true", help="do not open the desktop interface")
+    parser.add_argument(
+        "--no-gui", action="store_true",
+        help="do not open the desktop interface; nothing plays on the desktop speakers",
+    )
+    parser.add_argument("--no-web", action="store_true", help="do not start the web interface")
     parser.add_argument("--verbose", action="store_true", help="log debug messages")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
@@ -929,10 +1378,16 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(threadName)s %(levelname)s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    if args.no_gui and args.no_web:
+        log.info("No window, no web \u2014 / no one is left to listen / %s rests quietly", APP_NAME)
+        return 0
     width_pixels, height_pixels = args.size
     media_dirs = resolve_media_dirs(args.mediadir)
 
-    control = ControlCenter(lambda on_status: MediaPlayer(on_status, width_pixels, height_pixels))
+    control = ControlCenter(
+        lambda on_status: MediaPlayer(on_status, width_pixels, height_pixels),
+        web_enabled=not args.no_web,
+    )
     control.start()
     first_media = find_default_media(media_dirs)
     if first_media is not None:
@@ -941,40 +1396,48 @@ def main(argv: list[str] | None = None) -> int:
         searched = ", ".join(str(d) for d in media_dirs) or "no media directories"
         control.report(f"Silence fills the room / no media files were found / in {searched}")
 
-    try:
-        web = WebUI(control, args.port)
-    except OSError as error:
-        log.error("Port %d is taken / another listener waits there / choose a new --port (%s)", args.port, error)
-        control.shutdown()
-        return 1
-    web.start()
-    log.info("web interface on port %d (all network interfaces)", web.port)
+    web: WebUI | None = None
+    if not args.no_web:
+        try:
+            web = WebUI(control, args.port)
+        except OSError as error:
+            log.error("Port %d is taken / another listener waits there / choose a new --port (%s)", args.port, error)
+            control.shutdown()
+            return 1
+        web.start()
+        log.info("web interface on port %d (all network interfaces)", web.port)
 
     desktop: DesktopUI | None = None
     if not args.no_gui:
         try:
             desktop = DesktopUI(control, width_pixels, height_pixels)
         except Exception as error:  # ImportError or TclError when there is no display
-            log.warning("No window can open / the desktop sleeps without light / web only now (%s)", error)
-
-    shutdown_requested = threading.Event()
+            log.warning("No window can open / the desktop sleeps without light / (%s)", error)
+            if web is None:
+                log.error("No desktop and no web / slopstream has no one to serve / try without --no-web")
+                control.shutdown()
+                return 1
 
     def handle_signal(signum: int, frame: object) -> None:
-        shutdown_requested.set()
-        if desktop is not None:
-            desktop.request_quit()
+        # Hand off to a thread: a signal handler must not take locks the main thread may hold.
+        threading.Thread(
+            target=control.request_exit, args=(signal.Signals(signum).name,), name="signal", daemon=True
+        ).start()
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
 
     try:
         if desktop is not None:
+            control.add_exit_listener(desktop.request_quit)
+            if control.exit_requested():
+                desktop.request_quit()  # the exit came before the listener was added
             threading.current_thread().name = "DesktopUI"
             desktop.run()
-        else:
-            shutdown_requested.wait()
+        control.wait_for_exit()
     finally:
-        web.shutdown()
+        if web is not None:
+            web.shutdown()
         control.shutdown()
     return 0
 

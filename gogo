@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#set -x
+set -v
+
+./slopstream.py --help
+./slopstream.py --no-gui
