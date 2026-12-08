@@ -2,6 +2,7 @@
 """Unit tests for slopstream."""
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -270,6 +271,45 @@ class WebUITest(TempDirTestCase):
             urllib.request.urlopen(self.base_url + "/media/999/other.mp3", timeout=WAIT_SECONDS)
         self.assertEqual(caught.exception.code, 404)
         caught.exception.close()
+
+    def test_quit_all_closes_every_browser_and_exits(self):
+        events = urllib.request.urlopen(self.base_url + "/api/events", timeout=WAIT_SECONDS)
+        first = self.read_event(events)
+        self.assertEqual(first["interface_controls"], ["quit", "quit_all"])
+        self.assertIn("quit", first["button_labels"]["quit"])
+
+        request = urllib.request.Request(self.base_url + "/api/quit_all", method="POST")
+        with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 202)
+        self.assertTrue(self.control._exit_event.wait(WAIT_SECONDS))
+
+        # Shutting the web interface down tells each browser not to reconnect.
+        self.web.shutdown()
+        lines = events.read().decode("utf-8").splitlines()
+        events.close()
+        self.assertIn("event: close", lines)
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display for the desktop UI")
+class DesktopQuitTest(TempDirTestCase):
+    def make_desktop(self):
+        control, waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        control.web_client_connected()  # a browser stays open, so closing the desktop alone keeps running
+        desktop = slopstream.DesktopUI(control, 640, 480)
+        return control, waiter, desktop
+
+    def test_quit_closes_only_the_desktop(self):
+        control, waiter, desktop = self.make_desktop()
+        desktop._root.after_idle(desktop._buttons["quit"].invoke)
+        desktop.run()
+        self.assertFalse(control._exit_event.wait(SHORT_TIMEOUT_SECONDS))
+
+    def test_quit_all_exits(self):
+        control, waiter, desktop = self.make_desktop()
+        control.add_exit_listener(desktop.request_quit)
+        desktop._root.after_idle(desktop._buttons["quit_all"].invoke)
+        desktop.run()
+        self.assertTrue(control._exit_event.wait(WAIT_SECONDS))
 
 
 class MainTest(unittest.TestCase):

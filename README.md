@@ -35,14 +35,22 @@ time.
   exits. With `--no-web` nothing can return, so closing the desktop window
   stops the player and exits at once.
 
-Both interfaces show the same lines: application name, media name, full path,
-player controls (play, pause, stop), status, and the version on the bottom line.
+Both interfaces show the same lines: application name with the quit and quit
+all buttons at its right, media name, full path, player controls (play, pause,
+stop), status, and the version on the bottom line.
+
+- **quit** closes only that interface: the desktop window (browsers stay
+  connected) or that one browser (other browsers and the desktop stay). The
+  interface-loss rules above still apply. Reload the page to reconnect.
+- **quit all** closes every interface and exits cleanly.
 
 ## Web API
 
 - `GET /api/status` - current status as JSON
-- `GET /api/events` - status changes as Server-Sent Events
+- `GET /api/events` - status changes as Server-Sent Events; an `event: close`
+  message means slopstream is exiting and the browser should not reconnect
 - `POST /api/play`, `POST /api/pause`, `POST /api/stop`
+- `POST /api/quit_all` - close every interface and exit
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)
 
 ## Design

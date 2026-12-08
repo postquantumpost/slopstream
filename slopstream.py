@@ -52,6 +52,17 @@ MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
 
 # Player controls shown by every user interface, in display order.
 CONTROL_ACTIONS = ("play", "pause", "stop")
+# Interface buttons on the title line, in display order from left to right.
+# "quit" closes only the interface it is clicked in; "quit_all" exits the application.
+INTERFACE_ACTIONS = ("quit", "quit_all")
+# Button labels with their icons, shared by every user interface.
+BUTTON_LABELS = {
+    "play": "\u25b6 play",
+    "pause": "\u23f8 pause",
+    "stop": "\u23f9 stop",
+    "quit": "\u2715 quit",
+    "quit_all": "\u23fb quit all",
+}
 
 STATE_NO_MEDIA = "no media"
 STATE_STOPPED = "stopped"
@@ -126,6 +137,8 @@ class PlayerStatus:
             "message": self.message,
             "status_text": self.status_text(),
             "controls": list(CONTROL_ACTIONS),
+            "interface_controls": list(INTERFACE_ACTIONS),
+            "button_labels": dict(BUTTON_LABELS),
             "active_control": ACTIVE_CONTROL_FOR_STATE.get(self.state, ""),
         }
 
@@ -649,6 +662,10 @@ class ControlCenter:
         """Stop the player and ask the application to exit."""
         self._commands.put(("exit", reason))
 
+    def quit_all(self, source: str) -> None:
+        """The "quit all" action: close every interface and exit cleanly."""
+        self.request_exit(f"quit all from the {source}")
+
     def wait_for_exit(self) -> None:
         self._exit_event.wait()
 
@@ -834,8 +851,20 @@ class DesktopUI:
         frame.pack(fill=tk.BOTH, expand=True)
         frame.columnconfigure(0, weight=1)
 
-        self._app_label = tk.Label(frame, text=APP_NAME, font=title_font)
-        self._app_label.grid(row=0, column=0, sticky="w")
+        self._buttons: dict[str, object] = {}  # every button, by action name
+        header = tk.Frame(frame)
+        header.grid(row=0, column=0, sticky="ew")
+        self._app_label = tk.Label(header, text=APP_NAME, font=title_font)
+        self._app_label.pack(side=tk.LEFT)
+        interface_commands = {
+            "quit": self._root.quit,  # closes only this desktop interface
+            "quit_all": lambda: self._control.quit_all("desktop"),
+        }
+        # Packed from the right edge, so reverse to keep INTERFACE_ACTIONS order left to right.
+        for action in reversed(INTERFACE_ACTIONS):
+            button = tk.Button(header, text=BUTTON_LABELS[action], command=interface_commands[action])
+            button.pack(side=tk.RIGHT, padx=(6, 0))
+            self._buttons[action] = button
         self._name_label = tk.Label(frame, font=name_font, anchor="w", justify="left")
         self._name_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         self._path_label = tk.Label(frame, anchor="w", justify="left")
@@ -845,9 +874,10 @@ class DesktopUI:
 
         controls = tk.Frame(frame)
         controls.grid(row=3, column=0, sticky="w", pady=(10, 0))
-        self._buttons: dict[str, object] = {}
         for action in CONTROL_ACTIONS:
-            button = tk.Button(controls, text=action, width=8, command=lambda a=action: self._control.perform(a))
+            button = tk.Button(
+                controls, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
+            )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
 
@@ -933,18 +963,20 @@ WEB_PAGE = """<!DOCTYPE html>
 <style>
   html, body { margin: 0; height: 100%; font-family: sans-serif; }
   body { display: flex; flex-direction: column; box-sizing: border-box; padding: 8px 12px; }
-  #app_name { font-size: 2em; font-weight: bold; }
+  #header { display: flex; align-items: center; gap: 6px; }
+  #app_name { font-size: 2em; font-weight: bold; margin-right: auto; }
   #media_name { font-size: 1.4em; font-weight: bold; margin-top: 8px; overflow-wrap: anywhere; }
   #media_path { overflow-wrap: anywhere; }
   #controls { margin-top: 10px; }
-  #controls button { min-width: 6em; margin-right: 6px; padding: 4px 8px; font-size: 1em; }
+  button { padding: 4px 8px; font-size: 1em; }
+  #controls button { min-width: 6.5em; margin-right: 6px; }
   #controls button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: #ccc; }
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
   #spacer { flex: 1; }
 </style>
 </head>
 <body>
-<div id="app_name">slopstream</div>
+<div id="header"><div id="app_name">slopstream</div></div>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="controls"></div>
@@ -957,36 +989,48 @@ WEB_PAGE = """<!DOCTYPE html>
 const SYNC_TOLERANCE_SECONDS = 0.5;  // seconds of drift from the server clock before seeking
 const byId = (id) => document.getElementById(id);
 const audio = byId("player");
-let shownControls = "";
+const shownButtons = new Map();  // container id -> comma separated actions shown in it
 let latest = null;
 let loadedMediaUrl = "";
 let audioBlocked = false;  // the browser refused to start audio without a user gesture
+let closedMessage = "";  // set once this web interface is closed
 
 function renderStatusText() {
+  if (closedMessage) {
+    byId("status_text").textContent = closedMessage;
+    return;
+  }
   if (!latest) { return; }
   byId("status_text").textContent = audioBlocked
     ? latest.status_text + " \\u2014 click anywhere to hear it in this browser"
     : latest.status_text;
 }
 
+// Create the buttons for actions inside container, keeping keepFirst children in place.
+function renderButtons(container, actions, labels, onClick, keepFirst) {
+  const key = actions.join(",");
+  if (shownButtons.get(container.id) === key) { return; }
+  shownButtons.set(container.id, key);
+  while (container.children.length > keepFirst) { container.lastChild.remove(); }
+  for (const action of actions) {
+    const button = document.createElement("button");
+    button.textContent = labels[action] || action;
+    button.dataset.action = action;
+    button.addEventListener("click", () => onClick(action));
+    container.appendChild(button);
+  }
+}
+
 function render(s) {
+  if (closedMessage) { return; }
   latest = s;
   byId("app_name").textContent = s.app_name;
   byId("media_name").textContent = s.display_media_name;
   byId("media_path").textContent = s.display_media_path;
   byId("version_text").textContent = s.version_text;
+  renderButtons(byId("header"), s.interface_controls, s.button_labels, interfaceAction, 1);
   const controls = byId("controls");
-  if (shownControls !== s.controls.join(",")) {
-    shownControls = s.controls.join(",");
-    controls.replaceChildren();
-    for (const action of s.controls) {
-      const button = document.createElement("button");
-      button.textContent = action;
-      button.dataset.action = action;
-      button.addEventListener("click", () => perform(action));
-      controls.appendChild(button);
-    }
-  }
+  renderButtons(controls, s.controls, s.button_labels, perform, 0);
   for (const button of controls.children) {
     button.classList.toggle("active", button.dataset.action === s.active_control);
   }
@@ -1029,7 +1073,7 @@ function syncAudio(s) {
 }
 
 document.addEventListener("click", () => {
-  if (audioBlocked && latest) { syncAudio(latest); }
+  if (audioBlocked && latest && !closedMessage) { syncAudio(latest); }
 });
 
 async function perform(action) {
@@ -1041,9 +1085,32 @@ async function perform(action) {
   }
 }
 
+// Close only this web interface: its event stream and its audio.
+function closeInterface(message) {
+  if (closedMessage) { return; }
+  closedMessage = message;
+  events.close();
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  for (const button of document.querySelectorAll("button")) { button.disabled = true; }
+  renderStatusText();
+}
+
+function interfaceAction(action) {
+  if (action === "quit") {
+    closeInterface("this web interface is closed \\u2014 reload the page to reconnect");
+  } else {
+    perform(action);  // the server answers by closing every interface
+  }
+}
+
 const events = new EventSource("/api/events");
 events.onmessage = (event) => render(JSON.parse(event.data));
-events.onerror = () => { byId("status_text").textContent = "disconnected \\u2014 reconnecting"; };
+events.addEventListener("close", () => closeInterface("slopstream has exited"));
+events.onerror = () => {
+  if (!closedMessage) { byId("status_text").textContent = "disconnected \\u2014 reconnecting"; }
+};
 </script>
 </body>
 </html>
@@ -1154,6 +1221,7 @@ class WebUI:
     def __init__(self, control: ControlCenter, port: int = DEFAULT_PORT) -> None:
         self._control = control
         self._clients_lock = threading.Lock()  # guards _clients and _closing
+        self._clients_changed = threading.Condition(self._clients_lock)  # notified when a client leaves
         self._clients: set[_EventClient] = set()
         self._closing = False
         handler = self._make_handler()
@@ -1172,11 +1240,15 @@ class WebUI:
         self._thread.start()
 
     def shutdown(self) -> None:
+        """Close every browser event stream, then stop serving."""
         self._control.remove_listener(self._on_status)
-        with self._clients_lock:
+        with self._clients_changed:
             self._closing = True
             for client in self._clients:
                 client.push(None)
+            # Let each stream deliver its close event before the process exits.
+            if not self._clients_changed.wait_for(lambda: not self._clients, STOP_TIMEOUT_SECONDS):
+                log.warning("%d web event streams did not close in time", len(self._clients))
         self._server.shutdown()
         self._thread.join()
         self._server.server_close()
@@ -1198,8 +1270,9 @@ class WebUI:
         return client
 
     def _unregister_client(self, client: _EventClient) -> None:
-        with self._clients_lock:
+        with self._clients_changed:
             self._clients.discard(client)
+            self._clients_changed.notify_all()
         client.close()
         self._control.web_client_disconnected()
 
@@ -1240,6 +1313,10 @@ class WebUI:
                 if length:
                     self.rfile.read(length)
                 action = self.path.removeprefix("/api/")
+                if self.path == "/api/quit_all":
+                    self._send_json(202, {"accepted": action})
+                    web._control.quit_all("web")
+                    return
                 if not self.path.startswith("/api/") or action not in CONTROL_ACTIONS:
                     self._send_json(404, {"error": f"unknown action: {action}"})
                     return
@@ -1313,6 +1390,9 @@ class WebUI:
                         if client in readable:
                             items = client.take()
                             if None in items:
+                                # Tell the browser not to reconnect: the application is exiting.
+                                self.wfile.write(b"event: close\ndata: {}\n\n")
+                                self.wfile.flush()
                                 break
                             for item in items:
                                 self._send_event(item)
