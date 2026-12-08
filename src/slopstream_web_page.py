@@ -19,16 +19,19 @@ WEB_PAGE = """<!DOCTYPE html>
   #controls button { min-width: 6.5em; margin-right: 6px; }
   #controls button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: #ccc; }
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
-  #spacer { flex: 1; }
+  /* The application image takes the space left over, pushing the lines below to the bottom. */
+  #image_area { flex: 1 1 0; min-height: 0; margin-top: 8px; }
+  #app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
 </style>
 </head>
 <body>
 <div id="header"><div id="app_name">slopstream</div><a id="web_url" target="_blank" rel="noopener"></a></div>
+<div id="image_area"><img id="app_image" src="/slopstream.jpeg" alt="slopstream"
+ onerror="this.hidden = true"></div>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="controls"></div>
 <div id="status_text"></div>
-<div id="spacer"></div>
 <div id="version_text"></div>
 <audio id="player" preload="auto"></audio>
 <script>

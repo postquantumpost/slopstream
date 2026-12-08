@@ -12,7 +12,15 @@ import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from slopstream_common import APP_NAME, CONTROL_ACTIONS, DEFAULT_PORT, PlayerStatus, log
+from slopstream_common import (
+    APP_IMAGE_NAME,
+    APP_NAME,
+    CONTROL_ACTIONS,
+    DEFAULT_PORT,
+    PlayerStatus,
+    find_app_image,
+    log,
+)
 from slopstream_control import ControlCenter
 from slopstream_version import __version__
 from slopstream_web_page import WEB_PAGE
@@ -256,6 +264,8 @@ class WebUI:
                     self._serve_events()
                 elif self.path.startswith("/media/"):
                     self._serve_media()
+                elif self.path == f"/{APP_IMAGE_NAME}":
+                    self._serve_app_image()
                 else:
                     self._send_json(404, {"error": "not found"})
 
@@ -273,6 +283,17 @@ class WebUI:
                     return
                 web._control.perform(action)
                 self._send_json(202, {"accepted": action})
+
+            def _serve_app_image(self) -> None:
+                path = find_app_image()
+                try:
+                    body = path.read_bytes() if path is not None else None
+                except OSError:
+                    body = None
+                if body is None:
+                    self._send_json(404, {"error": "no application image"})
+                    return
+                self._send(200, mimetypes.guess_type(path.name)[0] or "application/octet-stream", body)
 
             def _serve_media(self) -> None:
                 """Send the currently open media file, honoring a single byte range."""

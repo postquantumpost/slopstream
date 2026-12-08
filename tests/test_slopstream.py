@@ -280,6 +280,10 @@ class WebUITest(TempDirTestCase):
             self.assertEqual(response.headers["Content-Range"], f"bytes 10-19/{self.media.stat().st_size}")
             self.assertEqual(response.read(), self.media.read_bytes()[10:20])
 
+        with urllib.request.urlopen(self.base_url + "/slopstream.jpeg", timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.headers["Content-Type"], "image/jpeg")
+            self.assertEqual(response.read(), slopstream_common.find_app_image().read_bytes())
+
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(self.base_url + "/media/999/other.mp3", timeout=WAIT_SECONDS)
         self.assertEqual(caught.exception.code, 404)

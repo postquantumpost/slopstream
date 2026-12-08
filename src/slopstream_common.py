@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import sys
 import time
 import urllib.parse
 from pathlib import Path
@@ -40,6 +41,17 @@ ACTIVE_CONTROL_FOR_STATE = {STATE_PLAYING: "play", STATE_PAUSED: "pause", STATE_
 
 
 log = logging.getLogger(APP_NAME)
+
+APP_IMAGE_NAME = "slopstream.jpeg"  # the image representing the application
+
+
+def find_app_image() -> Path | None:
+    """The application image: next to the source, or where the package installs it."""
+    for directory in (Path(__file__).resolve().parent, Path(sys.prefix) / "share" / APP_NAME):
+        path = directory / APP_IMAGE_NAME
+        if path.is_file():
+            return path
+    return None
 
 
 class UnsupportedActionError(Exception):

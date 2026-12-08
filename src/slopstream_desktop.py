@@ -6,9 +6,20 @@ import os
 import signal
 import threading
 
-from slopstream_common import APP_NAME, BUTTON_LABELS, CONTROL_ACTIONS, INTERFACE_ACTIONS, PlayerStatus
+from slopstream_common import (
+    APP_IMAGE_NAME,
+    APP_NAME,
+    BUTTON_LABELS,
+    CONTROL_ACTIONS,
+    INTERFACE_ACTIONS,
+    PlayerStatus,
+    find_app_image,
+    log,
+)
 from slopstream_control import ControlCenter
 from slopstream_version import __version__
+
+IMAGE_RESIZE_DELAY_MILLISECONDS = 100  # milliseconds a window size must hold before the image is rescaled
 
 
 class DesktopUI:
@@ -70,15 +81,30 @@ class DesktopUI:
         self._web_url = ""
         self._web_url_label = tk.Label(header, font=link_font, fg="#0645ad", cursor="hand2")
         self._web_url_label.bind("<Button-1>", lambda event: self._open_web_interface())
+
+        # The application image takes the space left over, pushing the lines below to the bottom.
+        image_area = tk.Frame(frame, width=1, height=1)
+        image_area.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        image_area.pack_propagate(False)  # sized by the window, not by the image inside it
+        frame.rowconfigure(1, weight=1)
+        self._image_label = tk.Label(image_area)
+        self._image_label.place(relx=0.5, rely=0.5, anchor="center")
+        self._image_source = self._load_app_image()
+        self._image_photo: object | None = None  # keeps the shown Tk image alive
+        self._image_resize_job: str | None = None
+        self._image_area_size_pixels = (0, 0)
+        if self._image_source is not None:
+            image_area.bind("<Configure>", self._on_image_area_configure)
+
         self._name_label = tk.Label(frame, font=name_font, anchor="w", justify="left")
-        self._name_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self._name_label.grid(row=2, column=0, sticky="ew", pady=(8, 0))
         self._path_label = tk.Label(frame, anchor="w", justify="left")
-        self._path_label.grid(row=2, column=0, sticky="ew")
+        self._path_label.grid(row=3, column=0, sticky="ew")
         for label in (self._name_label, self._path_label):
             label.bind("<Configure>", lambda event, widget=label: widget.configure(wraplength=event.width))
 
         controls = tk.Frame(frame)
-        controls.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        controls.grid(row=4, column=0, sticky="w", pady=(10, 0))
         for action in CONTROL_ACTIONS:
             button = tk.Button(
                 controls, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
@@ -87,13 +113,56 @@ class DesktopUI:
             self._buttons[action] = button
 
         self._status_label = tk.Label(frame, anchor="w", justify="left")
-        self._status_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        self._status_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         self._status_label.bind("<Configure>", lambda event: self._status_label.configure(wraplength=event.width))
-        frame.rowconfigure(5, weight=1)  # spacer keeps the version on the bottom line
         self._version_label = tk.Label(frame, text=f"version {__version__}", anchor="w")
         self._version_label.grid(row=6, column=0, sticky="ew")
 
         control.add_listener(self._on_status)
+
+    @staticmethod
+    def _load_app_image() -> object | None:
+        """The application image as a Pillow image, or None when it can not be shown."""
+        path = find_app_image()
+        if path is None:
+            log.warning("The picture is gone / an empty frame waits for it / (%s not found)", APP_IMAGE_NAME)
+            return None
+        try:
+            from PIL import Image
+        except ImportError:
+            log.warning("Pillow is not here / the picture stays in its file / pip install Pillow")
+            return None
+        try:
+            with Image.open(path) as image:
+                return image.convert("RGB")
+        except OSError as error:
+            log.warning("The picture will not load / its bytes are tangled and torn / (%s)", error)
+            return None
+
+    def _on_image_area_configure(self, event: object) -> None:
+        self._image_area_size_pixels = (event.width, event.height)
+        if self._image_resize_job is not None:
+            self._root.after_cancel(self._image_resize_job)
+        self._image_resize_job = self._root.after(IMAGE_RESIZE_DELAY_MILLISECONDS, self._show_image)
+
+    def _show_image(self) -> None:
+        """Fit the image inside its area, keeping its proportions and never enlarging it."""
+        from PIL import Image, ImageTk
+
+        self._image_resize_job = None
+        area_width_pixels, area_height_pixels = self._image_area_size_pixels
+        image_width_pixels, image_height_pixels = self._image_source.size
+        scale = min(1.0, area_width_pixels / image_width_pixels, area_height_pixels / image_height_pixels)
+        width_pixels = max(1, int(image_width_pixels * scale))
+        height_pixels = max(1, int(image_height_pixels * scale))
+        if self._image_photo is not None and (self._image_photo.width(), self._image_photo.height()) == (
+            width_pixels,
+            height_pixels,
+        ):
+            return
+        resized = self._image_source.resize((width_pixels, height_pixels), Image.LANCZOS)
+        self._image_photo = ImageTk.PhotoImage(resized, master=self._root)
+        self._image_label.configure(image=self._image_photo)
 
     def request_quit(self) -> None:
         """Thread-safe request to close the window."""

@@ -10,6 +10,8 @@ description = "Yet another media player application"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
+# Pillow shows the application image in the desktop interface.
+dependencies = ["Pillow"]
 
 [project.scripts]
 slopstream = "slopstream:main"
@@ -28,6 +30,10 @@ py-modules = [
     "slopstream_web",
     "slopstream_web_page",
 ]
+
+# The application image; find_app_image() in slopstream_common.py looks for it here once installed.
+[tool.setuptools.data-files]
+"share/slopstream" = ["src/slopstream.jpeg"]
 
 [tool.setuptools.dynamic]
 version = { attr = "slopstream_version.__version__" }

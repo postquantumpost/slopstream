@@ -15,6 +15,8 @@ time.
 
 - Python 3.10 or newer with tkinter (desktop interface)
 - `ffplay` and `ffprobe` (FFmpeg) on `PATH`
+- Pillow (`pip install Pillow`) to show the application image in the desktop
+  interface; without it the desktop interface runs without the image
 
 ## Running
 
@@ -36,8 +38,11 @@ time.
   stops the player and exits at once.
 
 Both interfaces show the same lines: application name with the web address,
-quit and quit all at its right, media name, full path, player controls (play,
-pause, stop), status, and the version on the bottom line.
+quit and quit all at its right, then the application image
+(`src/slopstream.jpeg`), then media name, full path, player controls (play,
+pause, stop) and status at the bottom of the window just above the version on
+the bottom line. The image fills the space between, shrinking with the window
+and never growing past its own size.
 
 - The **web address** uses one of this computer's external IP addresses (IPv4
   if there is one, otherwise IPv6), so it can be copied to another machine on
@@ -55,6 +60,7 @@ pause, stop), status, and the version on the bottom line.
   message means slopstream is exiting and the browser should not reconnect
 - `POST /api/play`, `POST /api/pause`, `POST /api/stop`
 - `POST /api/quit_all` - close every interface and exit
+- `GET /slopstream.jpeg` - the application image
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)
 
 ## Design
@@ -75,7 +81,8 @@ application. The source is in `src/`, one module per thread or job:
 | --- | --- |
 | `slopstream.py` | main application: command line, startup and shutdown |
 | `slopstream_version.py` | `__version__`, the single version source |
-| `slopstream_common.py` | shared names, constants, `PlayerStatus` |
+| `slopstream_common.py` | shared names, constants, `PlayerStatus`, application image lookup |
+| `slopstream.jpeg` | the application image, shown by every interface |
 | `slopstream_media.py` | media directories and media file discovery |
 | `slopstream_backend.py` | `MediaPlayerInterface` and the media type backends |
 | `slopstream_player.py` | `MediaPlayer` thread |
@@ -147,7 +154,8 @@ address shown on every interface.
 ## Version and packaging
 
 The version (initially `1.0.0.0`) has a single source: `__version__` in
-`src/slopstream_version.py`. `pyproject.toml` reads it at build time.
+`src/slopstream_version.py`. `pyproject.toml` reads it at build time. The
+package installs the application image in `<prefix>/share/slopstream/`.
 
 ```bash
 python3 -m venv .venv
