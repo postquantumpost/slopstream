@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -20,6 +22,7 @@ sys.path.insert(0, str(PROJECT_DIR / "src"))
 
 import slopstream  # noqa: E402
 import slopstream_backend  # noqa: E402
+import slopstream_browse  # noqa: E402
 import slopstream_common  # noqa: E402
 import slopstream_config  # noqa: E402
 import slopstream_control  # noqa: E402
@@ -102,6 +105,30 @@ class MediaDiscoveryTest(TempDirTestCase):
         full.mkdir()
         (full / "song.mp3").write_bytes(b"")
         self.assertEqual(slopstream_media.find_default_media([empty, full]), full / "song.mp3")
+
+
+class FileBrowseTest(TempDirTestCase):
+    def test_home_and_directory_entries(self):
+        playlist = self.tmp_dir / "Mix.PLAYLIST.JSON"
+        playlist.write_text("{}", encoding="utf-8")
+        (self.tmp_dir / "notes.txt").write_text("notes", encoding="utf-8")
+        (self.tmp_dir / "nested").mkdir()
+        browser = slopstream_browse.FileBrowser([self.tmp_dir, self.tmp_dir])
+        home = browser.list()
+        self.assertEqual(home[0].path, str(self.tmp_dir))
+        self.assertEqual(len([entry for entry in home if entry.path == str(self.tmp_dir)]), 1)
+        self.assertIn(str(Path.cwd()), [entry.path for entry in home])
+        self.assertIn(str(Path.home()), [entry.path for entry in home])
+        entries = {entry.name: entry.kind for entry in browser.list(str(self.tmp_dir))}
+        self.assertEqual(entries[".."], "directory")
+        self.assertEqual(entries["nested"], "directory")
+        self.assertEqual(entries[self.media.name], "media")
+        self.assertEqual(entries[playlist.name], "playlist")
+        self.assertEqual(entries["notes.txt"], "other")
+        with self.assertRaises(OSError):
+            browser.list(str(self.tmp_dir / "missing"))
+        with self.assertRaises(ValueError):
+            browser.require_file(str(self.tmp_dir / "notes.txt"), "media")
 
 
 class ControlChainTest(TempDirTestCase):
@@ -290,6 +317,37 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(caught.exception.code, 404)
         caught.exception.close()
 
+    def test_browse_and_open_media_and_playlist(self):
+        playlist = self.tmp_dir / "mix.playlist.json"
+        playlist.write_text("{}", encoding="utf-8")
+        location = urllib.parse.urlencode({"path": str(self.tmp_dir)})
+        with urllib.request.urlopen(self.base_url + "/api/browse?" + location, timeout=WAIT_SECONDS) as response:
+            listing = json.load(response)
+        self.assertEqual(listing["location"], str(self.tmp_dir))
+        kinds = {entry["name"]: entry["kind"] for entry in listing["entries"]}
+        self.assertEqual(kinds[self.media.name], "media")
+        self.assertEqual(kinds[playlist.name], "playlist")
+
+        def open_file(action, path):
+            request = urllib.request.Request(
+                self.base_url + "/api/open_" + action, data=json.dumps({"path": str(path)}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            return urllib.request.urlopen(request, timeout=WAIT_SECONDS)
+
+        with open_file("playlist", playlist) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        with open_file("media", self.media) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(self.media)
+                             and s.playlist_path == str(playlist))
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            open_file("media", playlist)
+        self.assertEqual(error.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(self.base_url + "/api/browse?path=relative", timeout=WAIT_SECONDS)
+
     def test_media_served_with_ranges(self):
         media_url = self.base_url + self.control.status().media_url()
         with urllib.request.urlopen(media_url, timeout=WAIT_SECONDS) as response:
@@ -350,6 +408,59 @@ class DesktopQuitTest(TempDirTestCase):
         desktop._root.after_idle(desktop._buttons["quit_all"].invoke)
         desktop.run()
         self.assertTrue(control._exit_event.wait(WAIT_SECONDS))
+
+    def test_file_browser_navigation_and_open_actions(self):
+        playlist = self.tmp_dir / "mix.playlist.json"
+        playlist.write_text("{}", encoding="utf-8")
+        (self.tmp_dir / "notes.txt").write_text("notes", encoding="utf-8")
+        control, waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        control.web_client_connected()
+        desktop = slopstream_desktop.DesktopUI(
+            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
+        )
+        try:
+            desktop._select_tab("file_browse")
+            self.assertEqual(str(desktop._browse_buttons["home"]["state"]), "disabled")
+            desktop._browse_list.selection_set(0)
+            desktop._browse_selection_changed()
+            self.assertEqual(str(desktop._browse_buttons["select"]["state"]), "normal")
+            desktop._browse_action("select")
+            self.assertEqual(desktop._browse_location, str(self.tmp_dir))
+            desktop._select_tab("player")
+            desktop._select_tab("file_browse")
+            self.assertEqual(desktop._browse_location, str(self.tmp_dir))
+
+            def choose(name):
+                index = next(i for i, entry in enumerate(desktop._browse_entries) if entry.name == name)
+                desktop._browse_list.selection_clear(0, "end")
+                desktop._browse_list.selection_set(index)
+                desktop._browse_selection_changed()
+
+            choose("notes.txt")
+            self.assertEqual(str(desktop._browse_buttons["media"]["state"]), "disabled")
+            self.assertEqual(str(desktop._browse_buttons["playlist"]["state"]), "disabled")
+            choose(playlist.name)
+            self.assertEqual(str(desktop._browse_buttons["playlist"]["state"]), "normal")
+            desktop._root.update()
+            bounds = desktop._browse_list.bbox(desktop._browse_list.curselection()[0])
+            self.assertIsNotNone(bounds)
+            desktop._browse_double_click(types.SimpleNamespace(y=bounds[1] + 1))
+            self.assertEqual(desktop._selected_tab, "playlist")
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+
+            desktop._select_tab("file_browse")
+            choose(self.media.name)
+            self.assertEqual(str(desktop._browse_buttons["media"]["state"]), "normal")
+            desktop._browse_action("media")
+            self.assertEqual(desktop._selected_tab, "player")
+            waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")
+            desktop._select_tab("file_browse")
+            desktop._browse_action("home")
+            self.assertIsNone(desktop._browse_location)
+            self.assertEqual(str(desktop._browse_buttons["home"]["state"]), "disabled")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
 
 
 class WebUrlTest(unittest.TestCase):

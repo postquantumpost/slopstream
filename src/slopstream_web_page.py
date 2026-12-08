@@ -41,6 +41,14 @@ WEB_PAGE = """<!DOCTYPE html>
   #bottom_line { display: flex; gap: 16px; margin-top: 6px; }
   #version_text { flex: none; white-space: nowrap; }
   #app_status_text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+  #browse_location { overflow-wrap: anywhere; }
+  #browse_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 4px;
+    border: 1px solid var(--button_border); }
+  .browse_entry { display: block; width: 100%; text-align: left; border: 0; border-radius: 0;
+    background: var(--background); white-space: pre; }
+  .browse_entry[aria-selected="true"] { background: var(--button_active_background); }
+  #browse_error { overflow-wrap: anywhere; }
+  #browse_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -55,6 +63,15 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="media_path"></div>
 <div id="controls"></div>
 <div id="status_text"></div>
+</div>
+<div class="tab_page" id="page_file_browse" data-tab="file_browse" hidden>
+<div id="browse_location"></div>
+<div id="browse_list" role="listbox" aria-label="Files and directories"></div>
+<div id="browse_error" role="status"></div>
+<div id="browse_buttons">
+<button id="browse_home" disabled></button><button id="browse_select" disabled></button>
+<button id="browse_media" disabled></button><button id="browse_playlist" disabled></button>
+</div>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -73,6 +90,10 @@ let closedMessage = "";  // set once this web interface is closed
 let localAppMessage = "";  // this browser's own news for the application status line
 let selectedTab = "";  // each web interface picks its own tab
 let copyFeedbackTimer = null;  // restores the copy button label after a copy
+let browseLocation = null;
+let browseSelected = null;
+let browseInitialized = false;
+let browseRequest = 0;
 
 // The player status line inside the player tab, and the application status line at the bottom.
 function renderStatusText() {
@@ -131,6 +152,80 @@ function selectTab(tab) {
   selectedTab = tab;
   for (const page of byId("tab_panel").children) { page.hidden = page.dataset.tab !== tab; }
   for (const button of byId("tab_bar").children) { button.classList.toggle("active", button.dataset.tab === tab); }
+  if (tab === "file_browse" && !browseInitialized && !closedMessage) {
+    browseInitialized = true;
+    browseShow(null);
+  }
+}
+
+function browseButtons() {
+  for (const action of ["home", "select", "media", "playlist"]) {
+    const button = byId("browse_" + action);
+    if (latest) { button.textContent = latest.button_labels["browse_" + action]; }
+    const kind = action === "select" ? "directory" : action;
+    button.disabled = !!closedMessage || (action === "home"
+      ? browseLocation === null : !browseSelected || browseSelected.kind !== kind);
+  }
+}
+
+async function browseShow(location) {
+  const request = ++browseRequest;
+  try {
+    const response = await fetch("/api/browse" + (location === null ? "" : "?path=" + encodeURIComponent(location)));
+    const result = await response.json();
+    if (!response.ok) { throw new Error(result.error || response.status); }
+    if (request !== browseRequest || closedMessage) { return; }
+    browseLocation = result.location;
+    browseSelected = null;
+    byId("browse_location").textContent = browseLocation === null ? "home" : browseLocation;
+    byId("browse_error").textContent = "";
+    const list = byId("browse_list");
+    list.replaceChildren();
+    for (const entry of result.entries) {
+      const item = document.createElement("button");
+      item.className = "browse_entry";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", "false");
+      item.textContent = entry.name;
+      item.addEventListener("click", () => {
+        browseSelected = entry;
+        for (const other of list.children) { other.setAttribute("aria-selected", String(other === item)); }
+        browseButtons();
+      });
+      item.addEventListener("dblclick", () => {
+        if (entry.kind === "directory") { browseAction("select"); }
+        else if (entry.kind === "media" || entry.kind === "playlist") { browseAction(entry.kind); }
+      });
+      list.appendChild(item);
+    }
+    list.scrollTop = 0;
+    list.scrollLeft = 0;
+    browseButtons();
+  } catch (error) {
+    if (request === browseRequest && !closedMessage) { byId("browse_error").textContent = "Cannot browse: " + error; }
+  }
+}
+
+async function browseAction(action) {
+  if (closedMessage) { return; }
+  if (action === "home") { await browseShow(null); return; }
+  const entry = browseSelected;
+  if (!entry) { return; }
+  if (action === "select" && entry.kind === "directory") { await browseShow(entry.path); return; }
+  if (entry.kind !== action || !["media", "playlist"].includes(action)) { return; }
+  try {
+    const response = await fetch("/api/open_" + action, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({path: entry.path})
+    });
+    const result = await response.json();
+    if (!response.ok) { throw new Error(result.error || response.status); }
+    if (!closedMessage) { selectTab(action === "media" ? "player" : "playlist"); }
+  } catch (error) {
+    if (!closedMessage) { byId("browse_error").textContent = "Cannot open: " + error; }
+  }
+}
+for (const action of ["home", "select", "media", "playlist"]) {
+  byId("browse_" + action).addEventListener("click", () => browseAction(action));
 }
 
 // Create the buttons for actions inside container, keeping keepFirst children in place.
@@ -167,6 +262,7 @@ function render(s) {
   if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
   renderButtons(byId("header"), s.interface_controls, s.button_labels, interfaceAction, 3);
   renderTabs(s);
+  browseButtons();
   const controls = byId("controls");
   renderButtons(controls, s.controls, s.button_labels, perform, 0);
   for (const button of controls.children) {

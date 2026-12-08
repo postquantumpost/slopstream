@@ -74,9 +74,21 @@ its right, the application status line. Each interface picks its own tab.
 - **player**: the application image (`src/slopstream.jpeg`), then media name,
   full path, player controls (play, pause, stop) and player status at the
   bottom of the panel.
-- **playlist**: the image and "no playlist selected" (not implemented yet).
+- **playlist**: the image and the selected playlist path, or "no playlist
+  selected". Playlist contents are not implemented yet.
 - **playlists**: the image and "no playlists" (not implemented yet).
-- **file browse**: the image and "unimplemented" (not implemented yet).
+- **file browse**: a scrollable file and directory picker. Home lists media
+  directories, the application's working directory, and the user's home
+  directory. Select an entry, then use **select** to enter a directory,
+  **open media** to play a media file, or **open playlist** to select a
+  `.playlist.json` file. Double-clicking an entry performs the same action.
+  `..` enters the parent directory; **home** returns to the initial list.
+  Each interface keeps its own browse location when switching tabs.
+
+The web server has no authentication and listens on all network interfaces.
+Anyone able to access it can browse directories readable by the slopstream
+process and open media files, including files outside the media directories.
+Use `--no-web` or network access controls on untrusted networks.
 
 The image fills the space left in the panel, shrinking with the window and
 never growing past its own size. The application status line shows which
@@ -108,6 +120,9 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   message means slopstream is exiting and the browser should not reconnect
 - `POST /api/play`, `POST /api/pause`, `POST /api/stop`
 - `POST /api/quit_all` - close every interface and exit
+- `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
+- `POST /api/open_media`, `POST /api/open_playlist` - select a file using a
+  JSON body containing an absolute `path`
 - `GET /slopstream.jpeg` - the application image
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)
 
@@ -130,6 +145,7 @@ application. The source is in `src/`, one module per thread or job:
 | `slopstream.py` | main application: command line, startup and shutdown |
 | `slopstream_version.py` | `__version__`, the single version source |
 | `slopstream_common.py` | shared names, constants, `PlayerStatus`, application image lookup |
+| `slopstream_browse.py` | filesystem listings and file-type classification |
 | `slopstream_config.py` | data directory, locked configuration creation and loading |
 | `slopstream.jpeg` | the application image, shown by every interface |
 | `slopstream_media.py` | media directories and media file discovery |
@@ -146,7 +162,7 @@ application. The source is in `src/`, one module per thread or job:
 up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `paused`), `media_name`, `media_path`, `media_id`, `message`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
-`web_url` and `app_status` (the application status line). `message` belongs
+`web_url`, `app_status` (the application status line) and `playlist_path`. `message` belongs
 to the player; the control center stamps `web_url` and `app_status`.
 `to_dict()` returns everything an interface renders, including the tabs and
 their messages, so every interface shows the same thing; the web interface
@@ -184,7 +200,7 @@ queue work, so every interface thread may call them.
 
 | Group | Methods |
 | --- | --- |
-| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `perform(action)` (by name) |
+| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `open_playlist(path)`, `perform(action)` (by name) |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |

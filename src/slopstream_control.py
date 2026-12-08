@@ -53,6 +53,7 @@ class ControlCenter:
         self._no_interface_deadline_monotonic_seconds: float | None = None  # time.monotonic() seconds
         self._exiting = False
         self._web_url = ""
+        self._playlist_path = ""
         self._player = player_factory(self._player_status_changed)
         self._thread = threading.Thread(target=self._run, name="ControlCenter")
 
@@ -126,6 +127,12 @@ class ControlCenter:
     def open_media(self, path: Path) -> None:
         self._commands.put(("player", "open", (Path(path),)))
 
+    def open_and_play(self, path: Path) -> None:
+        self._commands.put(("player", "open_and_play", (Path(path),)))
+
+    def open_playlist(self, path: Path) -> None:
+        self._commands.put(("playlist", str(path)))
+
     def set_web_url(self, url: str) -> None:
         """Show url on every interface as the way to open another web interface."""
         self._commands.put(("web_url", url))
@@ -169,6 +176,10 @@ class ControlCenter:
             elif kind == "web_url":
                 self._web_url = command[1]
                 self._restamp_status()
+            elif kind == "playlist":
+                if not self._exiting:
+                    self._playlist_path = command[1]
+                    self._restamp_status()
             elif kind == "interface":
                 self._interface_changed(command[1], command[2])
                 self._restamp_status()
@@ -234,7 +245,9 @@ class ControlCenter:
         self._set_status(status)
 
     def _set_status(self, status: PlayerStatus) -> None:
-        status = dataclasses.replace(status, web_url=self._web_url, app_status=self._app_status())
+        status = dataclasses.replace(
+            status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path
+        )
         with self._lock:
             self._status = status
             listeners = list(self._listeners)

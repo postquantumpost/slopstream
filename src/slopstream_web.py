@@ -10,8 +10,10 @@ import os
 import select
 import socket
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from slopstream_browse import FileBrowser
 from slopstream_common import (
     APP_IMAGE_NAME,
     APP_NAME,
@@ -173,8 +175,9 @@ class WebUI:
     from /media/<media id>/<file name>, following the player clock.
     """
 
-    def __init__(self, control: ControlCenter, port: int = DEFAULT_PORT) -> None:
+    def __init__(self, control: ControlCenter, port: int = DEFAULT_PORT, browser: FileBrowser | None = None) -> None:
         self._control = control
+        self._browser = browser if browser is not None else FileBrowser([])
         self._clients_lock = threading.Lock()  # guards _clients and _closing
         self._clients_changed = threading.Condition(self._clients_lock)  # notified when a client leaves
         self._clients: set[_EventClient] = set()
@@ -262,6 +265,18 @@ class WebUI:
                     self._send_json(200, web._control.status().to_dict())
                 elif self.path == "/api/events":
                     self._serve_events()
+                elif urllib.parse.urlsplit(self.path).path == "/api/browse":
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+                    if set(query) - {"path"} or len(query.get("path", [])) > 1:
+                        self._send_json(400, {"error": "invalid browse request"})
+                        return
+                    location = query["path"][0] if "path" in query else None
+                    try:
+                        entries = web._browser.list(location)
+                    except (OSError, ValueError) as error:
+                        self._send_json(400, {"error": f"cannot browse directory: {error}"})
+                        return
+                    self._send_json(200, {"location": location, "entries": [entry.to_dict() for entry in entries]})
                 elif self.path.startswith("/media/"):
                     self._serve_media()
                 elif self.path == f"/{APP_IMAGE_NAME}":
@@ -270,9 +285,31 @@ class WebUI:
                     self._send_json(404, {"error": "not found"})
 
             def do_POST(self) -> None:
-                length = int(self.headers.get("Content-Length") or 0)
-                if length:
-                    self.rfile.read(length)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid content length"})
+                    return
+                if length < 0 or length > 65536:
+                    self._send_json(400, {"error": "invalid content length"})
+                    return
+                body = self.rfile.read(length) if length else b""
+                if self.path in ("/api/open_media", "/api/open_playlist"):
+                    try:
+                        value = json.loads(body)
+                        if not isinstance(value, dict) or not isinstance(value.get("path"), str):
+                            raise ValueError("expected a file path")
+                        kind = "media" if self.path == "/api/open_media" else "playlist"
+                        path = web._browser.require_file(value["path"], kind)
+                    except (OSError, ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    if kind == "media":
+                        web._control.open_and_play(path)
+                    else:
+                        web._control.open_playlist(path)
+                    self._send_json(202, {"accepted": kind})
+                    return
                 action = self.path.removeprefix("/api/")
                 if self.path == "/api/quit_all":
                     self._send_json(202, {"accepted": action})

@@ -1,0 +1,64 @@
+"""Filesystem entries shared by the desktop and web file browsers."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from slopstream_media import MEDIA_EXTENSIONS
+
+
+@dataclass(frozen=True)
+class BrowseEntry:
+    name: str
+    path: str
+    kind: str
+
+    def to_dict(self) -> dict[str, str]:
+        return asdict(self)
+
+
+def file_kind(path: Path) -> str:
+    """Classify a current filesystem entry; missing entries are not selectable."""
+    if path.is_dir():
+        return "directory"
+    if path.is_file():
+        if path.name.lower().endswith(".playlist.json"):
+            return "playlist"
+        if path.suffix.lower() in MEDIA_EXTENSIONS:
+            return "media"
+    return "other"
+
+
+class FileBrowser:
+    """Stateless filesystem listings; each interface owns its navigation state."""
+
+    def __init__(self, media_dirs: list[Path]) -> None:
+        paths = [*media_dirs, Path.cwd(), Path.home()]
+        self._home_paths = tuple(dict.fromkeys(path.expanduser().resolve() for path in paths))
+
+    def list(self, location: str | None = None) -> list[BrowseEntry]:
+        if location is None:
+            return [BrowseEntry(str(path), str(path), file_kind(path)) for path in self._home_paths]
+        path = Path(location)
+        if not path.is_absolute():
+            raise ValueError("directory path must be absolute")
+        path = Path(os.path.abspath(path))
+        entries = []
+        with os.scandir(path) as directory:
+            for entry in directory:
+                entry_path = Path(entry.path)
+                entries.append(BrowseEntry(entry.name, str(entry_path), file_kind(entry_path)))
+        entries.sort(key=lambda entry: (entry.name.casefold(), entry.name))
+        if path.parent != path:
+            entries.insert(0, BrowseEntry("..", str(path.parent), "directory"))
+        return entries
+
+    def require_file(self, path: str, kind: str) -> Path:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            raise ValueError("file path must be absolute")
+        if file_kind(candidate) != kind:
+            raise ValueError(f"not an available {kind} file: {path}")
+        return candidate

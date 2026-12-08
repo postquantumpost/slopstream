@@ -6,6 +6,7 @@ import os
 import signal
 import threading
 
+from slopstream_browse import BrowseEntry, FileBrowser
 from slopstream_common import (
     APP_IMAGE_NAME,
     APP_NAME,
@@ -36,12 +37,15 @@ class DesktopUI:
     watches with a file handler, so no Tk call is ever made from another thread.
     """
 
-    def __init__(self, control: ControlCenter, width_pixels: int, height_pixels: int) -> None:
+    def __init__(
+        self, control: ControlCenter, width_pixels: int, height_pixels: int, browser: FileBrowser | None = None
+    ) -> None:
         import tkinter as tk
         import tkinter.font as tkfont
 
         self._tk = tk
         self._control = control
+        self._browser = browser if browser is not None else FileBrowser([])
         self._quit_requested = threading.Event()
         self._root = tk.Tk(className=APP_NAME)
         self._root.title(APP_NAME)
@@ -127,14 +131,16 @@ class DesktopUI:
             page.rowconfigure(0, weight=1)
             self._tab_pages[tab] = page
 
-        # Each page starts with the application image, which takes the space left over
+        # The player and playlist pages start with the application image, which takes the space left over
         # and pushes the lines below it to the bottom of the page.
         self._image_source = self._load_app_image()
         self._image_labels: dict[object, object] = {}  # image area -> the label showing the image in it
         self._image_area_sizes_pixels: dict[object, tuple[int, int]] = {}
         self._image_photos: dict[tuple[int, int], object] = {}  # Tk images by size, kept alive while shown
         self._image_resize_job: str | None = None
-        for page in self._tab_pages.values():
+        for tab, page in self._tab_pages.items():
+            if tab == "file_browse":
+                continue
             image_area = tk.Frame(page, width=1, height=1)
             image_area.grid(row=0, column=0, sticky="nsew")
             image_area.pack_propagate(False)  # sized by the page, not by the image inside it
@@ -164,10 +170,47 @@ class DesktopUI:
 
         self._tab_message_labels: dict[str, object] = {}
         for tab, page in self._tab_pages.items():
-            if tab != "player":
+            if tab not in ("player", "file_browse"):
                 label = tk.Label(page, anchor="w", justify="left")
                 label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
                 self._tab_message_labels[tab] = label
+
+        browse_page = self._tab_pages["file_browse"]
+        self._browse_location: str | None = None
+        self._browse_entries: list[BrowseEntry] = []
+        self._browse_location_label = tk.Label(browse_page, anchor="w", justify="left")
+        self._browse_location_label.grid(row=0, column=0, sticky="new")
+        browse_page.rowconfigure(0, weight=0)
+        browse_page.rowconfigure(1, weight=1)
+        list_frame = tk.Frame(browse_page)
+        list_frame.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+        list_frame.rowconfigure(0, weight=1)
+        list_frame.columnconfigure(0, weight=1)
+        self._browse_list = tk.Listbox(
+            list_frame, exportselection=False, background=COLORS["background"], foreground=COLORS["text"],
+            selectbackground=COLORS["button_active_background"], selectforeground=COLORS["text"],
+        )
+        self._browse_list.grid(row=0, column=0, sticky="nsew")
+        vertical_scroll = tk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self._browse_list.yview)
+        vertical_scroll.grid(row=0, column=1, sticky="ns")
+        horizontal_scroll = tk.Scrollbar(list_frame, orient=tk.HORIZONTAL, command=self._browse_list.xview)
+        horizontal_scroll.grid(row=1, column=0, sticky="ew")
+        self._browse_list.configure(yscrollcommand=vertical_scroll.set, xscrollcommand=horizontal_scroll.set)
+        self._browse_list.bind("<<ListboxSelect>>", self._browse_selection_changed)
+        self._browse_list.bind("<Double-Button-1>", self._browse_double_click)
+        self._browse_error_label = tk.Label(browse_page, anchor="w", justify="left")
+        self._browse_error_label.grid(row=2, column=0, sticky="ew")
+        browse_buttons = tk.Frame(browse_page)
+        browse_buttons.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self._browse_buttons: dict[str, object] = {}
+        for action in ("home", "select", "media", "playlist"):
+            button = tk.Button(
+                browse_buttons, text=BUTTON_LABELS["browse_" + action],
+                command=lambda name=action: self._browse_action(name),
+            )
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._browse_buttons[action] = button
+        self._browse_show(None)
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -238,6 +281,65 @@ class DesktopUI:
                 relief=self._tk.SUNKEN if selected else self._tk.RAISED,
                 background=COLORS["button_active_background" if selected else "button_background"],
             )
+
+    def _browse_show(self, location: str | None) -> None:
+        try:
+            entries = self._browser.list(location)
+        except (OSError, ValueError) as error:
+            self._browse_error_label.configure(text=f"Cannot browse: {error}")
+            return
+        self._browse_location = location
+        self._browse_entries = entries
+        self._browse_location_label.configure(text=location if location is not None else "home")
+        self._browse_error_label.configure(text="")
+        self._browse_list.delete(0, self._tk.END)
+        for entry in entries:
+            self._browse_list.insert(self._tk.END, entry.name)
+        self._browse_selection_changed()
+
+    def _browse_selection_changed(self, _event: object = None) -> None:
+        selected = self._browse_list.curselection()
+        kind = self._browse_entries[selected[0]].kind if selected else ""
+        for action, enabled in (
+            ("home", self._browse_location is not None),
+            ("select", kind == "directory"),
+            ("media", kind == "media"),
+            ("playlist", kind == "playlist"),
+        ):
+            self._browse_buttons[action].configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
+
+    def _browse_action(self, action: str) -> None:
+        if action == "home":
+            self._browse_show(None)
+            return
+        selected = self._browse_list.curselection()
+        if not selected:
+            return
+        entry = self._browse_entries[selected[0]]
+        if action == "select" and entry.kind == "directory":
+            self._browse_show(entry.path)
+        elif action in ("media", "playlist") and entry.kind == action:
+            try:
+                path = self._browser.require_file(entry.path, action)
+            except (OSError, ValueError) as error:
+                self._browse_error_label.configure(text=f"Cannot open: {error}")
+                return
+            if action == "media":
+                self._control.open_and_play(path)
+                self._select_tab("player")
+            else:
+                self._control.open_playlist(path)
+                self._select_tab("playlist")
+
+    def _browse_double_click(self, event: object) -> None:
+        selected = self._browse_list.curselection()
+        if selected:
+            bounds = self._browse_list.bbox(selected[0])
+            if bounds is None or not bounds[1] <= event.y < bounds[1] + bounds[3]:
+                return
+            kind = self._browse_entries[selected[0]].kind
+            if kind in ("directory", "media", "playlist"):
+                self._browse_action("select" if kind == "directory" else kind)
 
     def request_quit(self) -> None:
         """Thread-safe request to close the window."""

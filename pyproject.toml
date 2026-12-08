@@ -21,6 +21,7 @@ package-dir = { "" = "src" }
 py-modules = [
     "slopstream",
     "slopstream_backend",
+    "slopstream_browse",
     "slopstream_common",
     "slopstream_config",
     "slopstream_control",

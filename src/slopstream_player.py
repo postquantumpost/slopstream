@@ -69,6 +69,9 @@ class MediaPlayer(MediaPlayerInterface):
     def open(self, path: Path) -> None:
         self._commands.put(("open", (Path(path),)))
 
+    def open_and_play(self, path: Path) -> None:
+        self._commands.put(("open_and_play", (Path(path),)))
+
     def play(self) -> None:
         self._commands.put(("play", ()))
 
@@ -119,6 +122,10 @@ class MediaPlayer(MediaPlayerInterface):
             args[0]()
         elif name == "open":
             self._open_backend(*args)
+        elif name == "open_and_play":
+            self._open_backend(*args)
+            if self._backend is not None:
+                self._backend.play()
         elif name == "set_desktop_output":
             self._desktop_output = args[0]
             if self._backend is not None:
