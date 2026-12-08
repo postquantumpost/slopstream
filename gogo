@@ -3,4 +3,5 @@
 set -v
 
 ./slopstream.py --help
-./slopstream.py --no-gui
+#./slopstream.py --no-gui
+./slopstream.py --no-web
