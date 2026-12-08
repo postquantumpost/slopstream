@@ -10,7 +10,9 @@ from slopstream_common import (
     APP_IMAGE_NAME,
     APP_NAME,
     BUTTON_LABELS,
+    COLORS,
     CONTROL_ACTIONS,
+    COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
     PlayerStatus,
     find_app_image,
@@ -20,6 +22,8 @@ from slopstream_control import ControlCenter
 from slopstream_version import __version__
 
 IMAGE_RESIZE_DELAY_MILLISECONDS = 100  # milliseconds a window size must hold before the image is rescaled
+# X11 has three clipboards; the copy button fills every one of them.
+X11_SELECTIONS = ("CLIPBOARD", "PRIMARY", "SECONDARY")
 
 
 class DesktopUI:
@@ -41,6 +45,19 @@ class DesktopUI:
         self._root.title(APP_NAME)
         self._root.geometry(f"{width_pixels}x{height_pixels}")
         self._root.protocol("WM_DELETE_WINDOW", self._root.quit)
+        self._root.configure(background=COLORS["background"])
+        # Dark mode for every widget created below.
+        for option, color in (
+            ("*Background", COLORS["background"]),
+            ("*Foreground", COLORS["text"]),
+            ("*Button.Background", COLORS["button_background"]),
+            ("*Button.activeBackground", COLORS["button_hover_background"]),
+            ("*Button.activeForeground", COLORS["text"]),
+            ("*Button.disabledForeground", COLORS["disabled_text"]),
+            ("*Button.highlightBackground", COLORS["background"]),
+            ("*Button.highlightColor", COLORS["button_border"]),
+        ):
+            self._root.option_add(option, color)
 
         self._wake_lock = threading.Lock()  # guards _wake_write
         wake_read, wake_write = os.pipe()
@@ -79,8 +96,11 @@ class DesktopUI:
         link_font.configure(underline=True)
         self._fonts += (link_font,)
         self._web_url = ""
-        self._web_url_label = tk.Label(header, font=link_font, fg="#0645ad", cursor="hand2")
+        self._web_url_label = tk.Label(header, font=link_font, foreground=COLORS["link"], cursor="hand2")
         self._web_url_label.bind("<Button-1>", lambda event: self._open_web_interface())
+        # Not in self._buttons: it is not a control, so it never takes the active highlight.
+        self._copy_button = tk.Button(header, text=BUTTON_LABELS["copy_url"], command=self._copy_web_url)
+        self._copy_feedback_job: str | None = None
 
         # The application image takes the space left over, pushing the lines below to the bottom.
         image_area = tk.Frame(frame, width=1, height=1)
@@ -222,15 +242,48 @@ class DesktopUI:
         self._status_label.configure(text=view["status_text"])
         for action, button in self._buttons.items():
             active = action == view["active_control"]
-            button.configure(relief=self._tk.SUNKEN if active else self._tk.RAISED)
+            button.configure(
+                relief=self._tk.SUNKEN if active else self._tk.RAISED,
+                background=COLORS["button_active_background" if active else "button_background"],
+            )
         if view["web_url"] != self._web_url:
             self._web_url = view["web_url"]
             self._web_url_label.configure(text=self._web_url)
             if self._web_url:
-                # Packed from the right edge after the buttons, so it sits left of quit.
+                # Packed from the right edge after the buttons: link, copy, quit, quit all.
+                self._copy_button.pack(side=self._tk.RIGHT, padx=(6, 0))
                 self._web_url_label.pack(side=self._tk.RIGHT, padx=(6, 0))
             else:
                 self._web_url_label.pack_forget()
+                self._copy_button.pack_forget()
+
+    def _copy_web_url(self) -> None:
+        """Copy the web interface address to every clipboard."""
+        url = self._web_url
+        if not url:
+            return
+        root = self._root
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            # The root window owns every selection, so destroying it on close hands them back.
+            # Tk's clipboard command uses a hidden window that outlives the root, leaving
+            # CLIPBOARD owned by an interface that no longer answers pastes.
+            for selection in X11_SELECTIONS:
+                root.selection_handle(
+                    lambda offset, length, text=url: text[int(offset) : int(offset) + int(length)],
+                    selection=selection,
+                )
+                root.selection_own(selection=selection)
+        else:
+            root.clipboard_clear()
+            root.clipboard_append(url)
+        self._copy_button.configure(text=BUTTON_LABELS["copied"])
+        if self._copy_feedback_job is not None:
+            root.after_cancel(self._copy_feedback_job)
+        self._copy_feedback_job = root.after(COPIED_FEEDBACK_MILLISECONDS, self._end_copy_feedback)
+
+    def _end_copy_feedback(self) -> None:
+        self._copy_feedback_job = None
+        self._copy_button.configure(text=BUTTON_LABELS["copy_url"])
 
     def _open_web_interface(self) -> None:
         """Open a new web interface in a new browser window."""

@@ -29,6 +29,22 @@ BUTTON_LABELS = {
     "stop": "\u23f9 stop",
     "quit": "\u2715 quit",
     "quit_all": "\u23fb quit all",
+    "copy_url": "\u29c9 copy",  # copies the web interface address to the clipboards
+    "copied": "\u2713 copied",  # shown briefly on the copy button after a copy
+}
+# How long the copy button shows its "copied" label.
+COPIED_FEEDBACK_MILLISECONDS = 1500
+
+# Dark mode colors shared by every user interface: blue text on a black background.
+COLORS = {
+    "background": "#000000",
+    "text": "#4da6ff",
+    "link": "#99ccff",
+    "button_background": "#0d1a26",
+    "button_hover_background": "#16304a",
+    "button_active_background": "#1f4d80",  # the control of the current player state
+    "button_border": "#4da6ff",
+    "disabled_text": "#2d5a80",
 }
 
 STATE_NO_MEDIA = "no media"

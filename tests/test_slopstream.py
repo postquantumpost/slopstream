@@ -238,6 +238,8 @@ class WebUITest(TempDirTestCase):
             page = response.read().decode("utf-8")
         self.assertIn("slopstream", page)
         self.assertIn("<audio", page)
+        self.assertIn('id="copy_url"', page)
+        self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)

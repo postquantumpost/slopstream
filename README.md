@@ -38,16 +38,24 @@ time.
   stops the player and exits at once.
 
 Both interfaces show the same lines: application name with the web address,
-quit and quit all at its right, then the application image
+copy, quit and quit all at its right, then the application image
 (`src/slopstream.jpeg`), then media name, full path, player controls (play,
 pause, stop) and status at the bottom of the window just above the version on
 the bottom line. The image fills the space between, shrinking with the window
 and never growing past its own size.
+Both interfaces use dark mode: blue text on a black background, with the
+shared colors in `COLORS` in `src/slopstream_common.py`.
 
 - The **web address** uses one of this computer's external IP addresses (IPv4
   if there is one, otherwise IPv6), so it can be copied to another machine on
   the network. Clicking it opens a new web interface in a new browser window;
   existing ones stay as they are. With `--no-web` no address is shown.
+- **copy** puts the web address on every clipboard. The desktop fills all
+  three X11 selections (CLIPBOARD, PRIMARY, SECONDARY), or the one system
+  clipboard elsewhere. A browser fills what a web page may reach: its
+  clipboard, plus the PRIMARY selection on Linux. Pages served over plain
+  http to another machine use the older copy command, since browsers keep
+  the newer clipboard API to https and localhost.
 - **quit** closes only that interface: the desktop window (browsers stay
   connected) or that one browser (other browsers and the desktop stay). The
   interface-loss rules above still apply. Reload the page to reconnect.

@@ -1,5 +1,7 @@
 """The single page web interface served by the WebUI thread."""
 
+from slopstream_common import COLORS, COPIED_FEEDBACK_MILLISECONDS
+
 WEB_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7,7 +9,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>slopstream</title>
 <style>
-  html, body { margin: 0; height: 100%; font-family: sans-serif; }
+  :root { color-scheme: dark; /*COLORS*/ }
+  html, body { margin: 0; height: 100%; font-family: sans-serif; background: var(--background); color: var(--text); }
+  a { color: var(--link); }
   body { display: flex; flex-direction: column; box-sizing: border-box; padding: 8px 12px; }
   #header { display: flex; align-items: center; gap: 6px; }
   #app_name { font-size: 2em; font-weight: bold; margin-right: auto; }
@@ -15,9 +19,13 @@ WEB_PAGE = """<!DOCTYPE html>
   #media_name { font-size: 1.4em; font-weight: bold; margin-top: 8px; overflow-wrap: anywhere; }
   #media_path { overflow-wrap: anywhere; }
   #controls { margin-top: 10px; }
-  button { padding: 4px 8px; font-size: 1em; }
+  button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
+    border: 1px solid var(--button_border); border-radius: 3px; }
+  button:hover:enabled { background: var(--button_hover_background); }
+  button:disabled, #controls button.active:disabled { color: var(--disabled_text); border-color: var(--disabled_text);
+    background: var(--button_background); }
   #controls button { min-width: 6.5em; margin-right: 6px; }
-  #controls button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: #ccc; }
+  #controls button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: var(--button_active_background); }
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
   /* The application image takes the space left over, pushing the lines below to the bottom. */
   #image_area { flex: 1 1 0; min-height: 0; margin-top: 8px; }
@@ -25,7 +33,8 @@ WEB_PAGE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div id="header"><div id="app_name">slopstream</div><a id="web_url" target="_blank" rel="noopener"></a></div>
+<div id="header"><div id="app_name">slopstream</div><a id="web_url" target="_blank" rel="noopener"></a>
+<button id="copy_url" hidden></button></div>
 <div id="image_area"><img id="app_image" src="/slopstream.jpeg" alt="slopstream"
  onerror="this.hidden = true"></div>
 <div id="media_name"></div>
@@ -37,6 +46,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <script>
 "use strict";
 const SYNC_TOLERANCE_SECONDS = 0.5;  // seconds of drift from the server clock before seeking
+const COPIED_FEEDBACK_MILLISECONDS = /*COPIED_FEEDBACK_MILLISECONDS*/;
 const byId = (id) => document.getElementById(id);
 const audio = byId("player");
 const shownButtons = new Map();  // container id -> comma separated actions shown in it
@@ -44,6 +54,7 @@ let latest = null;
 let loadedMediaUrl = "";
 let audioBlocked = false;  // the browser refused to start audio without a user gesture
 let closedMessage = "";  // set once this web interface is closed
+let copyFeedbackTimer = null;  // restores the copy button label after a copy
 
 function renderStatusText() {
   if (closedMessage) {
@@ -84,7 +95,10 @@ function render(s) {
     webUrl.textContent = s.web_url;
   }
   webUrl.hidden = !s.web_url;
-  renderButtons(byId("header"), s.interface_controls, s.button_labels, interfaceAction, 2);
+  const copyUrl = byId("copy_url");
+  copyUrl.hidden = !s.web_url;
+  if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
+  renderButtons(byId("header"), s.interface_controls, s.button_labels, interfaceAction, 3);
   const controls = byId("controls");
   renderButtons(controls, s.controls, s.button_labels, perform, 0);
   for (const button of controls.children) {
@@ -168,6 +182,41 @@ byId("web_url").addEventListener("click", (event) => {
   window.open(event.currentTarget.href, "_blank", features);
 });
 
+// Copy the web interface address to every clipboard this browser can reach.
+// Selecting the text fills the X11 PRIMARY selection, the copy command fills CLIPBOARD,
+// and the Clipboard API (only on https or localhost pages) fills the system clipboard too.
+function copyWebUrl() {
+  const url = byId("web_url").getAttribute("href");
+  if (!url) { return; }
+  const scratch = document.createElement("textarea");
+  scratch.value = url;
+  scratch.setAttribute("readonly", "");
+  scratch.style.position = "fixed";
+  scratch.style.opacity = "0";
+  document.body.appendChild(scratch);
+  scratch.select();
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch (error) { copied = false; }
+  scratch.remove();
+  const showResult = (ok) => {
+    const copyUrl = byId("copy_url");
+    copyUrl.textContent = ok ? latest.button_labels.copied : latest.button_labels.copy_url;
+    if (!ok) { byId("status_text").textContent = "copy failed \u2014 the browser keeps its clipboard closed"; }
+    clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = setTimeout(() => {
+      copyFeedbackTimer = null;
+      copyUrl.textContent = latest.button_labels.copy_url;
+      renderStatusText();
+    }, COPIED_FEEDBACK_MILLISECONDS);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(url).then(() => showResult(true), () => showResult(copied));
+  } else {
+    showResult(copied);
+  }
+}
+byId("copy_url").addEventListener("click", copyWebUrl);
+
 const events = new EventSource("/api/events");
 events.onmessage = (event) => render(JSON.parse(event.data));
 events.addEventListener("close", () => closeInterface("slopstream has exited"));
@@ -178,3 +227,7 @@ events.onerror = () => {
 </body>
 </html>
 """
+
+# The shared dark mode colors become CSS custom properties, such as var(--text).
+WEB_PAGE = WEB_PAGE.replace("/*COLORS*/", " ".join(f"--{name}: {color};" for name, color in COLORS.items()))
+WEB_PAGE = WEB_PAGE.replace("/*COPIED_FEEDBACK_MILLISECONDS*/", str(COPIED_FEEDBACK_MILLISECONDS))
