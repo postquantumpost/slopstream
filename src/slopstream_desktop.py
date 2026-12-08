@@ -1,0 +1,173 @@
+"""The DesktopUI thread: the local Tk desktop interface."""
+
+from __future__ import annotations
+
+import os
+import signal
+import threading
+
+from slopstream_common import APP_NAME, BUTTON_LABELS, CONTROL_ACTIONS, INTERFACE_ACTIONS, PlayerStatus
+from slopstream_control import ControlCenter
+from slopstream_version import __version__
+
+
+class DesktopUI:
+    """Local Tk desktop interface. Must be created and run on one thread (the main thread).
+
+    While it runs, media audio and video play on the local desktop.
+    Status changes arrive on the control thread; they wake Tk through a pipe that Tk
+    watches with a file handler, so no Tk call is ever made from another thread.
+    """
+
+    def __init__(self, control: ControlCenter, width_pixels: int, height_pixels: int) -> None:
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        self._tk = tk
+        self._control = control
+        self._quit_requested = threading.Event()
+        self._root = tk.Tk(className=APP_NAME)
+        self._root.title(APP_NAME)
+        self._root.geometry(f"{width_pixels}x{height_pixels}")
+        self._root.protocol("WM_DELETE_WINDOW", self._root.quit)
+
+        self._wake_lock = threading.Lock()  # guards _wake_write
+        wake_read, wake_write = os.pipe()
+        os.set_blocking(wake_read, False)
+        os.set_blocking(wake_write, False)
+        self._wake_read: int | None = wake_read
+        self._wake_write: int | None = wake_write
+        self._root.tk.createfilehandler(wake_read, tk.READABLE, self._on_wake)
+
+        base_font = tkfont.nametofont("TkDefaultFont")
+        title_font = base_font.copy()
+        title_font.configure(size=max(base_font.cget("size") * 2, 18), weight="bold")
+        name_font = base_font.copy()
+        name_font.configure(size=max(int(base_font.cget("size") * 1.4), 13), weight="bold")
+        self._fonts = (title_font, name_font)
+
+        frame = tk.Frame(self._root, padx=12, pady=8)
+        frame.pack(fill=tk.BOTH, expand=True)
+        frame.columnconfigure(0, weight=1)
+
+        self._buttons: dict[str, object] = {}  # every button, by action name
+        header = tk.Frame(frame)
+        header.grid(row=0, column=0, sticky="ew")
+        self._app_label = tk.Label(header, text=APP_NAME, font=title_font)
+        self._app_label.pack(side=tk.LEFT)
+        interface_commands = {
+            "quit": self._root.quit,  # closes only this desktop interface
+            "quit_all": lambda: self._control.quit_all("desktop"),
+        }
+        # Packed from the right edge, so reverse to keep INTERFACE_ACTIONS order left to right.
+        for action in reversed(INTERFACE_ACTIONS):
+            button = tk.Button(header, text=BUTTON_LABELS[action], command=interface_commands[action])
+            button.pack(side=tk.RIGHT, padx=(6, 0))
+            self._buttons[action] = button
+        link_font = base_font.copy()
+        link_font.configure(underline=True)
+        self._fonts += (link_font,)
+        self._web_url = ""
+        self._web_url_label = tk.Label(header, font=link_font, fg="#0645ad", cursor="hand2")
+        self._web_url_label.bind("<Button-1>", lambda event: self._open_web_interface())
+        self._name_label = tk.Label(frame, font=name_font, anchor="w", justify="left")
+        self._name_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self._path_label = tk.Label(frame, anchor="w", justify="left")
+        self._path_label.grid(row=2, column=0, sticky="ew")
+        for label in (self._name_label, self._path_label):
+            label.bind("<Configure>", lambda event, widget=label: widget.configure(wraplength=event.width))
+
+        controls = tk.Frame(frame)
+        controls.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        for action in CONTROL_ACTIONS:
+            button = tk.Button(
+                controls, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
+            )
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._buttons[action] = button
+
+        self._status_label = tk.Label(frame, anchor="w", justify="left")
+        self._status_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        self._status_label.bind("<Configure>", lambda event: self._status_label.configure(wraplength=event.width))
+        frame.rowconfigure(5, weight=1)  # spacer keeps the version on the bottom line
+        self._version_label = tk.Label(frame, text=f"version {__version__}", anchor="w")
+        self._version_label.grid(row=6, column=0, sticky="ew")
+
+        control.add_listener(self._on_status)
+
+    def request_quit(self) -> None:
+        """Thread-safe request to close the window."""
+        self._quit_requested.set()
+        self._wake()
+
+    def run(self) -> None:
+        """Run the Tk event loop until the window closes; call on the main thread."""
+        # Tk blocks in C while waiting for events, so Python signal handlers would not
+        # run until the next Tk event. Signals also write to the wake pipe to wake Tk.
+        previous_wakeup_fd = signal.set_wakeup_fd(self._wake_write, warn_on_full_buffer=False)
+        self._control.desktop_opened()
+        try:
+            self._render(self._control.status())
+            self._root.mainloop()
+        finally:
+            signal.set_wakeup_fd(previous_wakeup_fd)
+            self._control.remove_listener(self._on_status)
+            self._control.desktop_closed()
+            with self._wake_lock:
+                wake_read, wake_write = self._wake_read, self._wake_write
+                self._wake_read = self._wake_write = None
+            if wake_read is not None:
+                self._root.tk.deletefilehandler(wake_read)
+                os.close(wake_read)
+            if wake_write is not None:
+                os.close(wake_write)
+            self._root.destroy()
+
+    def _on_status(self, status: PlayerStatus) -> None:
+        self._wake()
+
+    def _wake(self) -> None:
+        with self._wake_lock:
+            if self._wake_write is None:
+                return
+            try:
+                os.write(self._wake_write, b"!")
+            except BlockingIOError:
+                pass  # the pipe is full, so a wakeup is already pending
+
+    def _on_wake(self, fd: int, mask: int) -> None:
+        try:
+            while os.read(fd, 4096):
+                pass
+        except BlockingIOError:
+            pass
+        if self._quit_requested.is_set():
+            self._root.quit()
+            return
+        self._render(self._control.status())
+
+    def _render(self, status: PlayerStatus) -> None:
+        view = status.to_dict()
+        self._name_label.configure(text=view["display_media_name"])
+        self._path_label.configure(text=view["display_media_path"])
+        self._status_label.configure(text=view["status_text"])
+        for action, button in self._buttons.items():
+            active = action == view["active_control"]
+            button.configure(relief=self._tk.SUNKEN if active else self._tk.RAISED)
+        if view["web_url"] != self._web_url:
+            self._web_url = view["web_url"]
+            self._web_url_label.configure(text=self._web_url)
+            if self._web_url:
+                # Packed from the right edge after the buttons, so it sits left of quit.
+                self._web_url_label.pack(side=self._tk.RIGHT, padx=(6, 0))
+            else:
+                self._web_url_label.pack_forget()
+
+    def _open_web_interface(self) -> None:
+        """Open a new web interface in a new browser window."""
+        import webbrowser
+
+        url = self._web_url
+        if url:
+            # Some browsers start in the foreground; keep the Tk loop responsive.
+            threading.Thread(target=webbrowser.open_new, args=(url,), name="OpenBrowser", daemon=True).start()

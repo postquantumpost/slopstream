@@ -35,10 +35,14 @@ time.
   exits. With `--no-web` nothing can return, so closing the desktop window
   stops the player and exits at once.
 
-Both interfaces show the same lines: application name with the quit and quit
-all buttons at its right, media name, full path, player controls (play, pause,
-stop), status, and the version on the bottom line.
+Both interfaces show the same lines: application name with the web address,
+quit and quit all at its right, media name, full path, player controls (play,
+pause, stop), status, and the version on the bottom line.
 
+- The **web address** uses one of this computer's external IP addresses (IPv4
+  if there is one, otherwise IPv6), so it can be copied to another machine on
+  the network. Clicking it opens a new web interface in a new browser window;
+  existing ones stay as they are. With `--no-web` no address is shown.
 - **quit** closes only that interface: the desktop window (browsers stay
   connected) or that one browser (other browsers and the desktop stay). The
   interface-loss rules above still apply. Reload the page to reconnect.
@@ -62,10 +66,88 @@ UI -> `ControlCenter` -> `MediaPlayer` -> media type backend (`AudioBackend`,
 the same chain to every interface. The backend owns the playback clock; the
 desktop `ffplay` process and the browsers follow it.
 
+### Source layout
+
+`./slopstream.py` is a small launcher that runs `src/slopstream.py`, the main
+application. The source is in `src/`, one module per thread or job:
+
+| Module | Contents |
+| --- | --- |
+| `slopstream.py` | main application: command line, startup and shutdown |
+| `slopstream_version.py` | `__version__`, the single version source |
+| `slopstream_common.py` | shared names, constants, `PlayerStatus` |
+| `slopstream_media.py` | media directories and media file discovery |
+| `slopstream_backend.py` | `MediaPlayerInterface` and the media type backends |
+| `slopstream_player.py` | `MediaPlayer` thread |
+| `slopstream_control.py` | `ControlCenter` thread |
+| `slopstream_desktop.py` | `DesktopUI` (Tk, main thread) |
+| `slopstream_web.py` | `WebUI` thread: HTTP server, event streams, media, web address |
+| `slopstream_web_page.py` | the web page (HTML, CSS, JavaScript) |
+
+### Object interfaces
+
+**`PlayerStatus`** (`slopstream_common`) is the immutable snapshot that travels
+up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
+`paused`), `media_name`, `media_path`, `media_id`, `message`,
+`position_seconds`, `position_monotonic_seconds`, `duration_seconds` and
+`web_url`. `to_dict()` returns everything an interface renders, so every
+interface shows the same thing; the web interface sends it as JSON.
+
+**`MediaPlayerInterface`** (`slopstream_backend`) is the player interface
+shared by the generic player and every media type backend:
+
+| Method | Action |
+| --- | --- |
+| `open(path)` | open a media file, stopped at its start |
+| `play()` | play from the current position |
+| `pause()` | pause while playing; otherwise no change |
+| `stop()` | stop and rewind to the start |
+| `record(output_path)` | record; not supported yet (`UnsupportedActionError`) |
+| `set_desktop_output(enabled)` | play on the desktop speakers and screen or not |
+| `close()` | release every resource held |
+
+**`MediaBackend`** (`slopstream_backend`) implements `MediaPlayerInterface` for
+one media type and runs only on the player thread. `AudioBackend` and
+`VideoBackend` customize it with `player_arguments(path)`. It reports status
+and posts work to the player thread through `BackendEvents` (`report(...)`,
+`post(function)`), and tells the player when media ends through
+`seconds_until_end()` and `reached_end()`.
+
+**`MediaPlayer(on_status, width_pixels, height_pixels, backend_factory)`**
+(`slopstream_player`) implements `MediaPlayerInterface` on its own thread. Its
+methods only queue commands, so any thread may call them; it picks the backend
+for each media file and calls `on_status(PlayerStatus)` for every change. It
+also has `start()`, `shutdown()` and `status()`.
+
+**`ControlCenter(player_factory, web_enabled, no_interface_timeout_seconds)`**
+(`slopstream_control`) is the command and control thread. Its methods only
+queue work, so every interface thread may call them.
+
+| Group | Methods |
+| --- | --- |
+| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `perform(action)` (by name) |
+| interface actions | `quit_all(source)`, `request_exit(reason)` |
+| interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
+| status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |
+| lifecycle | `start()`, `shutdown()`, `wait_for_exit()`, `exit_requested()`, `add_exit_listener(listener)` |
+
+Status listeners and exit listeners are called on the control thread and must
+not block.
+
+**`DesktopUI(control, width_pixels, height_pixels)`** (`slopstream_desktop`)
+must be created and run on the main thread. `run()` shows the window until it
+closes (quit, window close, or exit); `request_quit()` closes it from any
+thread.
+
+**`WebUI(control, port)`** (`slopstream_web`) serves the web interface on all
+network interfaces. `start()` begins serving, `shutdown()` closes every
+browser event stream and stops, `port` is the port in use and `url` is the
+address shown on every interface.
+
 ## Version and packaging
 
 The version (initially `1.0.0.0`) has a single source: `__version__` in
-`slopstream.py`. `pyproject.toml` reads it at build time.
+`src/slopstream_version.py`. `pyproject.toml` reads it at build time.
 
 ```bash
 python3 -m venv .venv

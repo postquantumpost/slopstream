@@ -1,0 +1,105 @@
+"""Names, constants and the player status shared by every part of slopstream."""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Callable
+
+from slopstream_version import __version__
+
+APP_NAME = "slopstream"
+DEFAULT_PORT = 61616
+DEFAULT_WIDTH_PIXELS = 640
+DEFAULT_HEIGHT_PIXELS = 480
+
+# Player controls shown by every user interface, in display order.
+CONTROL_ACTIONS = ("play", "pause", "stop")
+# Interface buttons on the title line, in display order from left to right.
+# "quit" closes only the interface it is clicked in; "quit_all" exits the application.
+INTERFACE_ACTIONS = ("quit", "quit_all")
+# Button labels with their icons, shared by every user interface.
+BUTTON_LABELS = {
+    "play": "\u25b6 play",
+    "pause": "\u23f8 pause",
+    "stop": "\u23f9 stop",
+    "quit": "\u2715 quit",
+    "quit_all": "\u23fb quit all",
+}
+
+STATE_NO_MEDIA = "no media"
+STATE_STOPPED = "stopped"
+STATE_PLAYING = "playing"
+STATE_PAUSED = "paused"
+
+# The control button that is highlighted for each player state.
+ACTIVE_CONTROL_FOR_STATE = {STATE_PLAYING: "play", STATE_PAUSED: "pause", STATE_STOPPED: "stop"}
+
+
+log = logging.getLogger(APP_NAME)
+
+
+class UnsupportedActionError(Exception):
+    """Raised when a media backend can not perform the requested action."""
+
+
+@dataclasses.dataclass(frozen=True)
+class PlayerStatus:
+    """Immutable snapshot of the player state that travels up to the interfaces."""
+
+    state: str = STATE_NO_MEDIA
+    media_name: str = ""
+    media_path: str = ""
+    media_id: int = 0  # changes every time a media file is opened
+    message: str = ""
+    position_seconds: float = 0.0  # seconds into the media at position_monotonic_seconds
+    position_monotonic_seconds: float = 0.0  # time.monotonic() seconds when position_seconds was measured
+    duration_seconds: float | None = None  # seconds; None when unknown
+    web_url: str = ""  # address that opens a new web interface; "" when there is none
+
+    def current_position_seconds(self) -> float:
+        """Seconds into the media right now."""
+        if self.state != STATE_PLAYING:
+            return self.position_seconds
+        elapsed_seconds = max(0.0, time.monotonic() - self.position_monotonic_seconds)
+        position_seconds = self.position_seconds + elapsed_seconds
+        if self.duration_seconds is not None:
+            position_seconds = min(position_seconds, self.duration_seconds)
+        return position_seconds
+
+    def media_url(self) -> str:
+        if not self.media_path:
+            return ""
+        return f"/media/{self.media_id}/{urllib.parse.quote(Path(self.media_path).name)}"
+
+    def status_text(self) -> str:
+        return f"{self.state} \u2014 {self.message}" if self.message else self.state
+
+    def to_dict(self) -> dict:
+        """Everything a user interface needs to render, so all interfaces look the same."""
+        return {
+            "app_name": APP_NAME,
+            "version": __version__,
+            "version_text": f"version {__version__}",
+            "state": self.state,
+            "media_name": self.media_name,
+            "media_path": self.media_path,
+            "media_url": self.media_url(),
+            "display_media_name": self.media_name or "(no media)",
+            "display_media_path": self.media_path or "",
+            "position_seconds": self.current_position_seconds(),
+            "duration_seconds": self.duration_seconds,
+            "message": self.message,
+            "web_url": self.web_url,
+            "status_text": self.status_text(),
+            "controls": list(CONTROL_ACTIONS),
+            "interface_controls": list(INTERFACE_ACTIONS),
+            "button_labels": dict(BUTTON_LABELS),
+            "active_control": ACTIVE_CONTROL_FOR_STATE.get(self.state, ""),
+        }
+
+
+StatusListener = Callable[[PlayerStatus], None]

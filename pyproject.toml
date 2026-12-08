@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "slopstream"
-# The version has a single source: __version__ in slopstream.py.
+# The version has a single source: __version__ in src/slopstream_version.py.
 dynamic = ["version"]
 description = "Yet another media player application"
 readme = "README.md"
@@ -15,7 +15,19 @@ requires-python = ">=3.10"
 slopstream = "slopstream:main"
 
 [tool.setuptools]
-py-modules = ["slopstream"]
+package-dir = { "" = "src" }
+py-modules = [
+    "slopstream",
+    "slopstream_backend",
+    "slopstream_common",
+    "slopstream_control",
+    "slopstream_desktop",
+    "slopstream_media",
+    "slopstream_player",
+    "slopstream_version",
+    "slopstream_web",
+    "slopstream_web_page",
+]
 
 [tool.setuptools.dynamic]
-version = { attr = "slopstream.__version__" }
+version = { attr = "slopstream_version.__version__" }

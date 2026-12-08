@@ -1,0 +1,222 @@
+"""The ControlCenter thread: command and control between the user interfaces and the player."""
+
+from __future__ import annotations
+
+import dataclasses
+import queue
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+from slopstream_common import CONTROL_ACTIONS, PlayerStatus, StatusListener, log
+from slopstream_player import MediaPlayer
+
+NO_INTERFACE_TIMEOUT_SECONDS = 60.0  # seconds without any interface before stopping and exiting
+
+
+PlayerFactory = Callable[[StatusListener], MediaPlayer]
+
+
+class ControlCenter:
+    """Command and control thread. Each user interface action is a method.
+
+    Methods only queue work and never block, so every interface thread can call them.
+
+    The control center also tracks which interfaces are open. When the last one
+    closes it pauses playing media and, unless an interface returns within
+    no_interface_timeout_seconds, stops and asks the application to exit. Without
+    a web interface nothing can return, so it stops and exits at once.
+    """
+
+    def __init__(
+        self,
+        player_factory: PlayerFactory,
+        web_enabled: bool = True,
+        no_interface_timeout_seconds: float = NO_INTERFACE_TIMEOUT_SECONDS,
+    ) -> None:
+        self._commands: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()  # guards _status, _listeners and _exit_listeners
+        self._status = PlayerStatus()
+        self._listeners: list[StatusListener] = []
+        self._exit_listeners: list[Callable[[], None]] = []
+        self._exit_event = threading.Event()
+        self._web_enabled = web_enabled
+        self._no_interface_timeout_seconds = no_interface_timeout_seconds  # seconds
+        # Control thread only:
+        self._open_interfaces = 0
+        self._no_interface_deadline_monotonic_seconds: float | None = None  # time.monotonic() seconds
+        self._exiting = False
+        self._web_url = ""
+        self._player = player_factory(self._player_status_changed)
+        self._thread = threading.Thread(target=self._run, name="ControlCenter")
+
+    # lifecycle
+    def start(self) -> None:
+        self._player.start()
+        self._thread.start()
+
+    def shutdown(self) -> None:
+        self._commands.put(None)
+        self._thread.join()
+        self._player.shutdown()
+
+    def request_exit(self, reason: str) -> None:
+        """Stop the player and ask the application to exit."""
+        self._commands.put(("exit", reason))
+
+    def quit_all(self, source: str) -> None:
+        """The "quit all" action: close every interface and exit cleanly."""
+        self.request_exit(f"quit all from the {source}")
+
+    def wait_for_exit(self) -> None:
+        self._exit_event.wait()
+
+    def exit_requested(self) -> bool:
+        return self._exit_event.is_set()
+
+    def add_exit_listener(self, listener: Callable[[], None]) -> None:
+        """listener is called on the control thread once an exit is requested; it must not block."""
+        with self._lock:
+            self._exit_listeners.append(listener)
+
+    # status
+    def status(self) -> PlayerStatus:
+        with self._lock:
+            return self._status
+
+    def add_listener(self, listener: StatusListener) -> None:
+        """listener is called on the control thread for every status change; it must not block."""
+        with self._lock:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: StatusListener) -> None:
+        with self._lock:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+    # interface presence
+    def desktop_opened(self) -> None:
+        self._commands.put(("interface", "desktop", True))
+
+    def desktop_closed(self) -> None:
+        self._commands.put(("interface", "desktop", False))
+
+    def web_client_connected(self) -> None:
+        self._commands.put(("interface", "web", True))
+
+    def web_client_disconnected(self) -> None:
+        self._commands.put(("interface", "web", False))
+
+    # user interface actions
+    def play(self) -> None:
+        self._commands.put(("player", "play", ()))
+
+    def pause(self) -> None:
+        self._commands.put(("player", "pause", ()))
+
+    def stop(self) -> None:
+        self._commands.put(("player", "stop", ()))
+
+    def open_media(self, path: Path) -> None:
+        self._commands.put(("player", "open", (Path(path),)))
+
+    def set_web_url(self, url: str) -> None:
+        """Show url on every interface as the way to open another web interface."""
+        self._commands.put(("web_url", url))
+
+    def report(self, message: str) -> None:
+        """Show a message on every interface."""
+        self._commands.put(("message", message))
+
+    def perform(self, action: str) -> None:
+        """Run one of CONTROL_ACTIONS by name."""
+        if action not in CONTROL_ACTIONS:
+            raise ValueError(f"unknown action: {action}")
+        getattr(self, action)()
+
+    # control thread
+    def _player_status_changed(self, status: PlayerStatus) -> None:
+        self._commands.put(("status", status))
+
+    def _run(self) -> None:
+        while True:
+            timeout_seconds = None
+            if self._no_interface_deadline_monotonic_seconds is not None:
+                timeout_seconds = max(0.0, self._no_interface_deadline_monotonic_seconds - time.monotonic())
+            try:
+                command = self._commands.get(timeout=timeout_seconds)
+            except queue.Empty:
+                self._begin_exit(f"no interface returned within {self._no_interface_timeout_seconds:g} seconds")
+                continue
+            if command is None:
+                break
+            kind = command[0]
+            if kind == "player":
+                _, method, args = command
+                if not self._exiting:
+                    getattr(self._player, method)(*args)
+            elif kind == "status":
+                self._set_status(command[1])
+            elif kind == "message":
+                with self._lock:
+                    status = dataclasses.replace(self._status, message=command[1])
+                self._set_status(status)
+            elif kind == "web_url":
+                self._web_url = command[1]
+                with self._lock:
+                    status = self._status
+                self._set_status(status)
+            elif kind == "interface":
+                self._interface_changed(command[1], command[2])
+            elif kind == "exit":
+                self._begin_exit(command[1])
+
+    def _interface_changed(self, kind: str, opened: bool) -> None:
+        if self._exiting:
+            return
+        if kind == "desktop":
+            self._player.set_desktop_output(opened)
+        if opened:
+            self._open_interfaces += 1
+            self._no_interface_deadline_monotonic_seconds = None
+            return
+        self._open_interfaces = max(0, self._open_interfaces - 1)
+        if self._open_interfaces > 0:
+            return
+        if not self._web_enabled:
+            self._begin_exit("the desktop closed and there is no web interface")
+            return
+        self._player.pause()
+        self._no_interface_deadline_monotonic_seconds = time.monotonic() + self._no_interface_timeout_seconds
+        log.info(
+            "Every interface closed; pausing. Exiting in %g seconds unless one returns.",
+            self._no_interface_timeout_seconds,
+        )
+
+    def _begin_exit(self, reason: str) -> None:
+        if self._exiting:
+            return
+        self._exiting = True
+        self._no_interface_deadline_monotonic_seconds = None
+        log.info("Stopping and exiting: %s", reason)
+        self._player.stop()
+        self._exit_event.set()
+        with self._lock:
+            exit_listeners = list(self._exit_listeners)
+        for listener in exit_listeners:
+            try:
+                listener()
+            except Exception:
+                log.exception("exit listener failed")
+
+    def _set_status(self, status: PlayerStatus) -> None:
+        status = dataclasses.replace(status, web_url=self._web_url)
+        with self._lock:
+            self._status = status
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener(status)
+            except Exception:
+                log.exception("status listener failed")

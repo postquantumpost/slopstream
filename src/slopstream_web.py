@@ -1,0 +1,362 @@
+"""The WebUI thread: HTTP server, status event streams and media for browsers."""
+
+from __future__ import annotations
+
+import collections
+import ipaddress
+import json
+import mimetypes
+import os
+import select
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from slopstream_common import APP_NAME, CONTROL_ACTIONS, DEFAULT_PORT, PlayerStatus, log
+from slopstream_control import ControlCenter
+from slopstream_version import __version__
+from slopstream_web_page import WEB_PAGE
+
+SSE_KEEPALIVE_SECONDS = 15.0  # seconds between keepalive comments on idle event streams
+SSE_CLIENT_QUEUE_SIZE = 32  # pending status messages per web client before dropping old ones
+MEDIA_CHUNK_BYTES = 64 * 1024  # bytes per write when sending a media file to a browser
+CLOSE_TIMEOUT_SECONDS = 2.0  # seconds to wait for event streams to deliver their close event
+
+
+def parse_byte_range(header: str, size_bytes: int) -> tuple[int, int] | None:
+    """Parse a single-range HTTP Range header into inclusive (first, last) byte offsets.
+
+    Returns None when the header should be ignored (malformed or multiple ranges).
+    Raises ValueError when the range can not be satisfied.
+    """
+    unit, _, spec = header.partition("=")
+    if unit.strip().lower() != "bytes" or "," in spec:
+        return None
+    first_text, dash, last_text = (part.strip() for part in spec.partition("-"))
+    if not dash or not (first_text or last_text):
+        return None
+    if (first_text and not first_text.isdigit()) or (last_text and not last_text.isdigit()):
+        return None
+    if not first_text:
+        suffix_bytes = int(last_text)
+        if suffix_bytes == 0 or size_bytes == 0:
+            raise ValueError("empty suffix range")
+        return max(0, size_bytes - suffix_bytes), size_bytes - 1
+    first = int(first_text)
+    last = int(last_text) if last_text else size_bytes - 1
+    if first >= size_bytes:
+        raise ValueError("range starts past the end")
+    if last < first:
+        return None
+    return first, min(last, size_bytes - 1)
+
+
+class _EventClient:
+    """Pending status messages for one browser event stream.
+
+    A pipe signals new messages so the handler thread can wait for either a
+    message or the browser closing the connection, without polling.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()  # guards _pending and the pipe descriptors
+        self._pending: collections.deque = collections.deque(maxlen=SSE_CLIENT_QUEUE_SIZE)
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        os.set_blocking(write_fd, False)
+        self._read_fd: int | None = read_fd
+        self._write_fd: int | None = write_fd
+
+    def fileno(self) -> int:
+        assert self._read_fd is not None
+        return self._read_fd
+
+    def push(self, item: str | None) -> None:
+        """Queue a payload; None ends the stream. Drops the oldest payload when full."""
+        with self._lock:
+            if self._write_fd is None:
+                return
+            self._pending.append(item)
+            try:
+                os.write(self._write_fd, b"!")
+            except BlockingIOError:
+                pass  # the pipe is full, so a wakeup is already pending
+
+    def take(self) -> list[str | None]:
+        with self._lock:
+            if self._read_fd is not None:
+                try:
+                    while os.read(self._read_fd, 4096):
+                        pass
+                except BlockingIOError:
+                    pass
+            items = list(self._pending)
+            self._pending.clear()
+        return items
+
+    def close(self) -> None:
+        with self._lock:
+            for fd in (self._read_fd, self._write_fd):
+                if fd is not None:
+                    os.close(fd)
+            self._read_fd = self._write_fd = None
+
+
+class _WebServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple, handler: type, family: int) -> None:
+        self.address_family = family
+        super().__init__(address, handler)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+def _is_external(address: str) -> bool:
+    """True for an address another machine on the network could reach."""
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    return not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast)
+
+
+# Documentation-only addresses (RFC 5737, RFC 3849); connecting a UDP socket to them
+# picks the local address of the default route without sending anything.
+_ROUTE_PROBE_ADDRESSES = {socket.AF_INET: "192.0.2.1", socket.AF_INET6: "2001:db8::1"}
+
+
+def external_ip_address(families: tuple[int, ...] = (socket.AF_INET, socket.AF_INET6)) -> str:
+    """An address of this computer reachable from the network: IPv4 first, then IPv6.
+
+    Falls back to the loopback address when the computer has no external address.
+    """
+    for family in families:
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.connect((_ROUTE_PROBE_ADDRESSES[family], 9))
+                address = probe.getsockname()[0]
+        except OSError:
+            continue
+        if _is_external(address):
+            return address
+    try:
+        host_addresses = socket.getaddrinfo(socket.gethostname(), None, type=socket.SOCK_STREAM)
+    except OSError:
+        host_addresses = []
+    for family in families:
+        for entry_family, _, _, _, sockaddr in host_addresses:
+            if entry_family == family and _is_external(sockaddr[0]):
+                return sockaddr[0]
+    return "127.0.0.1"
+
+
+def make_web_url(address: str, port: int) -> str:
+    host = f"[{address}]" if ":" in address else address
+    return f"http://{host}:{port}/"
+
+
+class WebUI:
+    """Web interface served on every network interface.
+
+    The serving thread accepts connections; each request runs on its own thread.
+    Status changes are pushed to browsers with Server-Sent Events. Each open event
+    stream is one active web interface. Browsers play the current media themselves
+    from /media/<media id>/<file name>, following the player clock.
+    """
+
+    def __init__(self, control: ControlCenter, port: int = DEFAULT_PORT) -> None:
+        self._control = control
+        self._clients_lock = threading.Lock()  # guards _clients and _closing
+        self._clients_changed = threading.Condition(self._clients_lock)  # notified when a client leaves
+        self._clients: set[_EventClient] = set()
+        self._closing = False
+        handler = self._make_handler()
+        if socket.has_dualstack_ipv6():
+            self._server = _WebServer(("::", port), handler, socket.AF_INET6)
+            families = (socket.AF_INET, socket.AF_INET6)
+        else:
+            self._server = _WebServer(("0.0.0.0", port), handler, socket.AF_INET)
+            families = (socket.AF_INET,)
+        self.url = make_web_url(external_ip_address(families), self.port)
+        self._thread = threading.Thread(target=self._server.serve_forever, name="WebUI")
+
+    @property
+    def port(self) -> int:
+        return self._server.server_address[1]
+
+    def start(self) -> None:
+        self._control.set_web_url(self.url)
+        self._control.add_listener(self._on_status)
+        self._thread.start()
+
+    def shutdown(self) -> None:
+        """Close every browser event stream, then stop serving."""
+        self._control.remove_listener(self._on_status)
+        with self._clients_changed:
+            self._closing = True
+            for client in self._clients:
+                client.push(None)
+            # Let each stream deliver its close event before the process exits.
+            if not self._clients_changed.wait_for(lambda: not self._clients, CLOSE_TIMEOUT_SECONDS):
+                log.warning("%d web event streams did not close in time", len(self._clients))
+        self._server.shutdown()
+        self._thread.join()
+        self._server.server_close()
+
+    def _on_status(self, status: PlayerStatus) -> None:
+        payload = json.dumps(status.to_dict())
+        with self._clients_lock:
+            for client in self._clients:
+                client.push(payload)
+
+    def _register_client(self) -> _EventClient | None:
+        client = _EventClient()
+        with self._clients_lock:
+            if self._closing:
+                client.close()
+                return None
+            self._clients.add(client)
+        self._control.web_client_connected()
+        return client
+
+    def _unregister_client(self, client: _EventClient) -> None:
+        with self._clients_changed:
+            self._clients.discard(client)
+            self._clients_changed.notify_all()
+        client.close()
+        self._control.web_client_disconnected()
+
+    def _make_handler(self) -> type:
+        web = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = f"{APP_NAME}/{__version__}"
+
+            def log_message(self, format: str, *args) -> None:
+                log.debug("web %s: " + format, self.address_string(), *args)
+
+            def _send(self, code: int, content_type: str, body: bytes) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_json(self, code: int, value: dict) -> None:
+                self._send(code, "application/json; charset=utf-8", json.dumps(value).encode("utf-8"))
+
+            def do_GET(self) -> None:
+                if self.path in ("/", "/index.html"):
+                    self._send(200, "text/html; charset=utf-8", WEB_PAGE.encode("utf-8"))
+                elif self.path == "/api/status":
+                    self._send_json(200, web._control.status().to_dict())
+                elif self.path == "/api/events":
+                    self._serve_events()
+                elif self.path.startswith("/media/"):
+                    self._serve_media()
+                else:
+                    self._send_json(404, {"error": "not found"})
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                action = self.path.removeprefix("/api/")
+                if self.path == "/api/quit_all":
+                    self._send_json(202, {"accepted": action})
+                    web._control.quit_all("web")
+                    return
+                if not self.path.startswith("/api/") or action not in CONTROL_ACTIONS:
+                    self._send_json(404, {"error": f"unknown action: {action}"})
+                    return
+                web._control.perform(action)
+                self._send_json(202, {"accepted": action})
+
+            def _serve_media(self) -> None:
+                """Send the currently open media file, honoring a single byte range."""
+                status = web._control.status()
+                parts = self.path.split("/")
+                if len(parts) != 4 or not status.media_path or parts[2] != str(status.media_id):
+                    self._send_json(404, {"error": "not the current media"})
+                    return
+                try:
+                    media_file = open(status.media_path, "rb")
+                except OSError as error:
+                    self._send_json(404, {"error": f"can not open media: {error.strerror}"})
+                    return
+                with media_file:
+                    size_bytes = os.fstat(media_file.fileno()).st_size
+                    first, last, code = 0, size_bytes - 1, 200
+                    range_header = self.headers.get("Range")
+                    if range_header:
+                        try:
+                            byte_range = parse_byte_range(range_header, size_bytes)
+                        except ValueError:
+                            self.send_response(416)
+                            self.send_header("Content-Range", f"bytes */{size_bytes}")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        if byte_range is not None:
+                            (first, last), code = byte_range, 206
+                    content_type = mimetypes.guess_type(status.media_path)[0] or "application/octet-stream"
+                    self.send_response(code)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(last - first + 1))
+                    if code == 206:
+                        self.send_header("Content-Range", f"bytes {first}-{last}/{size_bytes}")
+                    self.end_headers()
+                    media_file.seek(first)
+                    remaining_bytes = last - first + 1
+                    try:
+                        while remaining_bytes > 0:
+                            chunk = media_file.read(min(MEDIA_CHUNK_BYTES, remaining_bytes))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining_bytes -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass  # browsers drop media requests whenever they seek
+
+            def _serve_events(self) -> None:
+                client = web._register_client()
+                if client is None:
+                    self._send_json(503, {"error": "shutting down"})
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self._send_event(json.dumps(web._control.status().to_dict()))
+                    while True:
+                        # Wake for a status message or the browser going away; the
+                        # timeout only paces keepalives that expose dead connections.
+                        readable, _, _ = select.select([client, self.connection], [], [], SSE_KEEPALIVE_SECONDS)
+                        if self.connection in readable and not self.connection.recv(4096):
+                            break  # the browser closed the stream
+                        if client in readable:
+                            items = client.take()
+                            if None in items:
+                                # Tell the browser not to reconnect: the application is exiting.
+                                self.wfile.write(b"event: close\ndata: {}\n\n")
+                                self.wfile.flush()
+                                break
+                            for item in items:
+                                self._send_event(item)
+                        elif not readable:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    web._unregister_client(client)
+
+            def _send_event(self, payload: str) -> None:
+                self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                self.wfile.flush()
+
+        return Handler

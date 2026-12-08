@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -11,18 +12,27 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_DIR))
+sys.path.insert(0, str(PROJECT_DIR / "src"))
 
 import slopstream  # noqa: E402
+import slopstream_backend  # noqa: E402
+import slopstream_common  # noqa: E402
+import slopstream_control  # noqa: E402
+import slopstream_desktop  # noqa: E402
+import slopstream_media  # noqa: E402
+import slopstream_player  # noqa: E402
+import slopstream_version  # noqa: E402
+import slopstream_web  # noqa: E402
 
 WAIT_SECONDS = 5.0  # seconds to wait for a status change before failing
 SHORT_TIMEOUT_SECONDS = 0.3  # seconds; stands in for the one minute no-interface timeout
 
 
 def make_backend_class(duration_seconds, player_executable="ffplay"):
-    class TestBackend(slopstream.AudioBackend):
+    class TestBackend(slopstream_backend.AudioBackend):
         def probe_duration_seconds(self, path):
             return duration_seconds
 
@@ -60,8 +70,8 @@ class TempDirTestCase(unittest.TestCase):
 
     def start_control(self, duration_seconds=60.0, player_executable="ffplay", **control_options):
         backend_class = make_backend_class(duration_seconds, player_executable)
-        control = slopstream.ControlCenter(
-            lambda on_status: slopstream.MediaPlayer(
+        control = slopstream_control.ControlCenter(
+            lambda on_status: slopstream_player.MediaPlayer(
                 on_status, backend_factory=lambda path, events, w, h: backend_class(events, w, h)
             ),
             **control_options,
@@ -71,7 +81,7 @@ class TempDirTestCase(unittest.TestCase):
         control.start()
         self.addCleanup(control.shutdown)
         control.open_media(self.media)
-        waiter.wait_for(lambda s: s.state == slopstream.STATE_STOPPED and s.media_name == "My Song")
+        waiter.wait_for(lambda s: s.state == slopstream_common.STATE_STOPPED and s.media_name == "My Song")
         return control, waiter
 
 
@@ -81,7 +91,7 @@ class MediaDiscoveryTest(TempDirTestCase):
         (root / "sub").mkdir(parents=True)
         for name in ("b.MP3", "a.mp4", "notes.txt", "sub/0.mp3", "C.ogg"):
             (root / name).write_bytes(b"")
-        names = [p.relative_to(root).as_posix() for p in slopstream.iter_media_files(root)]
+        names = [p.relative_to(root).as_posix() for p in slopstream_media.iter_media_files(root)]
         self.assertEqual(names, ["a.mp4", "b.MP3", "C.ogg", "sub/0.mp3"])
 
     def test_default_media_skips_empty_directories(self):
@@ -89,7 +99,7 @@ class MediaDiscoveryTest(TempDirTestCase):
         empty.mkdir()
         full.mkdir()
         (full / "song.mp3").write_bytes(b"")
-        self.assertEqual(slopstream.find_default_media([empty, full]), full / "song.mp3")
+        self.assertEqual(slopstream_media.find_default_media([empty, full]), full / "song.mp3")
 
 
 class ControlChainTest(TempDirTestCase):
@@ -103,7 +113,7 @@ class ControlChainTest(TempDirTestCase):
             control.perform("explode")
 
     def test_play_without_media_reports_message(self):
-        control = slopstream.ControlCenter(lambda on_status: slopstream.MediaPlayer(on_status))
+        control = slopstream_control.ControlCenter(lambda on_status: slopstream_player.MediaPlayer(on_status))
         waiter = StatusWaiter()
         control.add_listener(waiter)
         control.start()
@@ -124,8 +134,8 @@ class ControlChainTest(TempDirTestCase):
                 launch_positions_seconds.append(self.position_seconds())
                 return super()._start_desktop()
 
-        control = slopstream.ControlCenter(
-            lambda on_status: slopstream.MediaPlayer(
+        control = slopstream_control.ControlCenter(
+            lambda on_status: slopstream_player.MediaPlayer(
                 on_status, backend_factory=lambda path, events, w, h: RecordingBackend(events, w, h)
             )
         )
@@ -196,7 +206,7 @@ class InterfaceLossTest(TempDirTestCase):
 
 class ByteRangeTest(unittest.TestCase):
     def test_parse(self):
-        parse = slopstream.parse_byte_range
+        parse = slopstream_web.parse_byte_range
         self.assertEqual(parse("bytes=0-", 100), (0, 99))
         self.assertEqual(parse("bytes=10-19", 100), (10, 19))
         self.assertEqual(parse("bytes=90-500", 100), (90, 99))
@@ -212,9 +222,10 @@ class WebUITest(TempDirTestCase):
     def setUp(self):
         super().setUp()
         self.control, self.waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
-        self.web = slopstream.WebUI(self.control, port=0)
+        self.web = slopstream_web.WebUI(self.control, port=0)
         self.web.start()
         self.addCleanup(self.web.shutdown)
+        self.waiter.wait_for(lambda s: s.web_url == self.web.url)
         self.base_url = f"http://127.0.0.1:{self.web.port}"
 
     def read_event(self, events):
@@ -231,8 +242,10 @@ class WebUITest(TempDirTestCase):
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["display_media_name"], "My Song")
-        self.assertEqual(status["version_text"], f"version {slopstream.__version__}")
+        self.assertEqual(status["version_text"], f"version {slopstream_version.__version__}")
         self.assertEqual(status["controls"], ["play", "pause", "stop"])
+        self.assertEqual(status["web_url"], self.web.url)
+        self.assertTrue(self.web.url.endswith(f":{self.web.port}/"))
 
         events = urllib.request.urlopen(self.base_url + "/api/events", timeout=WAIT_SECONDS)
         self.assertEqual(self.read_event(events)["state"], "stopped")
@@ -295,7 +308,7 @@ class DesktopQuitTest(TempDirTestCase):
     def make_desktop(self):
         control, waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
         control.web_client_connected()  # a browser stays open, so closing the desktop alone keeps running
-        desktop = slopstream.DesktopUI(control, 640, 480)
+        desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
 
     def test_quit_closes_only_the_desktop(self):
@@ -310,6 +323,36 @@ class DesktopQuitTest(TempDirTestCase):
         desktop._root.after_idle(desktop._buttons["quit_all"].invoke)
         desktop.run()
         self.assertTrue(control._exit_event.wait(WAIT_SECONDS))
+
+
+class WebUrlTest(unittest.TestCase):
+    def test_format(self):
+        self.assertEqual(slopstream_web.make_web_url("192.168.1.5", 61616), "http://192.168.1.5:61616/")
+        self.assertEqual(slopstream_web.make_web_url("2001:db8::5", 61616), "http://[2001:db8::5]:61616/")
+
+    def test_prefers_external_ipv4_then_ipv6(self):
+        probed = {socket.AF_INET: "127.0.0.1", socket.AF_INET6: "2001:db8::5"}  # no external IPv4
+
+        class FakeSocket:
+            def __init__(self, family, kind):
+                self.family = family
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def connect(self, address):
+                pass
+
+            def getsockname(self):
+                return (probed[self.family], 0)
+
+        with mock.patch.object(slopstream_web.socket, "socket", FakeSocket):
+            self.assertEqual(slopstream_web.external_ip_address(), "2001:db8::5")
+            probed[socket.AF_INET] = "10.1.2.3"
+            self.assertEqual(slopstream_web.external_ip_address(), "10.1.2.3")
 
 
 class MainTest(unittest.TestCase):
