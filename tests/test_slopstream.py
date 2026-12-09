@@ -155,6 +155,30 @@ class FileBrowseTest(TempDirTestCase):
 
 
 class PlaylistStoreTest(TempDirTestCase):
+    def test_rename_preserves_data_and_resolves_collisions(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir)
+        path = store.create("First", str(self.media))
+        store.create("Changed name", "other")
+        with slopstream_config.locked_file(path):
+            value = store._read_unlocked(path)
+            value["extra"] = 7
+            store._write_unlocked(path, value)
+        path.chmod(0o640)
+        renamed, value = store.rename(path, "Changed name")
+        self.assertEqual(renamed.name, "u.Changed_name.1.playlist.json")
+        self.assertFalse(path.exists())
+        self.assertEqual(value, {"name": "Changed name", "files": [str(self.media)], "extra": 7})
+        self.assertEqual(store.read(renamed), value)
+        self.assertEqual(renamed.stat().st_mode & 0o777, 0o640)
+        same_path, _ = store.rename(renamed, "Changed-name")
+        self.assertEqual(same_path, renamed)
+        internal = self.tmp_dir / "i.original.0.playlist.json"
+        internal.write_text('{"name":"Internal","files":[]}', encoding="utf-8")
+        self.assertEqual(store.rename(internal, "New")[0].name, "i.New.0.playlist.json")
+        with self.assertRaises(ValueError):
+            store.rename(same_path, "   ")
+        self.assertTrue(same_path.exists())
+
     def test_create_collision_and_append_preserves_metadata(self):
         store = slopstream_playlist.PlaylistStore(self.tmp_dir)
         first = store.create("My First Playlist", str(self.media))
@@ -200,8 +224,56 @@ class PlaylistStoreTest(TempDirTestCase):
         self.assertEqual(files[:1], initial)
         self.assertEqual(sorted(files[1:]), [str(i) for i in range(6)])
 
+    def test_concurrent_renames_do_not_overwrite(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir)
+        paths = [store.create(name, name) for name in ("First", "Second")]
+        code = (
+            "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+            "from slopstream_playlist import PlaylistStore; "
+            "PlaylistStore(Path(sys.argv[2])).rename(Path(sys.argv[3]), 'same')"
+        )
+        processes = [subprocess.Popen(
+            [sys.executable, "-c", code, str(PROJECT_DIR / "src"), str(self.tmp_dir), str(path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) for path in paths]
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=WAIT_SECONDS)
+            self.assertEqual(process.returncode, 0, (stdout, stderr))
+        entries = store.list()
+        self.assertEqual({Path(entry["path"]).name for entry in entries},
+                         {"u.same.0.playlist.json", "u.same.1.playlist.json"})
+        self.assertEqual({store.read(Path(entry["path"]))["files"][0] for entry in entries}, {"First", "Second"})
+
 
 class ControlChainTest(TempDirTestCase):
+    def test_playlist_slots_shift_and_rename_all_matching_slots(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        first, second, third = [store.create(name, str(self.media)) for name in ("One", "Two", "Three")]
+        control.open_playlist(first)
+        waiter.wait_for(lambda s: s.playlist_path == str(first))
+        control.open_playlist(second)
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.playlist_a == (str(first), "One"))
+        control.open_playlist(third)
+        waiter.wait_for(lambda s: s.playlist_path == str(third) and s.playlist_b == (str(first), "One"))
+        control.open_playlist(second)
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.playlist_b == (str(second), "Two"))
+        self.assertEqual(control.status().playlist_a, (str(third), "Three"))
+        control.open_playlist(second)
+        control.report("same selection checked")
+        waiter.wait_for(lambda s: "same selection checked" in s.app_status)
+        self.assertEqual(control.status().playlist_a, (str(third), "Three"))
+        self.assertEqual(control.status().playlist_b, (str(second), "Two"))
+        control.rename_playlist(second, "Two renamed")
+        renamed = second.with_name("u.Two_renamed.0.playlist.json")
+        waiter.wait_for(lambda s: s.playlist_path == str(renamed) and s.playlist_b == (str(renamed), "Two renamed"))
+        self.assertIn(("Two renamed", str(renamed)), control.status().playlists)
+        control.rename_playlist(third, "Three renamed")
+        renamed_third = third.with_name("u.Three_renamed.0.playlist.json")
+        waiter.wait_for(lambda s: s.playlist_a == (str(renamed_third), "Three renamed"))
+        self.assertEqual(store.read(renamed_third)["files"], [str(self.media)])
+        self.assertEqual(control.status().to_dict()["playlist_b"], {"path": str(renamed), "name": "Two renamed"})
+
     def test_actions_travel_down_and_status_travels_up(self):
         control, waiter = self.start_control()
         self.assertEqual(control.status().media_path, str(self.media))
@@ -412,6 +484,27 @@ class WebUITest(TempDirTestCase):
         line = events.readline().decode("utf-8")
         events.readline()  # blank line that ends the event
         return json.loads(line.removeprefix("data: "))
+
+    def test_rename_playlist_api(self):
+        playlist = self.tmp_dir / "mix.playlist.json"
+        playlist.write_text('{"name": "mix", "files": []}', encoding="utf-8")
+        self.control.open_playlist(playlist)
+        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+
+        def request(name):
+            return urllib.request.Request(
+                self.base_url + "/api/rename_playlist",
+                data=json.dumps({"path": str(playlist), "name": name}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request(" "), timeout=WAIT_SECONDS)
+        self.assertEqual(error.exception.code, 400)
+        with urllib.request.urlopen(request("new mix"), timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.playlist_name == "new mix")
+        self.assertEqual(Path(self.control.status().playlist_path).name, "u.new_mix.0.playlist.json")
 
     def test_page_status_events_and_actions(self):
         with urllib.request.urlopen(self.base_url + "/", timeout=WAIT_SECONDS) as response:
@@ -652,6 +745,66 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._render(control.status())
             self.assertEqual(desktop._playlist_detail_name.cget("text"), "Other")
             self.assertEqual(desktop._playlist_file_list.get(0, "end"), (self.media.name, "Second.mp4"))
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_click_slot_names_renames_selected_playlists(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            first = store.create("First", str(self.media))
+            second = store.create("Second", str(self.media))
+            control.open_playlist(first)
+            waiter.wait_for(lambda s: s.playlist_path == str(first))
+            control.open_playlist(second)
+            waiter.wait_for(lambda s: s.playlist_path == str(second) and s.playlist_a is not None)
+            desktop._select_tab("playlists")
+            desktop._render(control.status())
+            desktop._root.update()
+            self.assertEqual(desktop._playlist_slot_labels["a"].cget("text"), "First")
+            desktop._playlist_slot_labels["a"].event_generate("<Button-1>")
+            editor = desktop._playlist_editor
+            self.assertIsNotNone(editor)
+            desktop._root.update()
+            editor.delete(0, "end")
+            editor.insert(0, "First renamed")
+            desktop._render(control.status())
+            self.assertEqual(editor.get(), "First renamed")
+            editor.focus_force()
+            desktop._root.update()
+            editor.event_generate("<Return>")
+            waiter.wait_for(lambda s: s.playlist_a is not None and s.playlist_a[1] == "First renamed")
+            desktop._select_tab("playlist")
+            desktop._root.update()
+            desktop._playlist_detail_name.event_generate("<Button-1>")
+            editor = desktop._playlist_editor
+            desktop._root.update()
+            editor.delete(0, "end")
+            editor.insert(0, "Discarded")
+            editor.focus_force()
+            desktop._root.update()
+            editor.event_generate("<Escape>")
+            self.assertIsNone(desktop._playlist_editor)
+            self.assertEqual(control.status().playlist_name, "Second")
+            desktop._playlist_detail_name.event_generate("<Button-1>")
+            editor = desktop._playlist_editor
+            editor.delete(0, "end")
+            editor.insert(0, "Second renamed")
+            editor.event_generate("<FocusOut>")
+            waiter.wait_for(lambda s: s.playlist_name == "Second renamed")
+            desktop._render(control.status())
+            desktop._playlist_detail_name.event_generate("<Button-1>")
+            editor = desktop._playlist_editor
+            editor.delete(0, "end")
+            editor.insert(0, "Uncommitted")
+            third = store.create("Third", str(self.media))
+            control.open_playlist(third)
+            waiter.wait_for(lambda s: s.playlist_path == str(third))
+            desktop._render(control.status())
+            self.assertIsNone(desktop._playlist_editor)
+            waiter.wait_for(lambda s: "Playlist changed; rename canceled" in s.app_status)
+            self.assertEqual(store.read(third)["name"], "Third")
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

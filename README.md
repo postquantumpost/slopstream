@@ -87,11 +87,15 @@ its right, the application status line. Each interface picks its own tab.
   the current media to the current playlist, creating an `unnamed` playlist
   when none is selected.
 - **playlist**: the current playlist name and a scrollable list of its media
-  filenames in order. The remove and randomize buttons are not implemented yet.
-- **playlists**: the current playlist and the future A and B playlist slots,
-  followed by a scrollable list of playlists in the data directory. Selecting
-  a name makes it current. A and B are not implemented yet. A playlist opened
-  through file browse becomes current even when it is outside the data directory.
+  filenames in order. Click the name to edit it in place; Enter or leaving
+  the field saves it, and Escape cancels. The remove and randomize buttons
+  are not implemented yet.
+- **playlists**: the current, A and B playlist slots, followed by a scrollable
+  list of playlists in the data directory. Click a slot's name to rename it.
+  Selecting a list entry or opening a playlist through file browse makes it
+  current, moving the previous current playlist to A and A to B. Selecting the
+  same current playlist does not shift the slots; selecting A or B may create
+  duplicate slots. The A and B buttons are not implemented yet.
 - **file browse**: a scrollable file and directory picker. Home lists media
   directories, the application's working directory, and the user's home
   directory. Select an entry, then use **select** to enter a directory,
@@ -113,6 +117,10 @@ A generated filename contains the playlist name with each character that is
 not a letter or number replaced by `_`, followed by `.` and a collision
 number starting at `0`. For example, `My First Playlist` becomes
 `u.My_First_Playlist.0.playlist.json`; if that exists, the next number is used.
+Renaming updates the name and generates a new filename in the same directory,
+preserving an `i.` prefix for internal playlists and otherwise using `u.`.
+Another running instance that has the old path selected must reopen the renamed
+file; its refresh reports an error rather than following the renamed path.
 
 Each UTF-8 JSON playlist is an object containing a `name` and an ordered
 `files` array of media paths, for example:
@@ -145,7 +153,7 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 
 - The **web address** uses one of this computer's external IP addresses (IPv4
   if there is one, otherwise IPv6), so it can be copied to another machine on
-  the network. Clicking it opens a new web interface in a new browser window;
+  the network. Clicking it opens a new web interface in a browser tab;
   existing ones stay as they are. With `--no-web` no address is shown.
 - **copy** puts the web address on every clipboard. The desktop fills all
   three X11 selections (CLIPBOARD, PRIMARY, SECONDARY), or the one system
@@ -168,6 +176,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
 - `POST /api/open_media`, `POST /api/open_playlist` - select a file using a
   JSON body containing an absolute `path`
+- `POST /api/rename_playlist` - rename a playlist currently in a slot using
+  JSON `{"path": "...", "name": "..."}`
 - `POST /api/add_to_playlist`, `POST /api/refresh_playlists` - add the current
   media or refresh the available playlist names
 - `GET /slopstream.jpeg` - the application image
@@ -211,7 +221,8 @@ up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `paused`), `media_name`, `media_path`, `media_id`, `message`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
 `web_url`, `app_status` (the application status line), `playlist_path`,
-`playlist_name`, `playlist_files` (ordered full paths) and `playlists`. `message` belongs to the player; the control
+`playlist_name`, `playlist_files` (ordered full paths), `playlist_a`, `playlist_b`
+(each a `(path, name)` pair or `None`) and `playlists`. `message` belongs to the player; the control
 center stamps the application and playlist fields.
 `to_dict()` returns everything an interface renders, including the tabs and
 their messages, so every interface shows the same thing; the web interface
@@ -250,7 +261,7 @@ queue work, so every interface thread may call them.
 | Group | Methods |
 | --- | --- |
 | player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `perform(action)` (by name) |
-| playlist actions | `open_playlist(path)`, `add_to_playlist()`, `refresh_playlists()` |
+| playlist actions | `open_playlist(path)`, `rename_playlist(path, name)`, `add_to_playlist()`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |

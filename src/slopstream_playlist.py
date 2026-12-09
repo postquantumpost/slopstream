@@ -34,10 +34,11 @@ class PlaylistStore:
 
     def list(self) -> list[dict[str, str]]:
         entries = []
-        for path in sorted(self.data_dir.iterdir(), key=lambda item: (item.name.casefold(), item.name)):
-            if path.name.lower().endswith(".playlist.json") and path.is_file():
-                data = self.read(path)
-                entries.append({"name": data["name"], "path": str(path.resolve())})
+        with locked_file(self.data_dir / "playlists"):
+            for path in sorted(self.data_dir.iterdir(), key=lambda item: (item.name.casefold(), item.name)):
+                if path.name.lower().endswith(".playlist.json") and path.is_file():
+                    data = self.read(path)
+                    entries.append({"name": data["name"], "path": str(path.resolve())})
         return entries
 
     def _write_unlocked(self, path: Path, data: dict) -> None:
@@ -80,3 +81,35 @@ class PlaylistStore:
             data["files"].append(media_path)
             self._write_unlocked(path, data)
             return data
+
+    def rename(self, path: Path, name: str) -> tuple[Path, dict]:
+        """Rename a playlist and its file while preserving its contents and metadata."""
+        if not name.strip():
+            raise ValueError("playlist name cannot be empty")
+        path = path.resolve(strict=True)
+        safe_name = "".join(char if char.isalnum() else "_" for char in name)
+        prefix = "i" if path.name.startswith("i.") else "u"
+        with locked_file(path.parent / "playlists"):
+            with locked_file(path):
+                data = self._read_unlocked(path)
+                if data["name"] == name:
+                    return path, data
+                index = 0
+                while True:
+                    destination = path.parent / f"{prefix}.{safe_name}.{index}.playlist.json"
+                    if destination == path or (not destination.exists() and not destination.is_symlink()):
+                        break
+                    index += 1
+                data["name"] = name
+                if destination == path:
+                    self._write_unlocked(path, data)
+                else:
+                    with locked_file(destination):
+                        os.link(path, destination)
+                        try:
+                            self._write_unlocked(destination, data)
+                        except (OSError, ValueError):
+                            destination.unlink()
+                            raise
+                        path.unlink()
+                return destination, data

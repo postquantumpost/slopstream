@@ -12,6 +12,7 @@ import socket
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from slopstream_browse import FileBrowser
 from slopstream_common import (
@@ -309,6 +310,20 @@ class WebUI:
                     else:
                         web._control.open_playlist(path)
                     self._send_json(202, {"accepted": kind})
+                    return
+                if self.path == "/api/rename_playlist":
+                    try:
+                        value = json.loads(body)
+                        if (not isinstance(value, dict) or not isinstance(value.get("path"), str)
+                                or not isinstance(value.get("name"), str)):
+                            raise ValueError("expected a playlist path and name")
+                        if not value["path"] or not value["name"].strip():
+                            raise ValueError("playlist path and name cannot be empty")
+                    except (ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    web._control.rename_playlist(Path(value["path"]), value["name"])
+                    self._send_json(202, {"accepted": "rename_playlist"})
                     return
                 action = self.path.removeprefix("/api/")
                 if self.path == "/api/add_to_playlist":

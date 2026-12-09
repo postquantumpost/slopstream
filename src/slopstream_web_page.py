@@ -53,6 +53,12 @@ WEB_PAGE = """<!DOCTYPE html>
   #browse_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .playlist_slot { display: flex; align-items: center; gap: 8px; }
   .playlist_slot button { min-width: 10em; }
+  .playlist_slot .playlist_name { min-width: 0; padding: 0; border: 0; background: none;
+    color: var(--text); text-align: left; cursor: pointer; }
+  .playlist_slot .playlist_name:disabled { cursor: default; }
+  .playlist_slot .playlist_name:disabled { color: var(--text); }
+  .playlist_name_input { flex: 1 1 10em; min-width: 0; color: var(--text);
+    background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
   #playlist_list, #playlist_file_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
     border: 1px solid var(--button_border); }
   #playlist_file_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -73,7 +79,7 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 <div class="tab_page" id="page_playlist" data-tab="playlist" hidden>
 <div class="playlist_slot"><button id="current_playlist_detail" class="active">current playlist</button>
-<span id="playlist_detail_name">no list selected</span></div>
+<button class="playlist_name" id="playlist_detail_name" disabled>no list selected</button></div>
 <div id="playlist_file_list" role="listbox" aria-label="Playlist media files"></div>
 <div id="playlist_file_actions">
 <button id="remove_entry" disabled></button><button id="randomize_order" disabled></button>
@@ -82,9 +88,11 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 <div class="tab_page" id="page_playlists" data-tab="playlists" hidden>
 <div class="playlist_slot"><button id="current_playlist" class="active">current playlist</button>
-<span id="current_playlist_name">no list selected</span></div>
-<div class="playlist_slot"><button disabled>A playlist</button><span>no list selected</span></div>
-<div class="playlist_slot"><button disabled>B playlist</button><span>no list selected</span></div>
+<button class="playlist_name" id="current_playlist_name" disabled>no list selected</button></div>
+<div class="playlist_slot"><button disabled>A playlist</button>
+<button class="playlist_name" id="playlist_a_name" disabled>no list selected</button></div>
+<div class="playlist_slot"><button disabled>B playlist</button>
+<button class="playlist_name" id="playlist_b_name" disabled>no list selected</button></div>
 <div id="playlist_list" role="listbox" aria-label="Playlists"></div>
 </div>
 <div class="tab_page" id="page_file_browse" data-tab="file_browse" hidden>
@@ -119,6 +127,7 @@ let browseInitialized = false;
 let browseRequest = 0;
 let playlistListKey = null;
 let playlistFilesKey = null;
+let playlistEdit = null;
 
 // The player status line inside the player tab, and the application status line at the bottom.
 function renderStatusText() {
@@ -175,6 +184,7 @@ function renderTabs(s) {
 
 function selectTab(tab) {
   const previous = selectedTab;
+  if (previous !== tab && playlistEdit) { finishPlaylistEdit(true); }
   selectedTab = tab;
   for (const page of byId("tab_panel").children) { page.hidden = page.dataset.tab !== tab; }
   for (const button of byId("tab_bar").children) { button.classList.toggle("active", button.dataset.tab === tab); }
@@ -188,9 +198,20 @@ function selectTab(tab) {
 }
 
 function renderPlaylists(s) {
-  const name = s.playlist_path ? s.playlist_name : "no list selected";
-  byId("current_playlist_name").textContent = name;
-  byId("playlist_detail_name").textContent = name;
+  const current = s.playlist_path ? {path: s.playlist_path, name: s.playlist_name} : null;
+  for (const [id, slot] of [["current_playlist_name", current], ["playlist_detail_name", current],
+                            ["playlist_a_name", s.playlist_a], ["playlist_b_name", s.playlist_b]]) {
+    if (playlistEdit && playlistEdit.button.id === id
+        && (!slot || slot.path !== playlistEdit.path || slot.name !== playlistEdit.oldName)) {
+      finishPlaylistEdit(false);
+      localAppMessage = "Playlist changed; rename canceled";
+    }
+    const button = byId(id);
+    button.textContent = slot ? slot.name : "no list selected";
+    button.disabled = !slot;
+    button.dataset.path = slot ? slot.path : "";
+    button.dataset.name = slot ? slot.name : "";
+  }
   for (const action of ["remove_entry", "randomize_order", "randomize_new"]) {
     byId(action).textContent = s.button_labels[action];
   }
@@ -245,6 +266,54 @@ function renderPlaylists(s) {
 byId("current_playlist").addEventListener("click", () => perform("refresh_playlists"));
 byId("current_playlist_detail").addEventListener("click", () => perform("refresh_playlists"));
 byId("add_playlist").addEventListener("click", () => perform("add_to_playlist"));
+async function finishPlaylistEdit(save) {
+  const edit = playlistEdit;
+  if (!edit) { return; }
+  const name = edit.input.value;
+  playlistEdit = null;
+  edit.input.remove();
+  edit.button.hidden = false;
+  if (save && name !== edit.oldName && !closedMessage) {
+    if (!name.trim()) {
+      localAppMessage = "Playlist name cannot be empty";
+      renderStatusText();
+      return;
+    }
+    try {
+      const response = await fetch("/api/rename_playlist", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({path: edit.path, name})
+      });
+      const result = await response.json();
+      if (!response.ok) { throw new Error(result.error || response.status); }
+    } catch (error) {
+      localAppMessage = "Cannot rename playlist: " + error;
+      renderStatusText();
+    }
+  }
+}
+for (const id of ["current_playlist_name", "playlist_detail_name", "playlist_a_name", "playlist_b_name"]) {
+  byId(id).addEventListener("click", (event) => {
+    if (playlistEdit) { finishPlaylistEdit(true); }
+    const button = event.currentTarget;
+    const input = document.createElement("input");
+    input.className = "playlist_name_input";
+    input.setAttribute("aria-label", "Playlist name");
+    input.value = button.dataset.name;
+    playlistEdit = {button, input, path: button.dataset.path, oldName: button.dataset.name};
+    button.hidden = true;
+    button.after(input);
+    input.addEventListener("keydown", (keyEvent) => {
+      if (!playlistEdit || playlistEdit.input !== input) { return; }
+      if (keyEvent.key === "Enter") { keyEvent.preventDefault(); finishPlaylistEdit(true); }
+      if (keyEvent.key === "Escape") { keyEvent.preventDefault(); finishPlaylistEdit(false); }
+    });
+    input.addEventListener("blur", () => {
+      if (playlistEdit && playlistEdit.input === input) { finishPlaylistEdit(true); }
+    });
+    input.focus();
+    input.select();
+  });
+}
 
 function browseButtons() {
   for (const action of ["home", "select", "media", "playlist"]) {
@@ -413,6 +482,7 @@ async function perform(action) {
 function closeInterface(message) {
   if (closedMessage) { return; }
   closedMessage = message;
+  finishPlaylistEdit(false);
   events.close();
   audio.pause();
   audio.removeAttribute("src");
@@ -428,13 +498,6 @@ function interfaceAction(action) {
     perform(action);  // the server answers by closing every interface
   }
 }
-
-// Open another web interface in a new window; this one stays as it is.
-byId("web_url").addEventListener("click", (event) => {
-  event.preventDefault();
-  const features = "noopener,popup,width=" + window.outerWidth + ",height=" + window.outerHeight;
-  window.open(event.currentTarget.href, "_blank", features);
-});
 
 // Copy the web interface address to every clipboard this browser can reach.
 // Selecting the text fills the X11 PRIMARY selection, the copy command fills CLIPBOARD,

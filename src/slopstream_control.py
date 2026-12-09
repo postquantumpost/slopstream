@@ -62,6 +62,8 @@ class ControlCenter:
         self._playlist_path = ""
         self._playlist_name = ""
         self._playlist_files: tuple[str, ...] = ()
+        self._playlist_a: tuple[str, str] | None = None
+        self._playlist_b: tuple[str, str] | None = None
         self._playlists: tuple[tuple[str, str], ...] = ()
         self._playlist_store = playlist_store
         self._player = player_factory(self._player_status_changed)
@@ -145,6 +147,9 @@ class ControlCenter:
     def open_playlist(self, path: Path) -> None:
         self._commands.put(("playlist", str(path)))
 
+    def rename_playlist(self, path: Path, name: str) -> None:
+        self._commands.put(("rename_playlist", str(path), name))
+
     def add_to_playlist(self) -> None:
         self._commands.put(("add_to_playlist",))
 
@@ -201,6 +206,9 @@ class ControlCenter:
             elif kind == "add_to_playlist":
                 if not self._exiting:
                     self._add_to_playlist()
+            elif kind == "rename_playlist":
+                if not self._exiting:
+                    self._rename_playlist(command[1], command[2])
             elif kind == "refresh_playlists":
                 if not self._exiting:
                     self._refresh_playlists()
@@ -221,11 +229,39 @@ class ControlCenter:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
             data = self._playlist_store.read(path)
-            self._playlist_path = str(path.resolve(strict=True))
+            new_path = str(path.resolve(strict=True))
+            if self._playlist_path and new_path != self._playlist_path:
+                self._playlist_b = self._playlist_a
+                self._playlist_a = (self._playlist_path, self._playlist_name)
+            self._playlist_path = new_path
             self._playlist_name = data["name"]
             self._playlist_files = tuple(data["files"])
         except (OSError, ValueError) as error:
             self._playlist_error(error, "open")
+            return
+        self._playlist_error_message = ""
+        self._playlist_error_action = ""
+        self._refresh_playlists()
+
+    def _rename_playlist(self, path: str, name: str) -> None:
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            selected = {self._playlist_path}
+            selected.update(slot[0] for slot in (self._playlist_a, self._playlist_b) if slot)
+            if not path or path not in selected:
+                raise ValueError("playlist is no longer in a slot")
+            new_path, data = self._playlist_store.rename(Path(path), name)
+            renamed = (str(new_path), data["name"])
+            if self._playlist_path == path:
+                self._playlist_path, self._playlist_name = renamed
+                self._playlist_files = tuple(data["files"])
+            if self._playlist_a and self._playlist_a[0] == path:
+                self._playlist_a = renamed
+            if self._playlist_b and self._playlist_b[0] == path:
+                self._playlist_b = renamed
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "rename")
             return
         self._playlist_error_message = ""
         self._playlist_error_action = ""
@@ -263,6 +299,11 @@ class ControlCenter:
                 data = self._playlist_store.read(Path(self._playlist_path))
                 self._playlist_name = data["name"]
                 self._playlist_files = tuple(data["files"])
+            for attr in ("_playlist_a", "_playlist_b"):
+                slot = getattr(self, attr)
+                if slot:
+                    name = self._playlist_store.read(Path(slot[0]))["name"]
+                    setattr(self, attr, (slot[0], name))
             entries = self._playlist_store.list()
             self._playlists = tuple((entry["name"], entry["path"]) for entry in entries)
         except (OSError, ValueError) as error:
@@ -335,7 +376,8 @@ class ControlCenter:
     def _set_status(self, status: PlayerStatus) -> None:
         status = dataclasses.replace(
             status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path,
-            playlist_name=self._playlist_name, playlist_files=self._playlist_files, playlists=self._playlists,
+            playlist_name=self._playlist_name, playlist_files=self._playlist_files,
+            playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:
             self._status = status

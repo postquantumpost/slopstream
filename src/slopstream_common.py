@@ -107,6 +107,8 @@ class PlayerStatus:
     playlist_path: str = ""
     playlist_name: str = ""
     playlist_files: tuple[str, ...] = ()
+    playlist_a: tuple[str, str] | None = None
+    playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
 
     def current_position_seconds(self) -> float:
@@ -155,6 +157,8 @@ class PlayerStatus:
             "playlist_path": self.playlist_path,
             "playlist_name": self.playlist_name,
             "playlist_file_names": [Path(path).name for path in self.playlist_files],
+            "playlist_a": ({"path": self.playlist_a[0], "name": self.playlist_a[1]} if self.playlist_a else None),
+            "playlist_b": ({"path": self.playlist_b[0], "name": self.playlist_b[1]} if self.playlist_b else None),
             "playlists": [{"name": name, "path": path} for name, path in self.playlists],
         }
 

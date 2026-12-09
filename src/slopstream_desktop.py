@@ -6,6 +6,10 @@ import os
 import signal
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import tkinter as tk
 
 from slopstream_browse import BrowseEntry, FileBrowser
 from slopstream_common import (
@@ -180,6 +184,9 @@ class DesktopUI:
         ).pack(side=tk.LEFT)
         self._playlist_detail_name = tk.Label(detail_header, text="no list selected", anchor="w")
         self._playlist_detail_name.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0))
+        self._playlist_detail_name.bind(
+            "<Button-1>", lambda event: self._edit_playlist_name("current", self._playlist_detail_name)
+        )
         detail_list_frame = tk.Frame(detail_page)
         detail_list_frame.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         detail_list_frame.rowconfigure(0, weight=1)
@@ -205,11 +212,18 @@ class DesktopUI:
         playlist_page.rowconfigure(0, weight=0)
         playlist_page.rowconfigure(3, weight=1)
         self._playlist_name_label = None
+        self._playlist_slot_labels: dict[str, tk.Label] = {}
+        self._playlist_editor: tk.Entry | None = None
+        self._playlist_edit_slot = ""
+        self._playlist_edit_value: tuple[str, str] | None = None
         for row, name in enumerate(("current playlist", "A playlist", "B playlist")):
             button = tk.Button(playlist_page, text=name, width=16)
             button.grid(row=row, column=0, sticky="w")
             value = tk.Label(playlist_page, text="no list selected", anchor="w")
             value.grid(row=row, column=1, sticky="ew")
+            slot = ("current", "a", "b")[row]
+            value.bind("<Button-1>", lambda event, slot=slot, label=value: self._edit_playlist_name(slot, label))
+            self._playlist_slot_labels[slot] = value
             if row == 0:
                 button.configure(
                     relief=tk.SUNKEN, background=COLORS["button_active_background"],
@@ -332,6 +346,8 @@ class DesktopUI:
 
     def _select_tab(self, tab: str) -> None:
         """Show one tab's page; the choice belongs to this interface alone."""
+        if self._selected_tab != tab and self._playlist_editor is not None:
+            self._finish_playlist_edit(True)
         if tab in ("playlist", "playlists") and self._selected_tab != tab:
             self._control.refresh_playlists()
         self._selected_tab = tab
@@ -347,6 +363,52 @@ class DesktopUI:
         selected = self._playlist_list.curselection()
         if selected and self._playlist_entries:
             self._control.open_playlist(Path(self._playlist_entries[selected[0]][1]))
+
+    @staticmethod
+    def _playlist_slot(status: PlayerStatus, slot: str) -> tuple[str, str] | None:
+        selected = ((status.playlist_path, status.playlist_name) if slot == "current"
+                    else status.playlist_a if slot == "a" else status.playlist_b)
+        return selected if selected and selected[0] else None
+
+    def _edit_playlist_name(self, slot: str, label: tk.Label) -> None:
+        if self._playlist_editor is not None:
+            self._finish_playlist_edit(True)
+        status = self._control.status()
+        self._render(status)
+        selected = self._playlist_slot(status, slot)
+        if not selected or not selected[0]:
+            return
+        editor = self._tk.Entry(label, background=COLORS["button_background"], foreground=COLORS["text"],
+                                insertbackground=COLORS["text"])
+        editor.insert(0, selected[1])
+        editor.place(x=0, y=0, relwidth=1, relheight=1)
+        self._playlist_editor = editor
+        self._playlist_edit_slot = slot
+        self._playlist_edit_value = selected
+        editor.bind("<Return>", lambda event: self._finish_playlist_edit(True, editor))
+        editor.bind("<Escape>", lambda event: self._finish_playlist_edit(False, editor))
+        editor.bind("<FocusOut>", lambda event: self._finish_playlist_edit(True, editor))
+        editor.focus_set()
+        editor.selection_range(0, self._tk.END)
+
+    def _finish_playlist_edit(self, save: bool, expected: tk.Entry | None = None) -> None:
+        editor = self._playlist_editor
+        selected = self._playlist_edit_value
+        if editor is None or selected is None or (expected is not None and expected is not editor):
+            return
+        name = editor.get()
+        slot = self._playlist_edit_slot
+        self._playlist_editor = None
+        self._playlist_edit_slot = ""
+        self._playlist_edit_value = None
+        editor.destroy()
+        if save and name != selected[1]:
+            if self._playlist_slot(self._control.status(), slot) != selected:
+                self._control.report("Playlist changed; rename canceled")
+            elif not name.strip():
+                self._control.report("Playlist name cannot be empty")
+            else:
+                self._control.rename_playlist(Path(selected[0]), name)
 
     def _browse_show(self, location: str | None) -> None:
         try:
@@ -433,6 +495,9 @@ class DesktopUI:
                 os.close(wake_read)
             if wake_write is not None:
                 os.close(wake_write)
+            if self._image_resize_job is not None:
+                self._root.after_cancel(self._image_resize_job)
+                self._image_resize_job = None
             self._root.destroy()
 
     def _on_status(self, status: PlayerStatus) -> None:
@@ -459,14 +524,23 @@ class DesktopUI:
         self._render(self._control.status())
 
     def _render(self, status: PlayerStatus) -> None:
+        if (self._playlist_editor is not None
+                and self._playlist_slot(status, self._playlist_edit_slot) != self._playlist_edit_value):
+            self._finish_playlist_edit(False)
+            self._control.report("Playlist changed; rename canceled")
         view = status.to_dict()
         self._name_label.configure(text=view["display_media_name"])
         self._path_label.configure(text=view["display_media_path"])
         self._status_label.configure(text=view["status_text"])
         self._app_status_label.configure(text=view["app_status_text"])
         playlist_name = view["playlist_name"] if status.playlist_path else "no list selected"
-        self._playlist_name_label.configure(text=playlist_name)
-        self._playlist_detail_name.configure(text=playlist_name)
+        cursor = "hand2" if status.playlist_path else ""
+        self._playlist_name_label.configure(text=playlist_name, cursor=cursor)
+        self._playlist_detail_name.configure(text=playlist_name, cursor=cursor)
+        for key, slot in (("a", status.playlist_a), ("b", status.playlist_b)):
+            self._playlist_slot_labels[key].configure(
+                text=slot[1] if slot else "no list selected", cursor="hand2" if slot else "",
+            )
         files_key = (status.playlist_path, status.playlist_files)
         if files_key != self._playlist_files_key:
             self._playlist_files_key = files_key
@@ -527,10 +601,10 @@ class DesktopUI:
         self._copy_button.configure(text=BUTTON_LABELS["copy_url"])
 
     def _open_web_interface(self) -> None:
-        """Open a new web interface in a new browser window."""
+        """Open a new web interface in a browser tab."""
         import webbrowser
 
         url = self._web_url
         if url:
             # Some browsers start in the foreground; keep the Tk loop responsive.
-            threading.Thread(target=webbrowser.open_new, args=(url,), name="OpenBrowser", daemon=True).start()
+            threading.Thread(target=webbrowser.open_new_tab, args=(url,), name="OpenBrowser", daemon=True).start()
