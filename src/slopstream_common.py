@@ -35,6 +35,7 @@ BUTTON_LABELS = {
     "browse_select": "\u25b8 select",
     "browse_media": "\u25b6 open media",
     "browse_playlist": "\u266b open playlist",
+    "add_playlist": "\u2795 add to playlist",
 }
 # How long the copy button shows its "copied" label.
 COPIED_FEEDBACK_MILLISECONDS = 1500
@@ -49,7 +50,6 @@ TAB_LABELS = {
 }
 # What the tabs that are not implemented yet show under the application image.
 PLAYLIST_NONE_SELECTED_TEXT = "no playlist selected"
-PLAYLISTS_NONE_TEXT = "no playlists"
 
 # Dark mode colors shared by every user interface: blue text on a black background.
 COLORS = {
@@ -105,6 +105,8 @@ class PlayerStatus:
     web_url: str = ""  # address that opens a new web interface; "" when there is none
     app_status: str = ""  # application-wide status line shown right of the version
     playlist_path: str = ""
+    playlist_name: str = ""
+    playlists: tuple[tuple[str, str], ...] = ()
 
     def current_position_seconds(self) -> float:
         """Seconds into the media right now."""
@@ -152,9 +154,10 @@ class PlayerStatus:
             "tab_messages": {
                 "playlist": (f"{self.playlist_path} \u2014 playlist contents not implemented"
                              if self.playlist_path else PLAYLIST_NONE_SELECTED_TEXT),
-                "playlists": PLAYLISTS_NONE_TEXT,
             },
             "playlist_path": self.playlist_path,
+            "playlist_name": self.playlist_name,
+            "playlists": [{"name": name, "path": path} for name, path in self.playlists],
         }
 
 

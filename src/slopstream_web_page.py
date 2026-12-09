@@ -26,6 +26,8 @@ WEB_PAGE = """<!DOCTYPE html>
   #media_name { font-size: 1.4em; font-weight: bold; margin-top: 8px; overflow-wrap: anywhere; }
   #media_path { overflow-wrap: anywhere; }
   #controls { margin-top: 10px; }
+  #player_controls { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
+  #add_playlist { margin-top: 10px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
   button:hover:enabled { background: var(--button_hover_background); }
@@ -49,6 +51,10 @@ WEB_PAGE = """<!DOCTYPE html>
   .browse_entry[aria-selected="true"] { background: var(--button_active_background); }
   #browse_error { overflow-wrap: anywhere; }
   #browse_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .playlist_slot { display: flex; align-items: center; gap: 8px; }
+  .playlist_slot button { min-width: 10em; }
+  #playlist_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
+    border: 1px solid var(--button_border); }
 </style>
 </head>
 <body>
@@ -61,8 +67,15 @@ WEB_PAGE = """<!DOCTYPE html>
  onerror="this.hidden = true"></div>
 <div id="media_name"></div>
 <div id="media_path"></div>
-<div id="controls"></div>
+<div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
 <div id="status_text"></div>
+</div>
+<div class="tab_page" id="page_playlists" data-tab="playlists" hidden>
+<div class="playlist_slot"><button id="current_playlist" class="active">current playlist</button>
+<span id="current_playlist_name">no list selected</span></div>
+<div class="playlist_slot"><button disabled>A playlist</button><span>no list selected</span></div>
+<div class="playlist_slot"><button disabled>B playlist</button><span>no list selected</span></div>
+<div id="playlist_list" role="listbox" aria-label="Playlists"></div>
 </div>
 <div class="tab_page" id="page_file_browse" data-tab="file_browse" hidden>
 <div id="browse_location"></div>
@@ -94,6 +107,7 @@ let browseLocation = null;
 let browseSelected = null;
 let browseInitialized = false;
 let browseRequest = 0;
+let playlistListKey = null;
 
 // The player status line inside the player tab, and the application status line at the bottom.
 function renderStatusText() {
@@ -149,6 +163,7 @@ function renderTabs(s) {
 }
 
 function selectTab(tab) {
+  const previous = selectedTab;
   selectedTab = tab;
   for (const page of byId("tab_panel").children) { page.hidden = page.dataset.tab !== tab; }
   for (const button of byId("tab_bar").children) { button.classList.toggle("active", button.dataset.tab === tab); }
@@ -156,7 +171,44 @@ function selectTab(tab) {
     browseInitialized = true;
     browseShow(null);
   }
+  if (tab === "playlists" && previous !== tab && !closedMessage) { perform("refresh_playlists"); }
 }
+
+function renderPlaylists(s) {
+  byId("current_playlist_name").textContent = s.playlist_path ? s.playlist_name : "no list selected";
+  const key = JSON.stringify(s.playlists);
+  if (key === playlistListKey) { return; }
+  playlistListKey = key;
+  const list = byId("playlist_list");
+  list.replaceChildren();
+  if (!s.playlists.length) {
+    const empty = document.createElement("div");
+    empty.textContent = "no playlists";
+    list.appendChild(empty);
+  }
+  for (const playlist of s.playlists) {
+    const item = document.createElement("button");
+    item.className = "browse_entry";
+    item.setAttribute("role", "option");
+    item.textContent = playlist.name;
+    item.addEventListener("click", async () => {
+      try {
+        const response = await fetch("/api/open_playlist", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({path: playlist.path})
+        });
+        const result = await response.json();
+        if (!response.ok) { throw new Error(result.error || response.status); }
+      } catch (error) {
+        localAppMessage = "Cannot open playlist: " + error;
+        renderStatusText();
+      }
+    });
+    list.appendChild(item);
+  }
+}
+byId("current_playlist").addEventListener("click", () => perform("refresh_playlists"));
+byId("add_playlist").addEventListener("click", () => perform("add_to_playlist"));
 
 function browseButtons() {
   for (const action of ["home", "select", "media", "playlist"]) {
@@ -262,6 +314,8 @@ function render(s) {
   if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
   renderButtons(byId("header"), s.interface_controls, s.button_labels, interfaceAction, 3);
   renderTabs(s);
+  renderPlaylists(s);
+  byId("add_playlist").textContent = s.button_labels.add_playlist;
   browseButtons();
   const controls = byId("controls");
   renderButtons(controls, s.controls, s.button_labels, perform, 0);

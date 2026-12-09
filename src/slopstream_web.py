@@ -311,6 +311,14 @@ class WebUI:
                     self._send_json(202, {"accepted": kind})
                     return
                 action = self.path.removeprefix("/api/")
+                if self.path == "/api/add_to_playlist":
+                    web._control.add_to_playlist()
+                    self._send_json(202, {"accepted": action})
+                    return
+                if self.path == "/api/refresh_playlists":
+                    web._control.refresh_playlists()
+                    self._send_json(202, {"accepted": action})
+                    return
                 if self.path == "/api/quit_all":
                     self._send_json(202, {"accepted": action})
                     web._control.quit_all("web")

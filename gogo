@@ -4,5 +4,6 @@ set -v
 
 ./slopstream.py --help
 #./slopstream.py --no-gui
-.venv/bin/python ./slopstream.py --no-web
+#.venv/bin/python ./slopstream.py --no-web
+.venv/bin/python ./slopstream.py --no-web &
 #.venv/bin/python ./slopstream.py

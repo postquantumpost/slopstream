@@ -33,6 +33,7 @@ from slopstream_control import ControlCenter
 from slopstream_desktop import DesktopUI
 from slopstream_media import DEFAULT_MEDIA_DIR, find_default_media, resolve_media_dirs
 from slopstream_player import MediaPlayer
+from slopstream_playlist import PlaylistStore
 from slopstream_version import __version__
 from slopstream_web import WebUI
 
@@ -126,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         lambda on_status: MediaPlayer(on_status, width_pixels, height_pixels),
         web_enabled=not args.no_web,
         no_interface_timeout_seconds=timeout_seconds,
+        playlist_store=PlaylistStore(DATA_DIR),
     )
     control.start()
     first_media = find_default_media(media_dirs)

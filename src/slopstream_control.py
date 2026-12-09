@@ -7,10 +7,13 @@ import queue
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from slopstream_common import CONTROL_ACTIONS, PlayerStatus, StatusListener, log
 from slopstream_player import MediaPlayer
+
+if TYPE_CHECKING:
+    from slopstream_playlist import PlaylistStore
 
 NO_INTERFACE_TIMEOUT_SECONDS = 60.0  # seconds without any interface before stopping and exiting
 
@@ -37,6 +40,7 @@ class ControlCenter:
         player_factory: PlayerFactory,
         web_enabled: bool = True,
         no_interface_timeout_seconds: float = NO_INTERFACE_TIMEOUT_SECONDS,
+        playlist_store: PlaylistStore | None = None,
     ) -> None:
         self._commands: queue.Queue = queue.Queue()
         self._lock = threading.Lock()  # guards _status, _listeners and _exit_listeners
@@ -49,17 +53,24 @@ class ControlCenter:
         # Control thread only:
         self._open_interfaces = {"desktop": 0, "web": 0}  # open interfaces, by kind
         self._app_message = ""  # latest report() message
+        self._playlist_error_message = ""
+        self._playlist_error_action = ""
         self._exit_reason = ""
         self._no_interface_deadline_monotonic_seconds: float | None = None  # time.monotonic() seconds
         self._exiting = False
         self._web_url = ""
         self._playlist_path = ""
+        self._playlist_name = ""
+        self._playlists: tuple[tuple[str, str], ...] = ()
+        self._playlist_store = playlist_store
         self._player = player_factory(self._player_status_changed)
         self._thread = threading.Thread(target=self._run, name="ControlCenter")
 
     # lifecycle
     def start(self) -> None:
         self._player.start()
+        if self._playlist_store is not None:
+            self._commands.put(("refresh_playlists",))
         self._thread.start()
 
     def shutdown(self) -> None:
@@ -133,6 +144,13 @@ class ControlCenter:
     def open_playlist(self, path: Path) -> None:
         self._commands.put(("playlist", str(path)))
 
+    def add_to_playlist(self) -> None:
+        self._commands.put(("add_to_playlist",))
+
+    def refresh_playlists(self) -> None:
+        if self._playlist_store is not None:
+            self._commands.put(("refresh_playlists",))
+
     def set_web_url(self, url: str) -> None:
         """Show url on every interface as the way to open another web interface."""
         self._commands.put(("web_url", url))
@@ -178,13 +196,76 @@ class ControlCenter:
                 self._restamp_status()
             elif kind == "playlist":
                 if not self._exiting:
-                    self._playlist_path = command[1]
-                    self._restamp_status()
+                    self._open_playlist(Path(command[1]))
+            elif kind == "add_to_playlist":
+                if not self._exiting:
+                    self._add_to_playlist()
+            elif kind == "refresh_playlists":
+                if not self._exiting:
+                    self._refresh_playlists()
             elif kind == "interface":
                 self._interface_changed(command[1], command[2])
                 self._restamp_status()
             elif kind == "exit":
                 self._begin_exit(command[1])
+
+    def _playlist_error(self, error: Exception, action: str) -> None:
+        log.error("Playlist action failed: %s", error)
+        self._playlist_error_message = f"Playlist action failed: {error}"
+        self._playlist_error_action = action
+        self._restamp_status()
+
+    def _open_playlist(self, path: Path) -> None:
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            data = self._playlist_store.read(path)
+            self._playlist_path = str(path.resolve(strict=True))
+            self._playlist_name = data["name"]
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "open")
+            return
+        self._playlist_error_message = ""
+        self._playlist_error_action = ""
+        self._refresh_playlists()
+
+    def _add_to_playlist(self) -> None:
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            with self._lock:
+                media_path = self._status.media_path
+            if not media_path:
+                raise ValueError("no media is open")
+            if self._playlist_path:
+                data = self._playlist_store.append(Path(self._playlist_path), media_path)
+                self._playlist_name = data["name"]
+            else:
+                path = self._playlist_store.create("unnamed", media_path)
+                self._playlist_path = str(path)
+                self._playlist_name = "unnamed"
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "add")
+            return
+        self._playlist_error_message = ""
+        self._playlist_error_action = ""
+        self._refresh_playlists()
+
+    def _refresh_playlists(self) -> None:
+        try:
+            if self._playlist_store is None:
+                return
+            entries = self._playlist_store.list()
+            if self._playlist_path:
+                self._playlist_name = self._playlist_store.read(Path(self._playlist_path))["name"]
+            self._playlists = tuple((entry["name"], entry["path"]) for entry in entries)
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "refresh")
+            return
+        if self._playlist_error_action == "refresh":
+            self._playlist_error_message = ""
+            self._playlist_error_action = ""
+        self._restamp_status()
 
     def _interface_changed(self, kind: str, opened: bool) -> None:
         if self._exiting:
@@ -236,7 +317,8 @@ class ControlCenter:
         if web_count:
             parts.append(f"{web_count} web interface{'' if web_count == 1 else 's'}")
         interfaces_text = " and ".join(parts) + " open" if parts else "no interface open"
-        return f"{interfaces_text} \u2014 {self._app_message}" if self._app_message else interfaces_text
+        messages = [message for message in (self._app_message, self._playlist_error_message) if message]
+        return " \u2014 ".join([interfaces_text, *messages])
 
     def _restamp_status(self) -> None:
         """Send the current status again with fresh application-wide fields."""
@@ -246,7 +328,8 @@ class ControlCenter:
 
     def _set_status(self, status: PlayerStatus) -> None:
         status = dataclasses.replace(
-            status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path
+            status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path,
+            playlist_name=self._playlist_name, playlists=self._playlists,
         )
         with self._lock:
             self._status = status

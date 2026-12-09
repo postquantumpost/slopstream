@@ -11,6 +11,17 @@ time.
 - Web: every connected browser plays the audio itself, kept in step with the
   player position.
 
+## TODO
+
+- **security**: The current web browser security situation is poor and needs resolution before use in the wild.
+- set root to sandbox
+- slideshow
+- recording
+- touchscreen friendly
+- create playlist from directory
+- no dot dot
+- scrolling text when fields are too narrow
+
 ## Requirements
 
 - Python 3.10 or newer with tkinter (desktop interface)
@@ -71,19 +82,53 @@ copy, quit and quit all at its right; then the tabs and an outlined panel with
 the selected tab; then the bottom line with the version and, in the space to
 its right, the application status line. Each interface picks its own tab.
 
-- **player**: the application image (`src/slopstream.jpeg`), then media name,
-  full path, player controls (play, pause, stop) and player status at the
-  bottom of the panel.
+- **player**: the application image (`src/slopstream.jpeg`), media name,
+  full path, player controls and player status. **add to playlist** appends
+  the current media to the current playlist, creating an `unnamed` playlist
+  when none is selected.
 - **playlist**: the image and the selected playlist path, or "no playlist
   selected". Playlist contents are not implemented yet.
-- **playlists**: the image and "no playlists" (not implemented yet).
+- **playlists**: the current playlist and the future A and B playlist slots,
+  followed by a scrollable list of playlists in the data directory. Selecting
+  a name makes it current. A and B are not implemented yet. A playlist opened
+  through file browse becomes current even when it is outside the data directory.
 - **file browse**: a scrollable file and directory picker. Home lists media
   directories, the application's working directory, and the user's home
   directory. Select an entry, then use **select** to enter a directory,
   **open media** to play a media file, or **open playlist** to select a
   `.playlist.json` file. Double-clicking an entry performs the same action.
-  `..` enters the parent directory; **home** returns to the initial list.
+  `..` enters the parent only when that parent is inside a media directory;
+  **home** returns to the initial list.
   Each interface keeps its own browse location when switching tabs.
+
+### Playlist files
+
+Playlists are stored in `./data/` by default, but an existing playlist can be
+opened and edited wherever it has been moved. The playlist list discovers
+files in `./data/`; slot selections last only for the current application run.
+All playlist filenames end in `.playlist.json`: user-created playlists use
+`u.` and internal playlists use `i.` as a prefix.
+
+A generated filename contains the playlist name with each character that is
+not a letter or number replaced by `_`, followed by `.` and a collision
+number starting at `0`. For example, `My First Playlist` becomes
+`u.My_First_Playlist.0.playlist.json`; if that exists, the next number is used.
+
+Each UTF-8 JSON playlist is an object containing a `name` and an ordered
+`files` array of media paths, for example:
+
+```json
+{
+  "name": "My First Playlist",
+  "files": ["/music/first.mp3", "/music/second.mp4"]
+}
+```
+
+Object key order is not significant. Files are appended in the order added;
+other object fields are preserved. Playlist reads and updates use a per-file
+advisory sidecar lock (`<playlist filename>.lock`) and atomic replacement;
+creation also uses `data/playlists.lock` to prevent filename collisions.
+Other programs modifying playlists must use the same locks.
 
 The web server has no authentication and listens on all network interfaces.
 Anyone able to access it can browse directories readable by the slopstream
@@ -123,6 +168,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
 - `POST /api/open_media`, `POST /api/open_playlist` - select a file using a
   JSON body containing an absolute `path`
+- `POST /api/add_to_playlist`, `POST /api/refresh_playlists` - add the current
+  media or refresh the available playlist names
 - `GET /slopstream.jpeg` - the application image
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)
 
@@ -151,6 +198,7 @@ application. The source is in `src/`, one module per thread or job:
 | `slopstream_media.py` | media directories and media file discovery |
 | `slopstream_backend.py` | `MediaPlayerInterface` and the media type backends |
 | `slopstream_player.py` | `MediaPlayer` thread |
+| `slopstream_playlist.py` | locked playlist creation, reading and updates |
 | `slopstream_control.py` | `ControlCenter` thread |
 | `slopstream_desktop.py` | `DesktopUI` (Tk, main thread) |
 | `slopstream_web.py` | `WebUI` thread: HTTP server, event streams, media, web address |
@@ -162,8 +210,9 @@ application. The source is in `src/`, one module per thread or job:
 up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `paused`), `media_name`, `media_path`, `media_id`, `message`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
-`web_url`, `app_status` (the application status line) and `playlist_path`. `message` belongs
-to the player; the control center stamps `web_url` and `app_status`.
+`web_url`, `app_status` (the application status line), `playlist_path`,
+`playlist_name` and `playlists`. `message` belongs to the player; the control
+center stamps the application and playlist fields.
 `to_dict()` returns everything an interface renders, including the tabs and
 their messages, so every interface shows the same thing; the web interface
 sends it as JSON.
@@ -194,13 +243,14 @@ methods only queue commands, so any thread may call them; it picks the backend
 for each media file and calls `on_status(PlayerStatus)` for every change. It
 also has `start()`, `shutdown()` and `status()`.
 
-**`ControlCenter(player_factory, web_enabled, no_interface_timeout_seconds)`**
+**`ControlCenter(player_factory, web_enabled, no_interface_timeout_seconds, playlist_store)`**
 (`slopstream_control`) is the command and control thread. Its methods only
 queue work, so every interface thread may call them.
 
 | Group | Methods |
 | --- | --- |
-| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `open_playlist(path)`, `perform(action)` (by name) |
+| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `perform(action)` (by name) |
+| playlist actions | `open_playlist(path)`, `add_to_playlist()`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |

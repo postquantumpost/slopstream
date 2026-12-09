@@ -35,6 +35,7 @@ class FileBrowser:
     """Stateless filesystem listings; each interface owns its navigation state."""
 
     def __init__(self, media_dirs: list[Path]) -> None:
+        self._media_roots = tuple(path.expanduser().resolve() for path in media_dirs)
         paths = [*media_dirs, Path.cwd(), Path.home()]
         self._home_paths = tuple(dict.fromkeys(path.expanduser().resolve() for path in paths))
 
@@ -51,7 +52,8 @@ class FileBrowser:
                 entry_path = Path(entry.path)
                 entries.append(BrowseEntry(entry.name, str(entry_path), file_kind(entry_path)))
         entries.sort(key=lambda entry: (entry.name.casefold(), entry.name))
-        if path.parent != path:
+        parent = path.parent.resolve()
+        if path.parent != path and any(parent.is_relative_to(root) for root in self._media_roots):
             entries.insert(0, BrowseEntry("..", str(path.parent), "directory"))
         return entries
 

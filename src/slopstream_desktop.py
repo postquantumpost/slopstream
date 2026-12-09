@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import threading
+from pathlib import Path
 
 from slopstream_browse import BrowseEntry, FileBrowser
 from slopstream_common import (
@@ -139,7 +140,7 @@ class DesktopUI:
         self._image_photos: dict[tuple[int, int], object] = {}  # Tk images by size, kept alive while shown
         self._image_resize_job: str | None = None
         for tab, page in self._tab_pages.items():
-            if tab == "file_browse":
+            if tab in ("playlists", "file_browse"):
                 continue
             image_area = tk.Frame(page, width=1, height=1)
             image_area.grid(row=0, column=0, sticky="nsew")
@@ -164,16 +165,54 @@ class DesktopUI:
             )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
+        self._add_to_playlist_button = tk.Button(
+            controls, text=BUTTON_LABELS["add_playlist"], command=self._control.add_to_playlist
+        )
+        self._add_to_playlist_button.pack(side=tk.LEFT, padx=(0, 6))
 
         self._status_label = tk.Label(player_page, anchor="w", justify="left")
         self._status_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
 
         self._tab_message_labels: dict[str, object] = {}
         for tab, page in self._tab_pages.items():
-            if tab not in ("player", "file_browse"):
+            if tab not in ("player", "playlists", "file_browse"):
                 label = tk.Label(page, anchor="w", justify="left")
                 label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
                 self._tab_message_labels[tab] = label
+
+        playlist_page = self._tab_pages["playlists"]
+        playlist_page.rowconfigure(0, weight=0)
+        playlist_page.rowconfigure(3, weight=1)
+        self._playlist_name_label = None
+        for row, name in enumerate(("current playlist", "A playlist", "B playlist")):
+            button = tk.Button(playlist_page, text=name, width=16)
+            button.grid(row=row, column=0, sticky="w")
+            value = tk.Label(playlist_page, text="no list selected", anchor="w")
+            value.grid(row=row, column=1, sticky="ew")
+            if row == 0:
+                button.configure(
+                    relief=tk.SUNKEN, background=COLORS["button_active_background"],
+                    command=self._control.refresh_playlists,
+                )
+                self._playlist_name_label = value
+            else:
+                button.configure(state=tk.DISABLED)
+        playlist_page.columnconfigure(0, weight=0)
+        playlist_page.columnconfigure(1, weight=1)
+        playlist_list_frame = tk.Frame(playlist_page)
+        playlist_list_frame.grid(row=3, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
+        playlist_list_frame.rowconfigure(0, weight=1)
+        playlist_list_frame.columnconfigure(0, weight=1)
+        self._playlist_list = tk.Listbox(
+            playlist_list_frame, exportselection=False, background=COLORS["background"], foreground=COLORS["text"],
+            selectbackground=COLORS["button_active_background"], selectforeground=COLORS["text"],
+        )
+        self._playlist_list.grid(row=0, column=0, sticky="nsew")
+        playlist_scroll = tk.Scrollbar(playlist_list_frame, orient=tk.VERTICAL, command=self._playlist_list.yview)
+        playlist_scroll.grid(row=0, column=1, sticky="ns")
+        self._playlist_list.configure(yscrollcommand=playlist_scroll.set)
+        self._playlist_entries: tuple[tuple[str, str], ...] | None = None
+        self._playlist_list.bind("<<ListboxSelect>>", self._playlist_selected)
 
         browse_page = self._tab_pages["file_browse"]
         self._browse_location: str | None = None
@@ -273,6 +312,8 @@ class DesktopUI:
 
     def _select_tab(self, tab: str) -> None:
         """Show one tab's page; the choice belongs to this interface alone."""
+        if tab == "playlists" and self._selected_tab != tab:
+            self._control.refresh_playlists()
         self._selected_tab = tab
         self._tab_pages[tab].tkraise()
         for name, button in self._tab_buttons.items():
@@ -281,6 +322,11 @@ class DesktopUI:
                 relief=self._tk.SUNKEN if selected else self._tk.RAISED,
                 background=COLORS["button_active_background" if selected else "button_background"],
             )
+
+    def _playlist_selected(self, _event: object) -> None:
+        selected = self._playlist_list.curselection()
+        if selected and self._playlist_entries:
+            self._control.open_playlist(Path(self._playlist_entries[selected[0]][1]))
 
     def _browse_show(self, location: str | None) -> None:
         try:
@@ -398,6 +444,15 @@ class DesktopUI:
         self._path_label.configure(text=view["display_media_path"])
         self._status_label.configure(text=view["status_text"])
         self._app_status_label.configure(text=view["app_status_text"])
+        self._playlist_name_label.configure(text=view["playlist_name"] or "no list selected")
+        entries = status.playlists
+        if entries != self._playlist_entries:
+            self._playlist_entries = entries
+            self._playlist_list.delete(0, self._tk.END)
+            for name, _ in entries:
+                self._playlist_list.insert(self._tk.END, name)
+            if not entries:
+                self._playlist_list.insert(self._tk.END, "no playlists")
         for tab, label in self._tab_message_labels.items():
             label.configure(text=view["tab_messages"][tab])
         for action, button in self._buttons.items():
