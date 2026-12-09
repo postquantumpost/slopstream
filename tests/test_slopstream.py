@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -908,6 +909,28 @@ class ControlChainTest(TempDirTestCase):
             self.assertIsNone(control.status().playlist_duration_seconds)
             self.assertIsNone(control.status().playlist_position_base_seconds)
             self.assertIsNone(control.status().to_dict()["playlist_position_seconds"])
+
+    def test_playlist_duration_calculation_status_tracks_pending_probes(self):
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def probe(path):
+            started.set()
+            release.wait(WAIT_SECONDS)
+            return 60
+
+        with mock.patch("slopstream_control.probe_duration_seconds", side_effect=probe):
+            control, waiter = self.start_control(duration_seconds=60)
+            playlist = slopstream_playlist.PlaylistStore(
+                self.tmp_dir / "app_data",
+            ).create_from_files("Mix", [str(self.media), str(self.media)])
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            control.play_playlist(str(playlist))
+            self.assertTrue(started.wait(WAIT_SECONDS))
+            waiter.wait_for(lambda s: s.playlist_duration_calculating)
+            release.set()
+            waiter.wait_for(lambda s: not s.playlist_duration_calculating)
 
     def test_seek_clamps_and_preserves_playback_state(self):
         control, waiter = self.start_control(duration_seconds=25.0)
@@ -2178,6 +2201,7 @@ class WebUITest(TempDirTestCase):
         self.assertIn("slopstream", page)
         self.assertIn("<audio", page)
         self.assertIn('id="copy_url"', page)
+        self.assertIn('id="activity_spinner"', page)
         self.assertIn('id="tab_panel"', page)
         self.assertIn('id="page_playlist" data-tab="playlist"', page)
         self.assertIn('id="page_playlists" data-tab="playlists"', page)
@@ -2678,6 +2702,20 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 
+    def test_player_spinner_follows_playlist_duration_calculation(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            desktop._render(dataclasses.replace(control.status(), playlist_duration_calculating=True))
+            self.assertIsNotNone(desktop._spinner_job)
+            desktop._root.update_idletasks()
+            self.assertTrue(desktop._spinner_canvas.winfo_ismapped())
+            desktop._render(dataclasses.replace(control.status(), playlist_duration_calculating=False))
+            self.assertIsNone(desktop._spinner_job)
+            self.assertFalse(desktop._spinner_canvas.winfo_ismapped())
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
     def test_playlist_list_buttons_play_and_remove(self):
         control, waiter, desktop = self.make_desktop()
         try:
@@ -2988,12 +3026,25 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._select_tab("file_browse")
             desktop._browse_show(str(self.tmp_dir))
             desktop._browse_search_entry.insert(0, "find")
+
+            def wait_search():
+                deadline = time.monotonic() + WAIT_SECONDS
+                while "file_browse" in desktop._busy_search_tabs and time.monotonic() < deadline:
+                    desktop._root.update()
+                    threading.Event().wait(0.01)
+                desktop._root.update()
+
             desktop._browse_search_action("search")
+            self.assertIn("file_browse", desktop._busy_search_tabs)
+            self.assertIsNotNone(desktop._spinner_job)
+            wait_search()
+            self.assertIsNone(desktop._spinner_job)
             self.assertEqual(desktop._browse_error_label["text"], "item found")
             self.assertEqual(
                 desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(first),
             )
             desktop._browse_search_action("search_recursive")
+            wait_search()
             self.assertEqual(desktop._browse_error_label["text"], "item found")
             desktop._browse_search_action("search_next")
             self.assertEqual(desktop._browse_error_label["text"], "item found")

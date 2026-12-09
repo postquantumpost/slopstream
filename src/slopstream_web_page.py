@@ -14,7 +14,12 @@ WEB_PAGE = """<!DOCTYPE html>
   a { color: var(--link); }
   body { display: flex; flex-direction: column; box-sizing: border-box; padding: 8px 12px; }
   #header { display: flex; align-items: center; gap: 6px; }
-  #app_name { font-size: 2em; font-weight: bold; margin-right: auto; }
+  #app_name { font-size: 2em; font-weight: bold; }
+  #activity_spinner { width: 38px; height: 38px; margin-right: auto; color: var(--timeline); }
+  #activity_spinner[hidden] { display: none; }
+  #activity_spinner path { fill: none; stroke: currentColor; stroke-width: 2; }
+  #activity_spinner .spinner_rotation { transform-origin: 0 0; animation: spin 8s linear infinite; }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
   #web_url { overflow-wrap: anywhere; }
   #tab_bar { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
   /* The outlined panel holds the selected tab's page and takes the space left over. */
@@ -85,7 +90,13 @@ WEB_PAGE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div id="header"><div id="app_name">slopstream</div><a id="web_url" target="_blank" rel="noopener"></a>
+<div id="header"><div id="app_name">slopstream</div>
+<svg id="activity_spinner" viewBox="-20 -20 40 40" aria-label="Working" role="status" hidden>
+<g class="spinner_rotation">
+<path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5"></path>
+<path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5" transform="rotate(120)"></path>
+<path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5" transform="rotate(240)"></path>
+</g></svg><a id="web_url" target="_blank" rel="noopener"></a>
 <button id="copy_url" hidden></button></div>
 <div id="tab_bar"></div>
 <div id="tab_panel">
@@ -211,6 +222,7 @@ let browseSearchIndex = -1;
 let browseSearchWrap = false;
 let browseSearchRecursive = false;
 let browseSearchOperation = "";
+const busySearchTabs = new Set();
 let playlistListKey = null;
 let playlistFilesKey = null;
 let playlistFileSelected = null;
@@ -479,6 +491,20 @@ function selectTab(tab) {
   if ((tab === "playlist" || tab === "playlists") && previous !== tab && !closedMessage) {
     perform("refresh_playlists");
   }
+  updateActivitySpinner();
+}
+
+function updateActivitySpinner() {
+  const active = latest && (selectedTab === "player"
+    ? latest.playlist_duration_calculating
+    : busySearchTabs.has(selectedTab));
+  byId("activity_spinner").hidden = !active;
+}
+
+function setSearchBusy(tab, busy) {
+  if (busy) { busySearchTabs.add(tab); }
+  else { busySearchTabs.delete(tab); }
+  updateActivitySpinner();
 }
 
 function selectListItem(list, item) {
@@ -568,18 +594,34 @@ function playlistSearchAction(search, action) {
     return;
   }
   if (action === "search") {
-    const terms = search.input.value.toLocaleLowerCase();
-    search.matches = [...search.list.children].flatMap((item, index) =>
-      item.getAttribute("role") === "option" && terms && item.textContent.toLocaleLowerCase().includes(terms)
-        ? [index] : []);
-    search.index = -1;
-    playlistSearchStatus(search, "search");
-    movePlaylistSearch(search, 1);
+    const tab = search.name === "files" ? "playlist" : "playlists";
+    setSearchBusy(tab, true);
+    requestAnimationFrame(() => {
+      try {
+        const terms = search.input.value.toLocaleLowerCase();
+        search.matches = [...search.list.children].flatMap((item, index) =>
+          item.getAttribute("role") === "option" && terms && item.textContent.toLocaleLowerCase().includes(terms)
+            ? [index] : []);
+        search.index = -1;
+        playlistSearchStatus(search, "search");
+        movePlaylistSearch(search, 1);
+      } finally {
+        setSearchBusy(tab, false);
+      }
+    });
     return;
   }
-  const direction = action === "search_next" ? 1 : -1;
-  playlistSearchStatus(search, action);
-  movePlaylistSearch(search, direction);
+  const tab = search.name === "files" ? "playlist" : "playlists";
+  setSearchBusy(tab, true);
+  requestAnimationFrame(() => {
+    try {
+      const direction = action === "search_next" ? 1 : -1;
+      playlistSearchStatus(search, action);
+      movePlaylistSearch(search, direction);
+    } finally {
+      setSearchBusy(tab, false);
+    }
+  });
 }
 
 function setupPlaylistSearches() {
@@ -902,42 +944,48 @@ function updateBrowseSearchStatus(operation) {
 }
 
 async function browseSearchMove(direction) {
-  updateBrowseSearchStatus(direction > 0 ? "search_next" : "search_prev");
-  const matches = browseSearchMatches;
-  if (!matches.length) {
-    clearBrowseSelection();
-    byId("browse_error").textContent = "no items found";
-    browseButtons();
-    return;
-  }
-  let target = browseSearchIndex + direction;
-  if (browseSearchWrap) { target = (target + matches.length) % matches.length; }
-  if (target < 0 || target >= matches.length) {
-    clearBrowseSelection();
-    byId("browse_error").textContent = "no items found";
-    return;
-  }
-  const result = matches[target];
-  if (result.location !== browseLocation) { await browseShow(result.location, true); }
-  const list = byId("browse_list");
-  const index = browseEntries.findIndex(entry => entry.path === result.path);
-  if (index < 0) {
+  setSearchBusy("file_browse", true);
+  try {
+    updateBrowseSearchStatus(direction > 0 ? "search_next" : "search_prev");
+    const matches = browseSearchMatches;
+    if (!matches.length) {
+      clearBrowseSelection();
+      byId("browse_error").textContent = "no items found";
+      browseButtons();
+      return;
+    }
+    let target = browseSearchIndex + direction;
+    if (browseSearchWrap) { target = (target + matches.length) % matches.length; }
+    if (target < 0 || target >= matches.length) {
+      clearBrowseSelection();
+      byId("browse_error").textContent = "no items found";
+      return;
+    }
+    const result = matches[target];
+    if (result.location !== browseLocation) { await browseShow(result.location, true); }
+    const list = byId("browse_list");
+    const index = browseEntries.findIndex(entry => entry.path === result.path);
+    if (index < 0) {
+      browseSearchIndex = target;
+      await browseSearchMove(direction);
+      return;
+    }
+    const item = list.children[index];
     browseSearchIndex = target;
-    await browseSearchMove(direction);
-    return;
+    browseSelected = result;
+    selectListItem(list, item);
+    item.scrollIntoView({block: "nearest"});
+    byId("browse_error").textContent = "item found";
+    browseButtons();
+  } finally {
+    setSearchBusy("file_browse", false);
   }
-  const item = list.children[index];
-  browseSearchIndex = target;
-  browseSelected = result;
-  selectListItem(list, item);
-  item.scrollIntoView({block: "nearest"});
-  byId("browse_error").textContent = "item found";
-  browseButtons();
 }
 
 async function startBrowseSearch(recursive) {
   browseSearchRecursive = recursive;
   updateBrowseSearchStatus(recursive ? "search_recursive" : "search");
+  setSearchBusy("file_browse", true);
   const terms = byId("browse_search_terms").value;
   try {
     const query = new URLSearchParams({terms, recursive: String(recursive)});
@@ -954,6 +1002,8 @@ async function startBrowseSearch(recursive) {
     clearBrowseSelection();
     byId("browse_error").textContent = "Cannot search: " + error;
     browseButtons();
+  } finally {
+    setSearchBusy("file_browse", false);
   }
 }
 

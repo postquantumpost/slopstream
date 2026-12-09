@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import queue
 import signal
 import threading
 from pathlib import Path
@@ -102,6 +103,16 @@ class DesktopUI:
         header.grid(row=0, column=0, sticky="ew")
         self._app_label = tk.Label(header, text=APP_NAME, font=title_font)
         self._app_label.pack(side=tk.LEFT)
+        self._spinner_canvas = tk.Canvas(
+            header, width=38, height=38, background=COLORS["background"],
+            highlightthickness=0, borderwidth=0,
+        )
+        self._spinner_job: str | None = None
+        self._spinner_angle = 0.0
+        self._busy_search_tabs: set[str] = set()
+        self._playlist_duration_calculating = False
+        self._browse_search_results: queue.Queue = queue.Queue()
+        self._browse_search_generation = 0
         interface_commands = {
             "quit": self._root.quit,  # closes only this desktop interface
             "quit_all": lambda: self._control.quit_all("desktop"),
@@ -643,6 +654,63 @@ class DesktopUI:
                 relief=self._tk.SUNKEN if selected else self._tk.RAISED,
                 background=COLORS["button_active_background" if selected else "button_background"],
             )
+        self._update_spinner()
+
+    def _set_search_busy(self, tab: str, busy: bool) -> None:
+        if busy:
+            self._busy_search_tabs.add(tab)
+        else:
+            self._busy_search_tabs.discard(tab)
+        self._update_spinner()
+
+    def _spinner_active(self) -> bool:
+        if self._selected_tab == "player":
+            return self._playlist_duration_calculating
+        return self._selected_tab in self._busy_search_tabs
+
+    def _update_spinner(self) -> None:
+        if self._spinner_active():
+            if not self._spinner_canvas.winfo_ismapped():
+                self._spinner_canvas.pack(side=self._tk.LEFT, padx=(8, 0))
+            self._draw_spinner()
+            if self._spinner_job is None:
+                self._spinner_job = self._root.after(50, self._tick_spinner)
+        else:
+            if self._spinner_job is not None:
+                self._root.after_cancel(self._spinner_job)
+                self._spinner_job = None
+            self._spinner_canvas.pack_forget()
+
+    def _draw_spinner(self) -> None:
+        canvas = self._spinner_canvas
+        canvas.delete("all")
+        center_x = center_y = 19
+        for offset in (0, 120, 240):
+            angle = math.radians(self._spinner_angle + offset)
+            tip_x = center_x + math.cos(angle) * 14
+            tip_y = center_y + math.sin(angle) * 14
+            base_x = tip_x - math.cos(angle) * 6
+            base_y = tip_y - math.sin(angle) * 6
+            perpendicular_x = -math.sin(angle) * 3.5
+            perpendicular_y = math.cos(angle) * 3.5
+            color = COLORS["timeline"]
+            canvas.create_line(center_x, center_y, tip_x, tip_y, fill=color, width=2)
+            canvas.create_line(
+                base_x + perpendicular_x, base_y + perpendicular_y, tip_x, tip_y,
+                fill=color, width=2,
+            )
+            canvas.create_line(
+                base_x - perpendicular_x, base_y - perpendicular_y, tip_x, tip_y,
+                fill=color, width=2,
+            )
+
+    def _tick_spinner(self) -> None:
+        self._spinner_job = None
+        if not self._spinner_active():
+            return
+        self._spinner_angle = (self._spinner_angle - 2.25) % 360
+        self._draw_spinner()
+        self._spinner_job = self._root.after(50, self._tick_spinner)
 
     def _toggle_selected_list_item(self, event: object) -> str | None:
         listbox = event.widget
@@ -829,19 +897,28 @@ class DesktopUI:
                 self._playlist_search_status(name, str(search["operation"]))
             return
         if action == "search":
-            terms = search["entry"].get().casefold()
-            matches = [index for index in range(search["listbox"].size())
-                       if terms and terms in search["listbox"].get(index).casefold()]
-            search["matches"] = matches
-            search["index"] = -1
-            search["operation"] = "search"
-            self._playlist_search_status(name, "search")
-            self._playlist_search_move(name, 1)
+            self._set_search_busy("playlist" if name == "files" else "playlists", True)
+            try:
+                terms = search["entry"].get().casefold()
+                matches = [index for index in range(search["listbox"].size())
+                           if terms and terms in search["listbox"].get(index).casefold()]
+                search["matches"] = matches
+                search["index"] = -1
+                search["operation"] = "search"
+                self._playlist_search_status(name, "search")
+                self._playlist_search_move(name, 1)
+            finally:
+                self._set_search_busy("playlist" if name == "files" else "playlists", False)
             return
         direction = 1 if action == "search_next" else -1
-        search["operation"] = action
-        self._playlist_search_status(name, action)
-        self._playlist_search_move(name, direction)
+        tab = "playlist" if name == "files" else "playlists"
+        self._set_search_busy(tab, True)
+        try:
+            search["operation"] = action
+            self._playlist_search_status(name, action)
+            self._playlist_search_move(name, direction)
+        finally:
+            self._set_search_busy(tab, False)
 
     def _playlist_search_status(self, name: str, operation: str) -> None:
         search = self._playlist_searches[name]
@@ -890,6 +967,8 @@ class DesktopUI:
         self._browse_location_label.configure(text=location if location is not None else "home")
         self._browse_error_label.configure(text="")
         if not preserve_search:
+            self._browse_search_generation += 1
+            self._busy_search_tabs.discard("file_browse")
             self._browse_search_matches = []
             self._browse_search_index = -1
             self._browse_search_operation = ""
@@ -999,24 +1078,31 @@ class DesktopUI:
         if action in ("search", "search_recursive"):
             self._browse_search_recursive = action == "search_recursive"
             self._update_browse_search_status(action)
-            try:
-                matches = self._browser.search(
-                    self._browse_location, self._browse_search_entry.get(), action == "search_recursive",
-                )
-            except (OSError, ValueError) as error:
-                self._browse_list.selection_clear(0, self._tk.END)
-                self._browse_search_matches = []
-                self._browse_search_index = -1
-                self._browse_error_label.configure(text=str(error))
-                self._update_browse_search_buttons()
-                return
-            self._browse_search_matches = matches
-            self._browse_search_index = -1
-            self._browse_search_move(1)
+            self._browse_search_generation += 1
+            generation = self._browse_search_generation
+            location = self._browse_location
+            terms = self._browse_search_entry.get()
+            recursive = action == "search_recursive"
+            self._set_search_busy("file_browse", True)
+
+            def search() -> None:
+                try:
+                    matches = self._browser.search(location, terms, recursive)
+                except (OSError, ValueError) as error:
+                    self._browse_search_results.put((generation, None, str(error)))
+                else:
+                    self._browse_search_results.put((generation, matches, ""))
+                self._wake()
+
+            threading.Thread(target=search, name="BrowseSearch", daemon=True).start()
             return
         direction = 1 if action == "search_next" else -1
-        self._update_browse_search_status("search_next" if direction > 0 else "search_prev")
-        self._browse_search_move(direction)
+        self._set_search_busy("file_browse", True)
+        try:
+            self._update_browse_search_status("search_next" if direction > 0 else "search_prev")
+            self._browse_search_move(direction)
+        finally:
+            self._set_search_busy("file_browse", False)
 
     def _browse_search_move(self, direction: int) -> None:
         matches = self._browse_search_matches
@@ -1097,6 +1183,9 @@ class DesktopUI:
             if self._timeline_job is not None:
                 self._root.after_cancel(self._timeline_job)
                 self._timeline_job = None
+            if self._spinner_job is not None:
+                self._root.after_cancel(self._spinner_job)
+                self._spinner_job = None
             self._root.destroy()
 
     def _on_status(self, status: PlayerStatus) -> None:
@@ -1120,6 +1209,24 @@ class DesktopUI:
         if self._quit_requested.is_set():
             self._root.quit()
             return
+        while True:
+            try:
+                generation, matches, error = self._browse_search_results.get_nowait()
+            except queue.Empty:
+                break
+            if generation != self._browse_search_generation:
+                continue
+            self._set_search_busy("file_browse", False)
+            if error:
+                self._browse_list.selection_clear(0, self._tk.END)
+                self._browse_search_matches = []
+                self._browse_search_index = -1
+                self._browse_error_label.configure(text=error)
+                self._update_browse_search_buttons()
+            else:
+                self._browse_search_matches = matches
+                self._browse_search_index = -1
+                self._browse_search_move(1)
         with self._volume_lock:
             volume_update = self._volume_update
             self._volume_update = None
@@ -1135,6 +1242,8 @@ class DesktopUI:
             self._finish_playlist_edit(False)
             self._control.report("Playlist changed; rename canceled")
         view = status.to_dict()
+        self._playlist_duration_calculating = view["playlist_duration_calculating"]
+        self._update_spinner()
         self._timeline_status = status
         self._draw_timeline()
         if status.state == STATE_PLAYING and self._timeline_job is None:

@@ -145,6 +145,7 @@ class PlayerStatus:
     playlist_previous_available: bool = False
     playlist_next_available: bool = False
     playlist_duration_seconds: float | None = None
+    playlist_duration_calculating: bool = False
     playlist_position_base_seconds: float | None = None
     loop_song: bool = False
     loop_playlist: bool = False
@@ -213,6 +214,7 @@ class PlayerStatus:
                                      else "no playlist selected"),
             "playlist_timeline_visible": self.playlist_timeline_visible,
             "playlist_duration_seconds": self.playlist_duration_seconds,
+            "playlist_duration_calculating": self.playlist_duration_calculating,
             "playlist_position_seconds": (self.playlist_position_base_seconds + self.current_position_seconds()
                                           if self.playlist_position_base_seconds is not None else None),
             "playlist_file_names": [Path(path).name for path in self.playlist_files],

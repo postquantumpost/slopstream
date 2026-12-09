@@ -249,7 +249,8 @@ The image fills the space left in the panel, shrinking with the window and
 never growing past its own size. The application status line shows which
 interfaces are open, application-wide messages (such as no media found), the
 reason when slopstream exits, and a browser's own news (disconnected, closed,
-copy failed).
+copy failed). A green three-arrow spinner beside the application name appears
+while playlist durations or the active tab's search are being calculated.
 Both interfaces use dark mode: blue text on a black background, with the
 shared colors in `COLORS` in `src/slopstream_common.py`.
 

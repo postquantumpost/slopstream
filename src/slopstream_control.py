@@ -90,6 +90,7 @@ class ControlCenter:
         self._cycle_completed: list[tuple[str, int | None]] = []
         self._duration_values: dict[str, float | None] = {}
         self._duration_files: tuple[str, ...] | None = None
+        self._duration_pending: set[str] = set()
         self._duration_cancel = threading.Event()
         self._duration_jobs: queue.Queue = queue.Queue()
         self._duration_thread = threading.Thread(target=self._probe_playlist_durations, daemon=True,
@@ -355,6 +356,7 @@ class ControlCenter:
             elif kind == "duration":
                 _, cancel, path, duration = command
                 if cancel is self._duration_cancel and not cancel.is_set():
+                    self._duration_pending.discard(path)
                     if duration is not None or path not in self._duration_values:
                         self._duration_values[path] = duration
                     self._resolve_restored_entry()
@@ -569,7 +571,9 @@ class ControlCenter:
         self._duration_cancel.set()
         self._duration_cancel = threading.Event()
         self._duration_files = files
-        self._duration_jobs.put((self._duration_cancel, tuple(dict.fromkeys(files))))
+        pending = tuple(dict.fromkeys(files))
+        self._duration_pending = set(pending)
+        self._duration_jobs.put((self._duration_cancel, pending))
 
     def _playlist_timeline(self, status: PlayerStatus) -> tuple[bool, float | None, float | None]:
         entry = self._playing_entry
@@ -1162,6 +1166,7 @@ class ControlCenter:
             playlist_playback_detached=detached,
             playlist_timeline_visible=visible, playlist_position_base_seconds=position_base_seconds,
             playlist_duration_seconds=duration_seconds,
+            playlist_duration_calculating=visible and bool(self._duration_pending),
             playlist_previous_available=previous_available, playlist_next_available=next_available,
             loop_song=self._loop_song, loop_playlist=self._loop_playlist, random_play=self._random_play,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
