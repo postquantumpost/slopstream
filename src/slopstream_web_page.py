@@ -27,6 +27,7 @@ WEB_PAGE = """<!DOCTYPE html>
   #media_path { overflow-wrap: anywhere; }
   #controls { margin-top: 10px; }
   #player_controls { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
+  #playback_toggles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   #add_playlist { margin-top: 10px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
@@ -76,6 +77,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
+<div id="playback_toggles"></div>
 <div id="player_playlist"></div>
 <div id="status_text"></div>
 </div>
@@ -547,6 +549,13 @@ function render(s) {
   for (const button of controls.children) {
     button.classList.toggle("active", button.dataset.action === s.active_control);
   }
+  const toggles = byId("playback_toggles");
+  renderButtons(toggles, Object.keys(s.toggles), s.button_labels, perform, 0);
+  for (const button of toggles.children) {
+    const active = s.toggles[button.dataset.action];
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
   syncAudio(s);
   renderStatusText();
 }
@@ -564,7 +573,8 @@ function syncAudio(s) {
     }
   }
   if (!s.media_url) { return; }
-  if (Math.abs(audio.currentTime - s.position_seconds) > SYNC_TOLERANCE_SECONDS) {
+  if ((audio.ended && s.state === "playing")
+      || Math.abs(audio.currentTime - s.position_seconds) > SYNC_TOLERANCE_SECONDS) {
     audio.currentTime = s.position_seconds;
   }
   if (s.state !== "playing") {

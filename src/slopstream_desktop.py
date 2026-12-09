@@ -22,6 +22,7 @@ from slopstream_common import (
     INTERFACE_ACTIONS,
     TAB_LABELS,
     TABS,
+    TOGGLE_ACTIONS,
     PlayerStatus,
     find_app_image,
     log,
@@ -171,10 +172,17 @@ class DesktopUI:
         )
         self._add_to_playlist_button.pack(side=tk.LEFT, padx=(0, 6))
 
+        toggles = tk.Frame(player_page)
+        toggles.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        for action in TOGGLE_ACTIONS:
+            button = tk.Button(toggles, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a))
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._buttons[action] = button
+
         self._player_playlist_label = tk.Label(player_page, anchor="w", justify="left")
-        self._player_playlist_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        self._player_playlist_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         self._status_label = tk.Label(player_page, anchor="w", justify="left")
-        self._status_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        self._status_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
 
         detail_page = self._tab_pages["playlist"]
         detail_page.rowconfigure(0, weight=0)
@@ -673,7 +681,7 @@ class DesktopUI:
                 self._playlist_list.insert(self._tk.END, "no playlists")
         self._update_playlist_list_buttons()
         for action, button in self._buttons.items():
-            active = action == view["active_control"]
+            active = action == view["active_control"] or view["toggles"].get(action, False)
             button.configure(
                 relief=self._tk.SUNKEN if active else self._tk.RAISED,
                 background=COLORS["button_active_background" if active else "button_background"],

@@ -88,6 +88,9 @@ class MediaPlayer(MediaPlayerInterface):
     def stop(self) -> None:
         self._commands.put(("stop", ()))
 
+    def seek_relative_seconds(self, offset_seconds: float) -> None:
+        self._commands.put(("seek_relative_seconds", (offset_seconds,)))
+
     def record(self, output_path: Path) -> None:
         self._commands.put(("record", (Path(output_path),)))
 

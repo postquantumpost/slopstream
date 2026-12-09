@@ -5,13 +5,16 @@ from __future__ import annotations
 import dataclasses
 import os
 import queue
+import random
 import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from slopstream_browse import file_kind
-from slopstream_common import CONTROL_ACTIONS, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED, PlayerStatus, StatusListener, log
+from slopstream_common import (
+    CONTROL_ACTIONS, TOGGLE_ACTIONS, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED, PlayerStatus, StatusListener, log,
+)
 from slopstream_player import MediaPlayer
 
 if TYPE_CHECKING:
@@ -71,6 +74,11 @@ class ControlCenter:
         self._playlist_advance_enabled = False
         self._playlist_resume_pending = False
         self._playlist_playback_detached = False
+        self._loop_song = False
+        self._loop_playlist = False
+        self._random_play = False
+        self._random_remaining: list[int] | None = None
+        self._repeat_current_allowed = True
         self._playlist_a: tuple[str, str] | None = None
         self._playlist_b: tuple[str, str] | None = None
         self._playlists: tuple[tuple[str, str], ...] = ()
@@ -147,6 +155,12 @@ class ControlCenter:
     def stop(self) -> None:
         self._commands.put(("player", "stop", ()))
 
+    def back_10_seconds(self) -> None:
+        self._commands.put(("player", "seek_relative_seconds", (-10.0,)))
+
+    def forward_10_seconds(self) -> None:
+        self._commands.put(("player", "seek_relative_seconds", (10.0,)))
+
     def open_media(self, path: Path) -> None:
         self._commands.put(("player", "open", (Path(path),)))
 
@@ -197,10 +211,13 @@ class ControlCenter:
         self._commands.put(("message", message))
 
     def perform(self, action: str) -> None:
-        """Run one of CONTROL_ACTIONS by name."""
-        if action not in CONTROL_ACTIONS:
+        """Run a player control or toggle by name."""
+        if action in TOGGLE_ACTIONS:
+            self._commands.put(("toggle", action))
+        elif action not in CONTROL_ACTIONS:
             raise ValueError(f"unknown action: {action}")
-        getattr(self, action)()
+        else:
+            getattr(self, action)()
 
     # control thread
     def _player_status_changed(self, status: PlayerStatus) -> None:
@@ -224,6 +241,8 @@ class ControlCenter:
                 if not self._exiting:
                     if method in ("open", "open_and_play"):
                         self._playing_entry = None
+                        self._random_remaining = None
+                        self._repeat_current_allowed = True
                         self._playlist_advance_enabled = False
                         self._playlist_resume_pending = False
                         self._playlist_playback_detached = False
@@ -232,8 +251,11 @@ class ControlCenter:
                     elif method == "stop":
                         self._playlist_advance_enabled = False
                         self._playlist_resume_pending = False
+                        self._repeat_current_allowed = False
                     elif method == "play" and self._playing_entry and not self._playlist_advance_enabled:
                         self._playlist_resume_pending = True
+                    if method == "play":
+                        self._repeat_current_allowed = True
                     getattr(self._player, method)(*args)
             elif kind == "status":
                 status = command[1]
@@ -242,12 +264,24 @@ class ControlCenter:
                     if status.state == STATE_PLAYING and self._playlist_resume_pending:
                         self._playlist_advance_enabled = True
                         self._playlist_resume_pending = False
-                    elif (status.state == STATE_STOPPED and status.message == "finished"
-                          and self._playlist_advance_enabled and not self._exiting):
-                        path, index, files, revision = self._playing_entry
-                        self._playlist_advance_enabled = False
-                        if path == self._playlist_path and index + 1 < len(files):
-                            self._playlist_action("play_entry", path, revision, index + 1)
+                current = self._player.status()
+                if (status.state == STATE_STOPPED and status.message == "finished" and not self._exiting
+                        and status.media_id == current.media_id and current.state == STATE_STOPPED
+                        and current.message == "finished" and self._repeat_current_allowed):
+                    if self._loop_song and (not self._playing_entry or self._playlist_advance_enabled):
+                        self._player.play()
+                    elif (self._playing_entry and self._playlist_advance_enabled
+                          and status.playback_request_id == self._playlist_request_id):
+                        self._advance_playlist()
+            elif kind == "toggle":
+                if not self._exiting:
+                    action = command[1]
+                    setattr(self, "_" + action, not getattr(self, "_" + action))
+                    if action == "random_play":
+                        self._random_remaining = None
+                        if self._random_play and self._playing_entry:
+                            self._start_random_cycle(self._playing_entry[2], self._playing_entry[1])
+                    self._restamp_status()
             elif kind == "message":
                 self._app_message = command[1]
                 self._restamp_status()
@@ -297,6 +331,27 @@ class ControlCenter:
     def _playlist_contains_media(self, media_path: str | Path) -> bool:
         resolved_path = os.path.realpath(media_path)
         return any(resolved_path == os.path.realpath(entry) for entry in self._playlist_files)
+
+    def _start_random_cycle(self, files: tuple[str, ...], current_index: int | None = None) -> None:
+        self._random_remaining = [index for index in range(len(files)) if index != current_index]
+        random.SystemRandom().shuffle(self._random_remaining)
+
+    def _advance_playlist(self) -> None:
+        assert self._playing_entry is not None
+        path, index, files, revision = self._playing_entry
+        self._playlist_advance_enabled = False
+        if path != self._playlist_path:
+            return
+        if self._random_play:
+            if self._random_remaining is None:
+                self._start_random_cycle(files, index)
+            if not self._random_remaining and self._loop_playlist:
+                self._start_random_cycle(files)
+            next_index = self._random_remaining.pop() if self._random_remaining else None
+        else:
+            next_index = index + 1 if index + 1 < len(files) else (0 if self._loop_playlist else None)
+        if next_index is not None:
+            self._playlist_action("play_entry", path, revision, next_index, automatic=True)
 
     def _open_playlist(self, path: Path) -> bool:
         try:
@@ -386,6 +441,8 @@ class ControlCenter:
                 self._playlist_playback_detached = True
                 self._playlist_advance_enabled = False
                 self._playlist_resume_pending = False
+                self._repeat_current_allowed = False
+                self._random_remaining = None
             self._playlists = tuple(entry for entry in self._playlists if entry[1] != path)
         except (OSError, ValueError) as error:
             self._playlist_error(error, "remove_playlist")
@@ -446,6 +503,9 @@ class ControlCenter:
                             and self._playing_entry[3] == old_revision == previous_revision):
                         self._playing_entry = (self._playlist_path, self._playing_entry[1],
                                                self._playlist_files, revision)
+                        if self._random_remaining is not None:
+                            self._random_remaining.append(len(old_files))
+                            random.SystemRandom().shuffle(self._random_remaining)
                     else:
                         self._playing_entry = None
                         self._playlist_playback_detached = True
@@ -461,7 +521,7 @@ class ControlCenter:
         self._playlist_error_action = ""
         self._refresh_playlists()
 
-    def _playlist_action(self, action: str, path: str, revision: str, index: int) -> None:
+    def _playlist_action(self, action: str, path: str, revision: str, index: int, automatic: bool = False) -> None:
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
@@ -477,7 +537,12 @@ class ControlCenter:
                 if file_kind(media) != "media":
                     raise ValueError(f"not an available media file: {media}")
                 self._playing_entry = (path, index, files, revision)
+                if not automatic:
+                    self._random_remaining = None
+                    if self._random_play:
+                        self._start_random_cycle(files, index)
                 self._playlist_playback_detached = False
+                self._repeat_current_allowed = True
                 self._playlist_request_id = self._next_playlist_request_id
                 self._next_playlist_request_id += 1
                 self._playlist_advance_enabled = True
@@ -493,6 +558,10 @@ class ControlCenter:
                         self._playlist_playback_detached = True
                     else:
                         self._playing_entry = (path, old_index - (index < old_index), files, new_revision)
+                        if self._random_remaining is not None:
+                            self._random_remaining = [
+                                item - (index < item) for item in self._random_remaining if item != index
+                            ]
                 self._playlist_files = files
                 self._playlist_revision = new_revision
                 self._playlist_name = data["name"]
@@ -502,6 +571,8 @@ class ControlCenter:
                 if self._playing_entry and self._playing_entry[0] == path:
                     if self._playing_entry[3] == revision:
                         self._playing_entry = (path, order.index(self._playing_entry[1]), files, new_revision)
+                        if self._random_remaining is not None:
+                            self._random_remaining = [order.index(item) for item in self._random_remaining]
                     else:
                         self._playing_entry = None
                         self._playlist_playback_detached = True
@@ -619,6 +690,7 @@ class ControlCenter:
             playlist_name=self._playlist_name, playlist_files=self._playlist_files,
             playlist_revision=self._playlist_revision,
             playlist_playback_detached=detached,
+            loop_song=self._loop_song, loop_playlist=self._loop_playlist, random_play=self._random_play,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

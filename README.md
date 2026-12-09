@@ -91,6 +91,16 @@ to deselect it; deselecting a playlist does not change the current playlist.
   or a playlist that does not contain the playing media is selected, playback
   continues and the line says "no playlist selected". The current playlist
   remains selected in the playlist tabs.
+  **-10s** and **+10s** move the playback position by ten seconds, clamped
+  to the start and, when its duration is known, the end. Seeking preserves
+  playback or pause; reaching the end while playing finishes the item.
+  **loop song**, **loop playlist**, and **random play** are shared on/off
+  toggles. Loop song repeats the current media and takes precedence over
+  playlist playback. Loop playlist repeats the playlist from the first entry.
+  Random play visits each entry once per shuffled cycle, starting with the
+  selected entry; with loop playlist on, it starts a new shuffled cycle.
+  These modes do not modify playlist files. Removing a playing playlist still
+  stops playback after its current item, even if looping is enabled.
   **add to playlist** appends
   the current media to the current playlist, creating an `unnamed` playlist
   when none is selected.
@@ -99,7 +109,7 @@ to deselect it; deselecting a playlist does not change the current playlist.
   the field saves it, and Escape cancels. Select an entry and press **play**,
   or double-click it, to play from that entry through the end of the playlist.
   With nothing selected, **play** starts at the first entry. Playback stops at
-  the end of the list or if a subsequent entry is unavailable or has changed.
+  the end of the list unless looping is enabled, or if a subsequent entry is unavailable or has changed.
   When the duration is unknown, the desktop player or a browser playing the
   media reports its end before the next entry can start.
   Select an entry to remove it from the playlist without deleting the
@@ -202,7 +212,10 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 - `GET /api/status` - current status as JSON
 - `GET /api/events` - status changes as Server-Sent Events; an `event: close`
   message means slopstream is exiting and the browser should not reconnect
-- `POST /api/play`, `POST /api/pause`, `POST /api/stop`
+- `POST /api/play`, `POST /api/pause`, `POST /api/back_10_seconds`,
+  `POST /api/forward_10_seconds`, `POST /api/stop`
+- `POST /api/loop_song`, `POST /api/loop_playlist`, `POST /api/random_play`
+  toggle the shared playback modes
 - `POST /api/quit_all` - close every interface and exit
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
 - `POST /api/open_media`, `POST /api/open_playlist` - select a file using a
@@ -263,7 +276,8 @@ up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
 `web_url`, `app_status` (the application status line), `playlist_path`,
 `playlist_name`, `playlist_files` (ordered full paths), `playlist_revision`
-(an opaque snapshot identifier), `playlist_playback_detached`, `playlist_a`,
+(an opaque snapshot identifier), `playlist_playback_detached`, `loop_song`,
+`loop_playlist`, `random_play`, `playlist_a`,
 `playlist_b` (each a `(path, name)` pair or `None`) and `playlists`. `message`
 belongs to the player; the control center stamps the application and playlist fields.
 `to_dict()` returns everything an interface renders, including the tabs and
@@ -279,6 +293,7 @@ shared by the generic player and every media type backend:
 | `play()` | play from the current position |
 | `pause()` | pause while playing; otherwise no change |
 | `stop()` | stop and rewind to the start |
+| `seek_relative_seconds(offset_seconds)` | move the current position, clamped to known bounds |
 | `record(output_path)` | record; not supported yet (`UnsupportedActionError`) |
 | `set_desktop_output(enabled)` | play on the desktop speakers and screen or not |
 | `close()` | release every resource held |
@@ -302,7 +317,7 @@ queue work, so every interface thread may call them.
 
 | Group | Methods |
 | --- | --- |
-| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `media_finished(media_id)`, `perform(action)` (by name) |
+| player actions | `play()`, `pause()`, `back_10_seconds()`, `forward_10_seconds()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `media_finished(media_id)`, `perform(action)` (controls and toggles by name) |
 | playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |

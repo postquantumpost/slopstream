@@ -19,6 +19,7 @@ from slopstream_common import (
     APP_IMAGE_NAME,
     APP_NAME,
     CONTROL_ACTIONS,
+    TOGGLE_ACTIONS,
     DEFAULT_PORT,
     PlayerStatus,
     find_app_image,
@@ -422,7 +423,7 @@ class WebUI:
                     self._send_json(202, {"accepted": action})
                     web._control.quit_all("web")
                     return
-                if not self.path.startswith("/api/") or action not in CONTROL_ACTIONS:
+                if not self.path.startswith("/api/") or action not in (*CONTROL_ACTIONS, *TOGGLE_ACTIONS):
                     self._send_json(404, {"error": f"unknown action: {action}"})
                     return
                 web._control.perform(action)

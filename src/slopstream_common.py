@@ -18,7 +18,8 @@ DEFAULT_WIDTH_PIXELS = 640
 DEFAULT_HEIGHT_PIXELS = 480
 
 # Player controls shown by every user interface, in display order.
-CONTROL_ACTIONS = ("play", "pause", "stop")
+CONTROL_ACTIONS = ("play", "pause", "back_10_seconds", "forward_10_seconds", "stop")
+TOGGLE_ACTIONS = ("loop_song", "loop_playlist", "random_play")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -26,7 +27,12 @@ INTERFACE_ACTIONS = ("quit", "quit_all")
 BUTTON_LABELS = {
     "play": "\u25b6 play",
     "pause": "\u23f8 pause",
+    "back_10_seconds": "-10s",
+    "forward_10_seconds": "+10s",
     "stop": "\u23f9 stop",
+    "loop_song": "loop song",
+    "loop_playlist": "loop playlist",
+    "random_play": "random play",
     "quit": "\u2715 quit",
     "quit_all": "\u23fb quit all",
     "copy_url": "\u29c9 copy",  # copies the web interface address to the clipboards
@@ -114,6 +120,9 @@ class PlayerStatus:
     playlist_files: tuple[str, ...] = ()
     playlist_revision: str = ""
     playlist_playback_detached: bool = False
+    loop_song: bool = False
+    loop_playlist: bool = False
+    random_play: bool = False
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -155,6 +164,7 @@ class PlayerStatus:
             "web_url": self.web_url,
             "status_text": self.status_text(),
             "controls": list(CONTROL_ACTIONS),
+            "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),
             "active_control": ACTIVE_CONTROL_FOR_STATE.get(self.state, ""),
