@@ -27,6 +27,8 @@ time.
 - Python 3.10 or newer with tkinter (desktop interface)
 - POSIX `fcntl` file locking for configuration access
 - `ffplay` and `ffprobe` (FFmpeg) on `PATH`
+- `pactl` and a PulseAudio-compatible server (PulseAudio or PipeWire) for
+  the desktop system-volume control
 - Pillow (`pip install Pillow`) to show the application image in the desktop
   interface; without it the desktop interface runs without the image
 
@@ -98,7 +100,11 @@ to deselect it; deselecting a playlist does not change the current playlist.
   background, so the timeline shows unknown values until they can be calculated.
   When both timelines are shown, their arrows align and their lines have the same length.
   The vertical slider beside the image controls volume independently in each
-  browser, initially 100%. The desktop slider is currently display-only.
+  browser, initially 100%. On the desktop it tracks and controls the system's
+  default output, including changes made outside slopstream. A muted output
+  shows zero; moving the slider unmutes it. The slider ranges from 0% to 100%,
+  so higher system levels are displayed at 100%. If system volume is unavailable,
+  the desktop slider is disabled and displays an error.
   The playlist line reflects the selected playlist. If the currently playing playlist entry is
   removed, a file outside the current playlist is played from file browse,
   or a playlist that does not contain the playing media is selected, playback

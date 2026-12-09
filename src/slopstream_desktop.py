@@ -31,6 +31,7 @@ from slopstream_common import (
 )
 from slopstream_control import ControlCenter
 from slopstream_version import __version__
+from slopstream_volume import DesktopVolume
 
 IMAGE_RESIZE_DELAY_MILLISECONDS = 100  # milliseconds a window size must hold before the image is rescaled
 TIMELINE_UPDATE_MILLISECONDS = 100
@@ -161,7 +162,10 @@ class DesktopUI:
         if self._image_source is not None:
             image_area.bind("<Configure>", lambda event, area=image_area: self._on_image_area_configure(area, event))
 
-        self._volume_percent = 100
+        self._volume_percent: int | None = None
+        self._volume_generation = 0
+        self._volume_lock = threading.Lock()
+        self._volume_update: tuple[int | None, str, int] | None = None
         self._volume_canvas = tk.Canvas(
             visuals, width=52, background=COLORS["background"], highlightthickness=0, borderwidth=0, takefocus=True,
         )
@@ -171,6 +175,8 @@ class DesktopUI:
         self._volume_canvas.bind("<B1-Motion>", self._volume_drag)
         self._volume_canvas.bind("<Up>", lambda _: self._change_volume(1))
         self._volume_canvas.bind("<Down>", lambda _: self._change_volume(-1))
+        self._volume_message = tk.Label(visuals, text="Loading volume...", wraplength=180)
+        self._volume_message.grid(row=1, column=1)
 
         def make_timeline(row: int, color: str) -> tuple[tk.Frame, tk.Label, tk.Label, tk.Canvas, tk.Label]:
             frame = tk.Frame(player_page)
@@ -367,6 +373,8 @@ class DesktopUI:
         self._select_tab(TABS[0])
 
         control.add_listener(self._on_status)
+        self._system_volume = DesktopVolume(self._on_volume)
+        self._system_volume.start()
 
     @staticmethod
     def _load_app_image() -> object | None:
@@ -469,6 +477,8 @@ class DesktopUI:
                            x_pixels + 4, top_pixels + 10, fill=color, width=2)
         canvas.create_line(x_pixels - 4, bottom_pixels - 10, x_pixels, bottom_pixels,
                            x_pixels + 4, bottom_pixels - 10, fill=color, width=2)
+        if self._volume_percent is None:
+            return
         y_pixels = bottom_pixels - (bottom_pixels - top_pixels) * self._volume_percent / 100
         tip_pixels = x_pixels + 4
         canvas.create_line(34.5, y_pixels, tip_pixels, y_pixels, fill=color, width=2)
@@ -476,15 +486,25 @@ class DesktopUI:
                            tip_pixels + 7.5, y_pixels + 3, fill=color, width=2)
 
     def _volume_drag(self, event: tk.Event) -> None:
+        if self._volume_percent is None:
+            return
         self._volume_canvas.focus_set()
         top_pixels, bottom_pixels = 12, max(13, self._volume_canvas.winfo_height() - 12)
-        self._volume_percent = round(100 * (bottom_pixels - event.y) / (bottom_pixels - top_pixels))
-        self._volume_percent = max(0, min(100, self._volume_percent))
-        self._draw_volume()
+        self._set_volume(round(100 * (bottom_pixels - event.y) / (bottom_pixels - top_pixels)))
 
     def _change_volume(self, delta_percent: int) -> None:
-        self._volume_percent = max(0, min(100, self._volume_percent + delta_percent))
+        if self._volume_percent is not None:
+            self._set_volume(self._volume_percent + delta_percent)
+
+    def _set_volume(self, percent: int) -> None:
+        self._volume_percent = max(0, min(100, percent))
+        self._volume_generation = self._system_volume.set(self._volume_percent)
         self._draw_volume()
+
+    def _on_volume(self, percent: int | None, message: str, generation: int) -> None:
+        with self._volume_lock:
+            self._volume_update = (percent, message, generation)
+        self._wake()
 
     def _tick_timeline(self) -> None:
         self._timeline_job = None
@@ -732,6 +752,7 @@ class DesktopUI:
             self._root.mainloop()
         finally:
             signal.set_wakeup_fd(previous_wakeup_fd)
+            self._system_volume.close()
             self._control.remove_listener(self._on_status)
             self._control.desktop_closed()
             with self._wake_lock:
@@ -779,6 +800,13 @@ class DesktopUI:
         if self._playlist_created.is_set():
             self._playlist_created.clear()
             self._select_tab("playlist")
+        with self._volume_lock:
+            volume_update = self._volume_update
+            self._volume_update = None
+        if volume_update is not None and volume_update[2] == self._volume_generation:
+            self._volume_percent, message, _ = volume_update
+            self._volume_message.configure(text=message)
+            self._draw_volume()
         self._render(self._control.status())
 
     def _render(self, status: PlayerStatus) -> None:

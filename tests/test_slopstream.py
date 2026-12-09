@@ -33,6 +33,7 @@ import slopstream_media  # noqa: E402
 import slopstream_player  # noqa: E402
 import slopstream_playlist  # noqa: E402
 import slopstream_version  # noqa: E402
+import slopstream_volume  # noqa: E402
 import slopstream_web  # noqa: E402
 
 WAIT_SECONDS = 5.0  # seconds to wait for a status change before failing
@@ -1538,12 +1539,108 @@ class WebUITest(TempDirTestCase):
         self.assertIn("event: close", lines)
 
 
+class DesktopVolumeTest(unittest.TestCase):
+    def test_tracks_default_output_events_and_sets_volume_without_losing_balance(self):
+        read_fd, write_fd = os.pipe()
+        process = mock.MagicMock()
+        process.stdout = os.fdopen(read_fd, "rb")
+        process.poll.return_value = None
+        process.terminate.side_effect = lambda: os.close(write_fd)
+        outputs = {"first": ([50, 25], False), "second": ([70, 70], True)}
+        default = ["first"]
+        fail_read = [False]
+        updates = []
+        condition = threading.Condition()
+
+        def notify(percent, message, generation):
+            with condition:
+                updates.append((percent, message, generation))
+                condition.notify_all()
+
+        def command(args, **kwargs):
+            action, *arguments = args[1:]
+            if fail_read[0] and action == "get-sink-volume":
+                raise subprocess.CalledProcessError(1, args)
+            if action == "get-default-sink":
+                result = default[0]
+            elif action == "get-sink-volume":
+                channels = outputs[arguments[0]][0]
+                result = "Volume: " + ", ".join(f"channel: 0 / {value}% / 0 dB" for value in channels)
+            elif action == "get-sink-mute":
+                result = "Mute: " + ("yes" if outputs[arguments[0]][1] else "no")
+            elif action == "set-sink-volume":
+                sink, *values = arguments
+                outputs[sink] = ([int(value.removesuffix("%")) for value in values], outputs[sink][1])
+                result = ""
+            elif action == "set-sink-mute":
+                sink, _ = arguments
+                outputs[sink] = (outputs[sink][0], False)
+                result = ""
+            else:
+                raise AssertionError(f"Unexpected pactl command: {args}")
+            return subprocess.CompletedProcess(args, 0, stdout=result, stderr="")
+
+        def wait_for(predicate):
+            with condition:
+                self.assertTrue(condition.wait_for(lambda: any(predicate(item) for item in updates), WAIT_SECONDS))
+
+        with mock.patch("slopstream_volume.subprocess.Popen", return_value=process), \
+                mock.patch("slopstream_volume.subprocess.run", side_effect=command):
+            volume = slopstream_volume.DesktopVolume(notify)
+            volume.start()
+            try:
+                wait_for(lambda item: item == (50, "", 0))
+                outputs["first"] = ([30, 15], False)
+                os.write(write_fd, b"Event 'change' on sink #1\n")
+                wait_for(lambda item: item == (30, "", 0))
+                default[0] = "second"
+                os.write(write_fd, b"Event 'change' on server #0\n")
+                wait_for(lambda item: item == (0, "", 0))
+                generation = volume.set(40)
+                wait_for(lambda item: item == (40, "", generation))
+                self.assertEqual(outputs["second"], ([40, 40], False))
+                default[0] = "first"
+                os.write(write_fd, b"Event 'change' on server #0\n")
+                wait_for(lambda item: item == (30, "", generation))
+                generation = volume.set(80)
+                wait_for(lambda item: item == (80, "", generation))
+                self.assertEqual(outputs["first"], ([80, 40], False))
+                fail_read[0] = True
+                os.write(write_fd, b"Event 'change' on sink #1\n")
+                wait_for(lambda item: item[0] is None and "Desktop volume unavailable" in item[1])
+                fail_read[0] = False
+                outputs["first"] = ([60, 30], False)
+                os.write(write_fd, b"Event 'change' on sink #1\n")
+                wait_for(lambda item: item == (60, "", generation))
+            finally:
+                volume.close()
+        process.terminate.assert_called_once()
+        self.assertTrue(process.stdout.closed)
+
+    def test_reports_unavailable_subscription(self):
+        updates = []
+        notified = threading.Event()
+
+        def notify(*args):
+            updates.append(args)
+            notified.set()
+
+        with mock.patch("slopstream_volume.subprocess.Popen", side_effect=FileNotFoundError("pactl")):
+            volume = slopstream_volume.DesktopVolume(notify)
+            volume.start()
+            self.assertTrue(notified.wait(WAIT_SECONDS))
+            volume.close()
+        self.assertIsNone(updates[0][0])
+        self.assertIn("pactl", updates[0][1])
+
+
 @unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display for the desktop UI")
 class DesktopQuitTest(TempDirTestCase):
     def make_desktop(self):
         control, waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
         control.web_client_connected()  # a browser stays open, so closing the desktop alone keeps running
-        desktop = slopstream_desktop.DesktopUI(control, 640, 480)
+        with mock.patch("slopstream_desktop.DesktopVolume"):
+            desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
 
     def test_playlist_timeline_and_local_volume_slider(self):
@@ -1566,10 +1663,14 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertFalse(desktop._playlist_timeline_frame.winfo_ismapped())
 
             volume = desktop._volume_canvas
-            self.assertEqual(desktop._volume_percent, 100)
+            desktop._on_volume(50, "", 0)
+            desktop._root.update()
+            self.assertEqual(desktop._volume_percent, 50)
             with mock.patch.object(control, "perform") as perform:
+                desktop._system_volume.set.side_effect = (1, 2, 3, 4)
                 desktop._volume_drag(types.SimpleNamespace(y=volume.winfo_height() // 2))
                 self.assertAlmostEqual(desktop._volume_percent, 50, delta=1)
+                midpoint = desktop._volume_percent
                 desktop._volume_drag(types.SimpleNamespace(y=-100))
                 self.assertEqual(desktop._volume_percent, 100)
                 desktop._volume_drag(types.SimpleNamespace(y=volume.winfo_height() + 100))
@@ -1577,6 +1678,20 @@ class DesktopQuitTest(TempDirTestCase):
                 desktop._change_volume(1)
                 self.assertEqual(desktop._volume_percent, 1)
                 perform.assert_not_called()
+                self.assertEqual(desktop._system_volume.set.call_args_list,
+                                 [mock.call(midpoint), mock.call(100), mock.call(0), mock.call(1)])
+            desktop._on_volume(70, "", 3)
+            desktop._root.update()
+            self.assertEqual(desktop._volume_percent, 1)
+            desktop._on_volume(25, "", 4)
+            desktop._root.update()
+            self.assertEqual(desktop._volume_percent, 25)
+            desktop._on_volume(None, "Desktop volume unavailable", 4)
+            desktop._root.update()
+            self.assertIsNone(desktop._volume_percent)
+            self.assertEqual(desktop._volume_message["text"], "Desktop volume unavailable")
+            desktop._volume_drag(types.SimpleNamespace(y=0))
+            self.assertEqual(desktop._system_volume.set.call_count, 4)
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

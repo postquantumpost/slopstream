@@ -30,6 +30,7 @@ py-modules = [
     "slopstream_player",
     "slopstream_playlist",
     "slopstream_version",
+    "slopstream_volume",
     "slopstream_web",
     "slopstream_web_page",
 ]
