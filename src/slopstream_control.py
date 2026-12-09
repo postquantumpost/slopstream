@@ -61,6 +61,7 @@ class ControlCenter:
         self._web_url = ""
         self._playlist_path = ""
         self._playlist_name = ""
+        self._playlist_files: tuple[str, ...] = ()
         self._playlists: tuple[tuple[str, str], ...] = ()
         self._playlist_store = playlist_store
         self._player = player_factory(self._player_status_changed)
@@ -222,6 +223,7 @@ class ControlCenter:
             data = self._playlist_store.read(path)
             self._playlist_path = str(path.resolve(strict=True))
             self._playlist_name = data["name"]
+            self._playlist_files = tuple(data["files"])
         except (OSError, ValueError) as error:
             self._playlist_error(error, "open")
             return
@@ -240,10 +242,12 @@ class ControlCenter:
             if self._playlist_path:
                 data = self._playlist_store.append(Path(self._playlist_path), media_path)
                 self._playlist_name = data["name"]
+                self._playlist_files = tuple(data["files"])
             else:
                 path = self._playlist_store.create("unnamed", media_path)
                 self._playlist_path = str(path)
                 self._playlist_name = "unnamed"
+                self._playlist_files = (media_path,)
         except (OSError, ValueError) as error:
             self._playlist_error(error, "add")
             return
@@ -255,9 +259,11 @@ class ControlCenter:
         try:
             if self._playlist_store is None:
                 return
-            entries = self._playlist_store.list()
             if self._playlist_path:
-                self._playlist_name = self._playlist_store.read(Path(self._playlist_path))["name"]
+                data = self._playlist_store.read(Path(self._playlist_path))
+                self._playlist_name = data["name"]
+                self._playlist_files = tuple(data["files"])
+            entries = self._playlist_store.list()
             self._playlists = tuple((entry["name"], entry["path"]) for entry in entries)
         except (OSError, ValueError) as error:
             self._playlist_error(error, "refresh")
@@ -329,7 +335,7 @@ class ControlCenter:
     def _set_status(self, status: PlayerStatus) -> None:
         status = dataclasses.replace(
             status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path,
-            playlist_name=self._playlist_name, playlists=self._playlists,
+            playlist_name=self._playlist_name, playlist_files=self._playlist_files, playlists=self._playlists,
         )
         with self._lock:
             self._status = status

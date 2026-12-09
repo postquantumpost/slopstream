@@ -53,8 +53,9 @@ WEB_PAGE = """<!DOCTYPE html>
   #browse_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .playlist_slot { display: flex; align-items: center; gap: 8px; }
   .playlist_slot button { min-width: 10em; }
-  #playlist_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
+  #playlist_list, #playlist_file_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
     border: 1px solid var(--button_border); }
+  #playlist_file_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -69,6 +70,15 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="media_path"></div>
 <div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
 <div id="status_text"></div>
+</div>
+<div class="tab_page" id="page_playlist" data-tab="playlist" hidden>
+<div class="playlist_slot"><button id="current_playlist_detail" class="active">current playlist</button>
+<span id="playlist_detail_name">no list selected</span></div>
+<div id="playlist_file_list" role="listbox" aria-label="Playlist media files"></div>
+<div id="playlist_file_actions">
+<button id="remove_entry" disabled></button><button id="randomize_order" disabled></button>
+<button id="randomize_new" disabled></button>
+</div>
 </div>
 <div class="tab_page" id="page_playlists" data-tab="playlists" hidden>
 <div class="playlist_slot"><button id="current_playlist" class="active">current playlist</button>
@@ -108,6 +118,7 @@ let browseSelected = null;
 let browseInitialized = false;
 let browseRequest = 0;
 let playlistListKey = null;
+let playlistFilesKey = null;
 
 // The player status line inside the player tab, and the application status line at the bottom.
 function renderStatusText() {
@@ -171,11 +182,35 @@ function selectTab(tab) {
     browseInitialized = true;
     browseShow(null);
   }
-  if (tab === "playlists" && previous !== tab && !closedMessage) { perform("refresh_playlists"); }
+  if ((tab === "playlist" || tab === "playlists") && previous !== tab && !closedMessage) {
+    perform("refresh_playlists");
+  }
 }
 
 function renderPlaylists(s) {
-  byId("current_playlist_name").textContent = s.playlist_path ? s.playlist_name : "no list selected";
+  const name = s.playlist_path ? s.playlist_name : "no list selected";
+  byId("current_playlist_name").textContent = name;
+  byId("playlist_detail_name").textContent = name;
+  for (const action of ["remove_entry", "randomize_order", "randomize_new"]) {
+    byId(action).textContent = s.button_labels[action];
+  }
+  const filesKey = JSON.stringify([s.playlist_path, s.playlist_file_names]);
+  if (filesKey !== playlistFilesKey) {
+    playlistFilesKey = filesKey;
+    const files = byId("playlist_file_list");
+    files.replaceChildren();
+    for (const name of s.playlist_file_names) {
+      const item = document.createElement("button");
+      item.className = "browse_entry";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", "false");
+      item.textContent = name;
+      item.addEventListener("click", () => {
+        for (const other of files.children) { other.setAttribute("aria-selected", String(other === item)); }
+      });
+      files.appendChild(item);
+    }
+  }
   const key = JSON.stringify(s.playlists);
   if (key === playlistListKey) { return; }
   playlistListKey = key;
@@ -208,6 +243,7 @@ function renderPlaylists(s) {
   }
 }
 byId("current_playlist").addEventListener("click", () => perform("refresh_playlists"));
+byId("current_playlist_detail").addEventListener("click", () => perform("refresh_playlists"));
 byId("add_playlist").addEventListener("click", () => perform("add_to_playlist"));
 
 function browseButtons() {

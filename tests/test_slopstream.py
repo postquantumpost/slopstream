@@ -223,20 +223,39 @@ class ControlChainTest(TempDirTestCase):
     def test_add_to_playlist_and_open_moved_playlist(self):
         control, waiter = self.start_control()
         control.add_to_playlist()
-        waiter.wait_for(lambda s: s.playlist_name == "unnamed" and len(s.playlists) == 1)
+        waiter.wait_for(lambda s: s.playlist_name == "unnamed" and s.playlist_files == (str(self.media),))
         path = Path(control.status().playlist_path)
         self.assertEqual(path.name, "u.unnamed.0.playlist.json")
         control.add_to_playlist()
-        waiter.wait_for(lambda s: len(json.loads(path.read_text(encoding="utf-8"))["files"]) == 2)
+        waiter.wait_for(lambda s: s.playlist_files == (str(self.media),) * 2)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["files"], [str(self.media)] * 2)
         moved = self.tmp_dir / "moved.playlist.json"
         moved.write_text('{"name": "Moved", "files": [], "extra": 7}', encoding="utf-8")
         control.open_playlist(moved)
-        waiter.wait_for(lambda s: s.playlist_name == "Moved")
+        waiter.wait_for(lambda s: s.playlist_name == "Moved" and s.playlist_files == ())
         control.add_to_playlist()
-        waiter.wait_for(lambda s: json.loads(moved.read_text(encoding="utf-8"))["files"] == [str(self.media)])
+        waiter.wait_for(lambda s: s.playlist_name == "Moved" and s.playlist_files == (str(self.media),))
         self.assertEqual(json.loads(moved.read_text(encoding="utf-8"))["extra"], 7)
         self.assertEqual(len(control.status().playlists), 1)
+
+    def test_playlist_refresh_updates_ordered_file_snapshot(self):
+        control, waiter = self.start_control()
+        playlist = self.tmp_dir / "external.playlist.json"
+        files = [str(self.media), str(self.tmp_dir / "other" / "Second.mp4"), str(self.media)]
+        playlist.write_text(json.dumps({"name": "External", "files": files}), encoding="utf-8")
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_files == tuple(files))
+        self.assertEqual(control.status().to_dict()["playlist_file_names"], ["My Song.mp3", "Second.mp4", "My Song.mp3"])
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        store.append(playlist, "/elsewhere/Third.mp3")
+        control.refresh_playlists()
+        waiter.wait_for(lambda s: s.playlist_files == (*files, "/elsewhere/Third.mp3"))
+        self.assertEqual(control.status().to_dict()["playlist_file_names"][-1], "Third.mp3")
+        with slopstream_config.locked_file(playlist):
+            playlist.write_text("invalid", encoding="utf-8")
+        control.refresh_playlists()
+        waiter.wait_for(lambda s: "Playlist action failed" in s.app_status)
+        self.assertEqual(control.status().playlist_files, (*files, "/elsewhere/Third.mp3"))
 
     def test_add_without_media_and_invalid_playlist_report_errors(self):
         data_dir = self.tmp_dir / "app_data"
@@ -401,6 +420,7 @@ class WebUITest(TempDirTestCase):
         self.assertIn("<audio", page)
         self.assertIn('id="copy_url"', page)
         self.assertIn('id="tab_panel"', page)
+        self.assertIn('id="page_playlist" data-tab="playlist"', page)
         self.assertIn('id="page_playlists" data-tab="playlists"', page)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
@@ -409,7 +429,7 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(status["display_media_name"], "My Song")
         self.assertEqual(status["version_text"], f"version {slopstream_version.__version__}")
         self.assertEqual(status["controls"], ["play", "pause", "stop"])
-        self.assertEqual(status["tab_messages"]["playlist"], "no playlist selected")
+        self.assertEqual(status["playlist_file_names"], [])
         self.assertEqual(status["web_url"], self.web.url)
         self.assertTrue(self.web.url.endswith(f":{self.web.port}/"))
 
@@ -464,7 +484,9 @@ class WebUITest(TempDirTestCase):
         request = urllib.request.Request(self.base_url + "/api/add_to_playlist", data=b"", method="POST")
         with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
-        self.waiter.wait_for(lambda s: json.loads(playlist.read_text(encoding="utf-8"))["files"] == [str(self.media)])
+        self.waiter.wait_for(lambda s: s.playlist_files == (str(self.media),))
+        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            self.assertEqual(json.load(response)["playlist_file_names"], [self.media.name])
         with self.assertRaises(urllib.error.HTTPError) as error:
             open_file("media", playlist)
         self.assertEqual(error.exception.code, 400)
@@ -593,14 +615,29 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._render(control.status())
             self.assertEqual(desktop._playlist_name_label.cget("text"), "no list selected")
             self.assertEqual(desktop._playlist_list.get(0), "no playlists")
-            self.assertEqual(desktop._tab_message_labels["playlist"].cget("text"), "no playlist selected")
+            self.assertEqual(desktop._playlist_detail_name.cget("text"), "no list selected")
+            self.assertEqual(desktop._playlist_file_list.size(), 0)
+            self.assertTrue(all(str(button["state"]) == "disabled"
+                                for button in desktop._playlist_detail_buttons.values()))
+            desktop._select_tab("playlist")
+            desktop._root.update()
+            page = desktop._tab_pages["playlist"]
+            for button in desktop._playlist_detail_buttons.values():
+                self.assertTrue(button.winfo_ismapped())
+                self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
+                self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                     page.winfo_rootx() + page.winfo_width())
             self.assertIs(desktop._playlist_list.master.master, desktop._tab_pages["playlists"])
             desktop._add_to_playlist_button.invoke()
             waiter.wait_for(lambda s: s.playlist_name == "unnamed")
             desktop._render(control.status())
             self.assertEqual(desktop._playlist_name_label.cget("text"), "unnamed")
             self.assertEqual(desktop._playlist_list.get(0), "unnamed")
-            self.assertIn(control.status().playlist_path, desktop._tab_message_labels["playlist"].cget("text"))
+            self.assertEqual(desktop._playlist_detail_name.cget("text"), "unnamed")
+            self.assertEqual(desktop._playlist_file_list.get(0, "end"), (self.media.name,))
+            desktop._playlist_file_list.selection_set(0)
+            desktop._render(control.status())
+            self.assertEqual(desktop._playlist_file_list.curselection(), (0,))
             other = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create("Other", str(self.media))
             desktop._select_tab("playlists")
             waiter.wait_for(lambda s: len(s.playlists) == 2)
@@ -609,6 +646,12 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._playlist_list.selection_set(index)
             desktop._playlist_selected(None)
             waiter.wait_for(lambda s: s.playlist_path == str(other))
+            slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").append(other, "/somewhere/Second.mp4")
+            desktop._select_tab("playlist")
+            waiter.wait_for(lambda s: s.playlist_path == str(other) and len(s.playlist_files) == 2)
+            desktop._render(control.status())
+            self.assertEqual(desktop._playlist_detail_name.cget("text"), "Other")
+            self.assertEqual(desktop._playlist_file_list.get(0, "end"), (self.media.name, "Second.mp4"))
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

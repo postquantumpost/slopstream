@@ -86,8 +86,8 @@ its right, the application status line. Each interface picks its own tab.
   full path, player controls and player status. **add to playlist** appends
   the current media to the current playlist, creating an `unnamed` playlist
   when none is selected.
-- **playlist**: the image and the selected playlist path, or "no playlist
-  selected". Playlist contents are not implemented yet.
+- **playlist**: the current playlist name and a scrollable list of its media
+  filenames in order. The remove and randomize buttons are not implemented yet.
 - **playlists**: the current playlist and the future A and B playlist slots,
   followed by a scrollable list of playlists in the data directory. Selecting
   a name makes it current. A and B are not implemented yet. A playlist opened
@@ -211,7 +211,7 @@ up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `paused`), `media_name`, `media_path`, `media_id`, `message`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
 `web_url`, `app_status` (the application status line), `playlist_path`,
-`playlist_name` and `playlists`. `message` belongs to the player; the control
+`playlist_name`, `playlist_files` (ordered full paths) and `playlists`. `message` belongs to the player; the control
 center stamps the application and playlist fields.
 `to_dict()` returns everything an interface renders, including the tabs and
 their messages, so every interface shows the same thing; the web interface
