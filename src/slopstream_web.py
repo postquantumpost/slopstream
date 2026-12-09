@@ -325,6 +325,36 @@ class WebUI:
                     web._control.rename_playlist(Path(value["path"]), value["name"])
                     self._send_json(202, {"accepted": "rename_playlist"})
                     return
+                playlist_actions = {
+                    "/api/play_playlist_entry": "play_entry",
+                    "/api/remove_playlist_entry": "remove_entry",
+                    "/api/randomize_playlist": "randomize_order",
+                    "/api/randomize_playlist_new": "randomize_new",
+                }
+                if self.path in playlist_actions:
+                    try:
+                        value = json.loads(body)
+                        if (not isinstance(value, dict) or not isinstance(value.get("path"), str)
+                                or not isinstance(value.get("revision"), str)):
+                            raise ValueError("expected a playlist path and revision")
+                        index = value.get("index")
+                        if playlist_actions[self.path] in ("play_entry", "remove_entry"):
+                            if type(index) is not int or index < 0:
+                                raise ValueError("expected a non-negative entry index")
+                        else:
+                            index = -1
+                    except (ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    action = playlist_actions[self.path]
+                    if action == "play_entry":
+                        web._control.play_playlist_entry(value["path"], value["revision"], index)
+                    elif action == "remove_entry":
+                        web._control.remove_playlist_entry(value["path"], value["revision"], index)
+                    else:
+                        web._control.randomize_playlist(value["path"], value["revision"], action == "randomize_new")
+                    self._send_json(202, {"accepted": action})
+                    return
                 action = self.path.removeprefix("/api/")
                 if self.path == "/api/add_to_playlist":
                     web._control.add_to_playlist()

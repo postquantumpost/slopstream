@@ -201,12 +201,15 @@ class DesktopUI:
         detail_scroll = tk.Scrollbar(detail_list_frame, orient=tk.VERTICAL, command=self._playlist_file_list.yview)
         detail_scroll.grid(row=0, column=1, sticky="ns")
         self._playlist_file_list.configure(yscrollcommand=detail_scroll.set)
-        self._playlist_files_key: tuple[str, tuple[str, ...]] | None = None
+        self._playlist_files_key: tuple[str, tuple[str, ...], str] | None = None
+        self._playlist_file_list.bind("<<ListboxSelect>>", self._playlist_file_selected)
+        self._playlist_file_list.bind("<Double-Button-1>", self._playlist_file_double_click)
         detail_actions = tk.Frame(detail_page)
         detail_actions.grid(row=2, column=0, sticky="w", pady=(6, 0))
         self._playlist_detail_buttons: dict[str, object] = {}
         for action in ("remove_entry", "randomize_order", "randomize_new"):
-            button = tk.Button(detail_actions, text=BUTTON_LABELS[action], state=tk.DISABLED)
+            button = tk.Button(detail_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
+                               command=lambda a=action: self._playlist_file_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_detail_buttons[action] = button
 
@@ -366,6 +369,38 @@ class DesktopUI:
         selected = self._playlist_list.curselection()
         if selected and self._playlist_entries:
             self._control.open_playlist(Path(self._playlist_entries[selected[0]][1]))
+
+    def _playlist_file_selected(self, _event: object = None) -> None:
+        selected = bool(self._playlist_file_list.curselection())
+        self._playlist_detail_buttons["remove_entry"].configure(
+            state=self._tk.NORMAL if selected else self._tk.DISABLED,
+        )
+
+    def _playlist_file_double_click(self, event: object) -> None:
+        index = self._playlist_file_list.nearest(event.y)
+        bounds = self._playlist_file_list.bbox(index)
+        if bounds is None or not bounds[1] <= event.y < bounds[1] + bounds[3]:
+            return
+        self._playlist_file_list.selection_clear(0, self._tk.END)
+        self._playlist_file_list.selection_set(index)
+        self._playlist_file_selected()
+        self._playlist_file_action("play_entry")
+
+    def _playlist_file_action(self, action: str) -> None:
+        if not self._playlist_files_key or not self._playlist_files_key[0]:
+            return
+        path, _, revision = self._playlist_files_key
+        if action in ("play_entry", "remove_entry"):
+            selected = self._playlist_file_list.curselection()
+            if not selected:
+                return
+            if action == "play_entry":
+                self._control.play_playlist_entry(path, revision, selected[0])
+                self._select_tab("player")
+            else:
+                self._control.remove_playlist_entry(path, revision, selected[0])
+        elif action in ("randomize_order", "randomize_new"):
+            self._control.randomize_playlist(path, revision, action == "randomize_new")
 
     @staticmethod
     def _playlist_slot(status: PlayerStatus, slot: str) -> tuple[str, str] | None:
@@ -545,12 +580,17 @@ class DesktopUI:
             self._playlist_slot_labels[key].configure(
                 text=slot[1] if slot else "no list selected", cursor="hand2" if slot else "",
             )
-        files_key = (status.playlist_path, status.playlist_files)
+        files_key = (status.playlist_path, status.playlist_files, status.playlist_revision)
         if files_key != self._playlist_files_key:
             self._playlist_files_key = files_key
             self._playlist_file_list.delete(0, self._tk.END)
             for name in view["playlist_file_names"]:
                 self._playlist_file_list.insert(self._tk.END, name)
+        self._playlist_file_selected()
+        for action in ("randomize_order", "randomize_new"):
+            self._playlist_detail_buttons[action].configure(
+                state=self._tk.NORMAL if status.playlist_path else self._tk.DISABLED,
+            )
         entries = status.playlists
         if entries != self._playlist_entries:
             self._playlist_entries = entries

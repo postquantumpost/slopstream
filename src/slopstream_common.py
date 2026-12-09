@@ -107,6 +107,8 @@ class PlayerStatus:
     playlist_path: str = ""
     playlist_name: str = ""
     playlist_files: tuple[str, ...] = ()
+    playlist_revision: str = ""
+    playlist_playback_detached: bool = False
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -157,8 +159,10 @@ class PlayerStatus:
             "playlist_path": self.playlist_path,
             "playlist_name": self.playlist_name,
             "playlist_status_text": (f"playing from playlist {self.playlist_name}"
-                                     if self.playlist_path else "no playlist selected"),
+                                     if self.playlist_path and not self.playlist_playback_detached
+                                     else "no playlist selected"),
             "playlist_file_names": [Path(path).name for path in self.playlist_files],
+            "playlist_revision": self.playlist_revision,
             "playlist_a": ({"path": self.playlist_a[0], "name": self.playlist_a[1]} if self.playlist_a else None),
             "playlist_b": ({"path": self.playlist_b[0], "name": self.playlist_b[1]} if self.playlist_b else None),
             "playlists": [{"name": name, "path": path} for name, path in self.playlists],

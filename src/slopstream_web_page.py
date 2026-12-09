@@ -129,6 +129,7 @@ let browseInitialized = false;
 let browseRequest = 0;
 let playlistListKey = null;
 let playlistFilesKey = null;
+let playlistFileSelected = null;
 let playlistEdit = null;
 
 // The player status line inside the player tab, and the application status line at the bottom.
@@ -217,23 +218,30 @@ function renderPlaylists(s) {
   for (const action of ["remove_entry", "randomize_order", "randomize_new"]) {
     byId(action).textContent = s.button_labels[action];
   }
-  const filesKey = JSON.stringify([s.playlist_path, s.playlist_file_names]);
+  byId("randomize_order").disabled = !s.playlist_path;
+  byId("randomize_new").disabled = !s.playlist_path;
+  const filesKey = JSON.stringify([s.playlist_path, s.playlist_revision]);
   if (filesKey !== playlistFilesKey) {
     playlistFilesKey = filesKey;
+    playlistFileSelected = null;
     const files = byId("playlist_file_list");
     files.replaceChildren();
-    for (const name of s.playlist_file_names) {
+    for (const [index, name] of s.playlist_file_names.entries()) {
       const item = document.createElement("button");
       item.className = "browse_entry";
       item.setAttribute("role", "option");
       item.setAttribute("aria-selected", "false");
       item.textContent = name;
       item.addEventListener("click", () => {
+        playlistFileSelected = index;
         for (const other of files.children) { other.setAttribute("aria-selected", String(other === item)); }
+        byId("remove_entry").disabled = false;
       });
+      item.addEventListener("dblclick", () => playlistFileAction("play_entry", index));
       files.appendChild(item);
     }
   }
+  byId("remove_entry").disabled = playlistFileSelected === null;
   const key = JSON.stringify(s.playlists);
   if (key === playlistListKey) { return; }
   playlistListKey = key;
@@ -268,6 +276,29 @@ function renderPlaylists(s) {
 byId("current_playlist").addEventListener("click", () => perform("refresh_playlists"));
 byId("current_playlist_detail").addEventListener("click", () => perform("refresh_playlists"));
 byId("add_playlist").addEventListener("click", () => perform("add_to_playlist"));
+async function playlistFileAction(action, index) {
+  if (!latest || !latest.playlist_path || closedMessage) { return; }
+  const endpoints = {
+    play_entry: "play_playlist_entry", remove_entry: "remove_playlist_entry",
+    randomize_order: "randomize_playlist", randomize_new: "randomize_playlist_new"
+  };
+  try {
+    const response = await fetch("/api/" + endpoints[action], {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({path: latest.playlist_path, revision: latest.playlist_revision, index})
+    });
+    const result = await response.json();
+    if (!response.ok) { throw new Error(result.error || response.status); }
+    if (action === "play_entry" && !closedMessage) { selectTab("player"); }
+  } catch (error) {
+    localAppMessage = "Playlist action failed: " + error;
+    renderStatusText();
+  }
+}
+byId("remove_entry").addEventListener("click", () => playlistFileAction("remove_entry", playlistFileSelected));
+for (const action of ["randomize_order", "randomize_new"]) {
+  byId(action).addEventListener("click", () => playlistFileAction(action, null));
+}
 async function finishPlaylistEdit(save) {
   const edit = playlistEdit;
   if (!edit) { return; }

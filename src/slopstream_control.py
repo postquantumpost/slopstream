@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from slopstream_browse import file_kind
 from slopstream_common import CONTROL_ACTIONS, PlayerStatus, StatusListener, log
 from slopstream_player import MediaPlayer
 
@@ -62,6 +63,9 @@ class ControlCenter:
         self._playlist_path = ""
         self._playlist_name = ""
         self._playlist_files: tuple[str, ...] = ()
+        self._playlist_revision = ""
+        self._playing_entry: tuple[str, int, tuple[str, ...], str] | None = None
+        self._playlist_playback_detached = False
         self._playlist_a: tuple[str, str] | None = None
         self._playlist_b: tuple[str, str] | None = None
         self._playlists: tuple[tuple[str, str], ...] = ()
@@ -150,6 +154,15 @@ class ControlCenter:
     def rename_playlist(self, path: Path, name: str) -> None:
         self._commands.put(("rename_playlist", str(path), name))
 
+    def play_playlist_entry(self, path: str, revision: str, index: int) -> None:
+        self._commands.put(("playlist_action", "play_entry", path, revision, index))
+
+    def remove_playlist_entry(self, path: str, revision: str, index: int) -> None:
+        self._commands.put(("playlist_action", "remove_entry", path, revision, index))
+
+    def randomize_playlist(self, path: str, revision: str, new_list: bool = False) -> None:
+        self._commands.put(("playlist_action", "randomize_new" if new_list else "randomize_order", path, revision, -1))
+
     def add_to_playlist(self) -> None:
         self._commands.put(("add_to_playlist",))
 
@@ -191,6 +204,9 @@ class ControlCenter:
             if kind == "player":
                 _, method, args = command
                 if not self._exiting:
+                    if method in ("open", "open_and_play"):
+                        self._playing_entry = None
+                        self._playlist_playback_detached = False
                     getattr(self._player, method)(*args)
             elif kind == "status":
                 self._set_status(command[1])
@@ -209,6 +225,9 @@ class ControlCenter:
             elif kind == "rename_playlist":
                 if not self._exiting:
                     self._rename_playlist(command[1], command[2])
+            elif kind == "playlist_action":
+                if not self._exiting:
+                    self._playlist_action(command[1], command[2], command[3], command[4])
             elif kind == "refresh_playlists":
                 if not self._exiting:
                     self._refresh_playlists()
@@ -236,6 +255,7 @@ class ControlCenter:
             self._playlist_path = new_path
             self._playlist_name = data["name"]
             self._playlist_files = tuple(data["files"])
+            self._playlist_playback_detached = False
         except (OSError, ValueError) as error:
             self._playlist_error(error, "open")
             return
@@ -251,7 +271,7 @@ class ControlCenter:
             selected.update(slot[0] for slot in (self._playlist_a, self._playlist_b) if slot)
             if not path or path not in selected:
                 raise ValueError("playlist is no longer in a slot")
-            new_path, data = self._playlist_store.rename(Path(path), name)
+            new_path, data, previous_revision, revision = self._playlist_store.rename_snapshot(Path(path), name)
             renamed = (str(new_path), data["name"])
             if self._playlist_path == path:
                 self._playlist_path, self._playlist_name = renamed
@@ -260,6 +280,12 @@ class ControlCenter:
                 self._playlist_a = renamed
             if self._playlist_b and self._playlist_b[0] == path:
                 self._playlist_b = renamed
+            if self._playing_entry and self._playing_entry[0] == path:
+                if self._playing_entry[3] == previous_revision:
+                    self._playing_entry = (renamed[0], self._playing_entry[1], self._playing_entry[2], revision)
+                else:
+                    self._playing_entry = None
+                    self._playlist_playback_detached = True
         except (OSError, ValueError) as error:
             self._playlist_error(error, "rename")
             return
@@ -276,9 +302,22 @@ class ControlCenter:
             if not media_path:
                 raise ValueError("no media is open")
             if self._playlist_path:
-                data = self._playlist_store.append(Path(self._playlist_path), media_path)
+                old_files = self._playlist_files
+                old_revision = self._playlist_revision
+                data, previous_revision, revision = self._playlist_store.append_snapshot(
+                    Path(self._playlist_path), media_path,
+                )
                 self._playlist_name = data["name"]
                 self._playlist_files = tuple(data["files"])
+                self._playlist_revision = revision
+                if self._playing_entry and self._playing_entry[0] == self._playlist_path:
+                    if (self._playing_entry[2] == old_files == self._playlist_files[:-1]
+                            and self._playing_entry[3] == old_revision == previous_revision):
+                        self._playing_entry = (self._playlist_path, self._playing_entry[1],
+                                               self._playlist_files, revision)
+                    else:
+                        self._playing_entry = None
+                        self._playlist_playback_detached = True
             else:
                 path = self._playlist_store.create("unnamed", media_path)
                 self._playlist_path = str(path)
@@ -291,14 +330,76 @@ class ControlCenter:
         self._playlist_error_action = ""
         self._refresh_playlists()
 
+    def _playlist_action(self, action: str, path: str, revision: str, index: int) -> None:
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            if not path or path != self._playlist_path:
+                raise ValueError("the current playlist changed; select an entry again")
+            playlist = Path(path)
+            if action == "play_entry":
+                data = self._playlist_store.read_checked(playlist, revision)
+                files = tuple(data["files"])
+                if not 0 <= index < len(files):
+                    raise ValueError("playlist entry is no longer available")
+                media = Path(files[index])
+                if file_kind(media) != "media":
+                    raise ValueError(f"not an available media file: {media}")
+                self._playing_entry = (path, index, files, revision)
+                self._playlist_playback_detached = False
+                self._player.open_and_play(media)
+            elif action == "remove_entry":
+                data, new_revision = self._playlist_store.remove_entry(playlist, index, revision)
+                files = tuple(data["files"])
+                if self._playing_entry and self._playing_entry[0] == path:
+                    old_index = self._playing_entry[1]
+                    if self._playing_entry[3] != revision or old_index == index:
+                        self._playing_entry = None
+                        self._playlist_playback_detached = True
+                    else:
+                        self._playing_entry = (path, old_index - (index < old_index), files, new_revision)
+                self._playlist_files = files
+                self._playlist_revision = new_revision
+                self._playlist_name = data["name"]
+            elif action == "randomize_order":
+                data, new_revision, order = self._playlist_store.shuffle(playlist, revision)
+                files = tuple(data["files"])
+                if self._playing_entry and self._playing_entry[0] == path:
+                    if self._playing_entry[3] == revision:
+                        self._playing_entry = (path, order.index(self._playing_entry[1]), files, new_revision)
+                    else:
+                        self._playing_entry = None
+                        self._playlist_playback_detached = True
+                self._playlist_files = files
+                self._playlist_revision = new_revision
+                self._playlist_name = data["name"]
+            elif action == "randomize_new":
+                new_path = self._playlist_store.shuffled_copy(playlist, revision)
+                self._playlist_b = self._playlist_a
+                self._playlist_a = (str(new_path), "unnamed")
+            else:
+                raise ValueError(f"unknown playlist action: {action}")
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, action)
+            return
+        self._playlist_error_message = ""
+        self._playlist_error_action = ""
+        self._refresh_playlists()
+
     def _refresh_playlists(self) -> None:
         try:
             if self._playlist_store is None:
                 return
             if self._playlist_path:
-                data = self._playlist_store.read(Path(self._playlist_path))
+                data, revision = self._playlist_store.read_snapshot(Path(self._playlist_path))
                 self._playlist_name = data["name"]
                 self._playlist_files = tuple(data["files"])
+                if (self._playing_entry and self._playing_entry[0] == self._playlist_path
+                        and self._playing_entry[3] != revision):
+                    self._playing_entry = None
+                    self._playlist_playback_detached = True
+                    self._app_message = "Playlist changed; playing entry is no longer tracked"
+                self._playlist_revision = revision
             for attr in ("_playlist_a", "_playlist_b"):
                 slot = getattr(self, attr)
                 if slot:
@@ -377,6 +478,8 @@ class ControlCenter:
         status = dataclasses.replace(
             status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path,
             playlist_name=self._playlist_name, playlist_files=self._playlist_files,
+            playlist_revision=self._playlist_revision,
+            playlist_playback_detached=self._playlist_playback_detached,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

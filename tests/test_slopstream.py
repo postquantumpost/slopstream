@@ -246,6 +246,109 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_play_and_remove_duplicate_playlist_entries(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        other = self.tmp_dir / "Other.mp3"
+        other.write_bytes(b"other")
+        files = [str(self.media), str(other), str(self.media)]
+        playlist = store.create_from_files("Duplicates", files)
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        revision = control.status().to_dict()["playlist_revision"]
+        control.play_playlist_entry(str(playlist), revision, 2)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+        control.remove_playlist_entry(str(playlist), revision, 0)
+        waiter.wait_for(lambda s: s.playlist_files == (str(other), str(self.media)))
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Duplicates")
+        revision = control.status().to_dict()["playlist_revision"]
+        control.remove_playlist_entry(str(playlist), revision, 1)
+        waiter.wait_for(lambda s: s.playlist_playback_detached)
+        status = control.status()
+        self.assertEqual(status.state, "playing")
+        self.assertEqual(status.playlist_path, str(playlist))
+        self.assertEqual(status.to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(store.read(playlist)["files"], [str(other)])
+        self.assertTrue(self.media.exists())
+
+    def test_shuffle_tracks_playing_entry_and_creates_new_playlist(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        files = [str(self.media), "/music/second.mp3", str(self.media), "/music/fourth.mp3"]
+        playlist = store.create_from_files("Original", files)
+        earlier = store.create("Earlier", str(self.media))
+        existing = store.create("unnamed", "existing")
+        control.open_playlist(earlier)
+        waiter.wait_for(lambda s: s.playlist_path == str(earlier))
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.playlist_a is not None)
+        revision = control.status().to_dict()["playlist_revision"]
+        control.play_playlist_entry(str(playlist), revision, 0)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+        with mock.patch("slopstream_playlist.random.SystemRandom") as rng:
+            rng.return_value.shuffle.side_effect = lambda order: order.reverse()
+            control.randomize_playlist(str(playlist), revision)
+            waiter.wait_for(lambda s: s.playlist_files == tuple(reversed(files)))
+            revision = control.status().to_dict()["playlist_revision"]
+            control.randomize_playlist(str(playlist), revision, True)
+            waiter.wait_for(lambda s: s.playlist_a is not None and s.playlist_a[1] == "unnamed")
+        status = control.status()
+        new_path = Path(status.playlist_a[0])
+        self.assertNotEqual(new_path, existing)
+        self.assertEqual(status.playlist_b, (str(earlier), "Earlier"))
+        self.assertEqual(store.read(new_path)["files"], files)
+        self.assertEqual(store.read(existing)["files"], ["existing"])
+        self.assertEqual(store.read(playlist)["files"], list(reversed(files)))
+        control.remove_playlist_entry(str(playlist), revision, 3)
+        waiter.wait_for(lambda s: s.playlist_playback_detached)
+        self.assertEqual(control.status().state, "playing")
+
+    def test_stale_playlist_revision_does_not_remove_entry(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Race", [str(self.media)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        revision = control.status().to_dict()["playlist_revision"]
+        store.append(playlist, "new entry")
+        control.remove_playlist_entry(str(playlist), revision, 0)
+        waiter.wait_for(lambda s: "playlist changed; refresh it" in s.app_status)
+        self.assertEqual(store.read(playlist)["files"], [str(self.media), "new entry"])
+        self.assertTrue(self.media.exists())
+
+    def test_same_order_shuffle_invalidates_stale_selection(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Duplicates", [str(self.media), str(self.media)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        revision = control.status().playlist_revision
+        control.play_playlist_entry(str(playlist), revision, 0)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+        with mock.patch("slopstream_playlist.random.SystemRandom") as rng:
+            rng.return_value.shuffle.side_effect = lambda order: None
+            control.randomize_playlist(str(playlist), revision)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.playlist_revision != revision)
+        new_revision = control.status().playlist_revision
+        self.assertEqual(control.status().playlist_files, (str(self.media), str(self.media)))
+        self.assertFalse(control.status().playlist_playback_detached)
+        control.remove_playlist_entry(str(playlist), revision, 0)
+        waiter.wait_for(lambda s: "playlist changed; refresh it" in s.app_status)
+        self.assertEqual(len(store.read(playlist)["files"]), 2)
+        control.remove_playlist_entry(str(playlist), new_revision, 0)
+        waiter.wait_for(lambda s: s.playlist_playback_detached)
+        self.assertEqual(control.status().state, "playing")
+
+    def test_shuffle_empty_playlist_creates_empty_copy(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Empty", [])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.randomize_playlist(str(playlist), control.status().to_dict()["playlist_revision"], True)
+        waiter.wait_for(lambda s: s.playlist_a is not None)
+        self.assertEqual(store.read(Path(control.status().playlist_a[0]))["files"], [])
+
     def test_playlist_slots_shift_and_rename_all_matching_slots(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -484,6 +587,32 @@ class WebUITest(TempDirTestCase):
         line = events.readline().decode("utf-8")
         events.readline()  # blank line that ends the event
         return json.loads(line.removeprefix("data: "))
+
+    def test_playlist_entry_actions_api(self):
+        playlist = self.tmp_dir / "mix.playlist.json"
+        playlist.write_text(json.dumps({"name": "mix", "files": [str(self.media)]}), encoding="utf-8")
+        self.control.open_playlist(playlist)
+        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        revision = self.control.status().to_dict()["playlist_revision"]
+
+        def action(name, index):
+            payload = {"path": str(playlist), "revision": revision, "index": index}
+            return urllib.request.urlopen(urllib.request.Request(
+                self.base_url + "/api/" + name, data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            ), timeout=WAIT_SECONDS)
+
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            action("remove_playlist_entry", True)
+        self.assertEqual(error.exception.code, 400)
+        with action("play_playlist_entry", 0) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+        with action("remove_playlist_entry", 0) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.playlist_playback_detached)
+        self.assertEqual(self.control.status().state, "playing")
+        self.assertTrue(self.media.exists())
 
     def test_rename_playlist_api(self):
         playlist = self.tmp_dir / "mix.playlist.json"
@@ -812,6 +941,36 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(desktop._player_playlist_label.cget("text"), "playing from playlist Third")
             waiter.wait_for(lambda s: "Playlist changed; rename canceled" in s.app_status)
             self.assertEqual(store.read(third)["name"], "Third")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_playlist_entry_selection_play_and_remove(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create("Mix", str(self.media))
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            desktop._select_tab("playlist")
+            desktop._render(control.status())
+            desktop._root.update()
+            self.assertEqual(str(desktop._playlist_detail_buttons["remove_entry"]["state"]), "disabled")
+            self.assertEqual(str(desktop._playlist_detail_buttons["randomize_order"]["state"]), "normal")
+            self.assertEqual(str(desktop._playlist_detail_buttons["randomize_new"]["state"]), "normal")
+            desktop._playlist_file_list.selection_set(0)
+            desktop._playlist_file_selected()
+            self.assertEqual(str(desktop._playlist_detail_buttons["remove_entry"]["state"]), "normal")
+            bounds = desktop._playlist_file_list.bbox(0)
+            self.assertIsNotNone(bounds)
+            desktop._playlist_file_double_click(types.SimpleNamespace(y=bounds[1] + 1))
+            self.assertEqual(desktop._selected_tab, "player")
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+            desktop._select_tab("playlist")
+            desktop._render(control.status())
+            desktop._playlist_detail_buttons["remove_entry"].invoke()
+            waiter.wait_for(lambda s: s.playlist_playback_detached)
+            self.assertEqual(control.status().state, "playing")
+            self.assertTrue(self.media.exists())
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

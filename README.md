@@ -85,13 +85,19 @@ its right, the application status line. Each interface picks its own tab.
 - **player**: the application image (`src/slopstream.jpeg`), media name,
   full path, player controls, current playlist line and player status.
   The playlist line reflects the selected playlist; it does not imply
-  automatic playlist playback. **add to playlist** appends
+  automatic playlist playback. If the currently playing playlist entry is
+  removed, playback continues and the line says "no playlist selected".
+  **add to playlist** appends
   the current media to the current playlist, creating an `unnamed` playlist
   when none is selected.
 - **playlist**: the current playlist name and a scrollable list of its media
   filenames in order. Click the name to edit it in place; Enter or leaving
-  the field saves it, and Escape cancels. The remove and randomize buttons
-  are not implemented yet.
+  the field saves it, and Escape cancels. Double-click a media filename to
+  play it. Select an entry to remove it from the playlist without deleting the
+  media file. Randomize can shuffle the current list in place or create a
+  shuffled `unnamed` playlist in slot A, moving the previous A to B.
+  Shuffles use the operating system's cryptographic random source; a shuffle
+  can produce the original order.
 - **playlists**: the current, A and B playlist slots, followed by a scrollable
   list of playlists in the data directory. Click a slot's name to rename it.
   Selecting a list entry or opening a playlist through file browse makes it
@@ -180,6 +186,10 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   JSON body containing an absolute `path`
 - `POST /api/rename_playlist` - rename a playlist currently in a slot using
   JSON `{"path": "...", "name": "..."}`
+- `POST /api/play_playlist_entry`, `POST /api/remove_playlist_entry`,
+  `POST /api/randomize_playlist`, `POST /api/randomize_playlist_new` - act
+  on the current playlist, supplying its path and status revision; the entry
+  actions also require an index. Stale revisions are rejected.
 - `POST /api/add_to_playlist`, `POST /api/refresh_playlists` - add the current
   media or refresh the available playlist names
 - `GET /slopstream.jpeg` - the application image
@@ -223,9 +233,10 @@ up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `paused`), `media_name`, `media_path`, `media_id`, `message`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
 `web_url`, `app_status` (the application status line), `playlist_path`,
-`playlist_name`, `playlist_files` (ordered full paths), `playlist_a`, `playlist_b`
-(each a `(path, name)` pair or `None`) and `playlists`. `message` belongs to the player; the control
-center stamps the application and playlist fields.
+`playlist_name`, `playlist_files` (ordered full paths), `playlist_revision`
+(an opaque snapshot identifier), `playlist_playback_detached`, `playlist_a`,
+`playlist_b` (each a `(path, name)` pair or `None`) and `playlists`. `message`
+belongs to the player; the control center stamps the application and playlist fields.
 `to_dict()` returns everything an interface renders, including the tabs and
 their messages, so every interface shows the same thing; the web interface
 sends it as JSON.
@@ -263,7 +274,7 @@ queue work, so every interface thread may call them.
 | Group | Methods |
 | --- | --- |
 | player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `perform(action)` (by name) |
-| playlist actions | `open_playlist(path)`, `rename_playlist(path, name)`, `add_to_playlist()`, `refresh_playlists()` |
+| playlist actions | `open_playlist(path)`, `rename_playlist(path, name)`, `add_to_playlist()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |
