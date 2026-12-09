@@ -32,6 +32,7 @@ import slopstream_desktop  # noqa: E402
 import slopstream_media  # noqa: E402
 import slopstream_player  # noqa: E402
 import slopstream_playlist  # noqa: E402
+import slopstream_state  # noqa: E402
 import slopstream_version  # noqa: E402
 import slopstream_volume  # noqa: E402
 import slopstream_web  # noqa: E402
@@ -172,6 +173,239 @@ class FileBrowseTest(TempDirTestCase):
         outside.mkdir()
         (outside / "alias").symlink_to(first / "child", target_is_directory=True)
         self.assertNotIn("..", [entry.name for entry in browser.list(str(outside / "alias"))])
+
+
+class StateStoreTest(TempDirTestCase):
+    def test_round_trip_and_invalid_state(self):
+        store = slopstream_state.StateStore(self.tmp_dir)
+        self.assertIsNone(store.load())
+        state = slopstream_state.AppState(None, str(self.media), True, False, True, 12.5, None, None)
+        store.save(state)
+        self.assertEqual(store.load(), state)
+        value = dataclasses.asdict(state)
+        value["media_position_seconds"] = float("nan")
+        store.path.write_text(json.dumps(value), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            store.load()
+
+    def test_concurrent_process_writes_are_complete(self):
+        code = (
+            "import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+            "from slopstream_state import AppState,StateStore; "
+            "s=StateStore(Path(sys.argv[2])); "
+            "[s.save(AppState(None,sys.argv[3],False,False,False,i,None,None)) for i in range(10)]"
+        )
+        processes = [subprocess.Popen(
+            [sys.executable, "-c", code, str(PROJECT_DIR / "src"), str(self.tmp_dir), str(number)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) for number in range(4)]
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=WAIT_SECONDS)
+            self.assertEqual(process.returncode, 0, (stdout, stderr))
+        state = slopstream_state.StateStore(self.tmp_dir).load()
+        self.assertIn(state.media_path, {"0", "1", "2", "3"})
+        self.assertEqual(state.media_position_seconds, 9)
+
+
+class StatePersistenceTest(TempDirTestCase):
+    class RecordingStore(slopstream_state.StateStore):
+        def __init__(self, path):
+            super().__init__(path)
+            self.condition = threading.Condition()
+            self.saved = []
+
+        def save(self, state):
+            super().save(state)
+            with self.condition:
+                self.saved.append(state)
+                self.condition.notify_all()
+
+        def wait_for(self, predicate):
+            with self.condition:
+                if not self.condition.wait_for(lambda: any(predicate(s) for s in self.saved), WAIT_SECONDS):
+                    raise AssertionError(f"state never matched: {self.saved}")
+
+    def make_control(self, store):
+        backend = make_backend_class(60)
+        control = slopstream_control.ControlCenter(
+            lambda callback: slopstream_player.MediaPlayer(
+                callback, backend_factory=lambda path, events, w, h: backend(events, w, h)
+            ),
+            state_store=store, playlist_store=slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data"),
+        )
+        waiter = StatusWaiter()
+        control.add_listener(waiter)
+        control.start()
+        self.addCleanup(control.shutdown)
+        return control, waiter
+
+    def test_saves_and_restores_duplicate_playlist_entry_and_position(self):
+        store = self.RecordingStore(self.tmp_dir / "app_data")
+        store.path.parent.mkdir()
+        second = self.tmp_dir / "second.mp3"
+        last = self.tmp_dir / "last.mp3"
+        second.write_bytes(b"second")
+        last.write_bytes(b"last")
+        playlist = slopstream_playlist.PlaylistStore(store.path.parent).create_from_files(
+            "Mix", [str(self.media), str(second), str(self.media), str(last)]
+        )
+        with mock.patch("slopstream_control.probe_duration_seconds", return_value=60):
+            control, waiter = self.make_control(store)
+            control.open_media(self.media)
+            store.wait_for(lambda s: s.media_path == str(self.media) and s.playlist_path is None)
+            control.open_playlist(playlist)
+            store.wait_for(lambda s: s.playlist_path == str(playlist))
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            control.desktop_opened()
+            control.web_client_connected()
+            control.perform("loop_song")
+            control.perform("loop_playlist")
+            control.play_playlist_entry(str(playlist), control.status().playlist_revision, 2)
+            waiter.wait_for(lambda s: s.state == "playing" and s.playlist_timeline_visible and s.media_id == 2)
+            control.forward_10_seconds()
+            waiter.wait_for(lambda s: s.media_id == 2 and s.position_seconds >= 10)
+            control.pause()
+            waiter.wait_for(lambda s: s.state == "paused" and s.media_id == 2)
+            control.desktop_closed()
+            store.wait_for(lambda s: s.playlist_entry_index == 2 and s.media_position_seconds >= 10
+                           and s.loop_song and s.loop_playlist)
+            saved = store.load()
+            self.assertEqual(saved.playlist_entry_index, 2)
+            self.assertAlmostEqual(saved.playlist_position_seconds, saved.media_position_seconds, delta=0.1)
+            control.quit_all("test")
+            self.assertTrue(control._exit_event.wait(WAIT_SECONDS))
+            self.assertGreaterEqual(store.load().media_position_seconds, 10)
+
+            restored, restored_waiter = self.make_control(store)
+            restored.restore_state(store.load())
+            restored_waiter.wait_for(lambda s: s.state == "stopped" and s.media_path == str(self.media)
+                                     and s.position_seconds >= 10 and s.playlist_timeline_visible
+                                     and s.playlist_position_base_seconds == 120)
+            self.assertTrue(restored.status().loop_song)
+            self.assertTrue(restored.status().loop_playlist)
+            restored.perform("loop_song")
+            restored.play()
+            restored_waiter.wait_for(lambda s: s.state == "playing")
+            for _ in range(5):
+                restored.forward_10_seconds()
+            restored_waiter.wait_for(lambda s: s.media_path == str(last) and s.state == "playing")
+            store.wait_for(lambda s: s.media_path == str(last) and s.playlist_entry_index == 3)
+
+    def test_resolves_changed_duplicate_index_from_saved_playlist_offset(self):
+        store = self.RecordingStore(self.tmp_dir / "app_data")
+        store.path.parent.mkdir()
+        middle = self.tmp_dir / "middle.mp3"
+        middle.write_bytes(b"middle")
+        playlist = slopstream_playlist.PlaylistStore(store.path.parent).create_from_files(
+            "Mix", [str(self.media), str(middle), str(self.media)]
+        )
+        state = slopstream_state.AppState(str(playlist), str(self.media), False, False, False, 10, 130, 9)
+        with mock.patch("slopstream_control.probe_duration_seconds", return_value=60):
+            control, waiter = self.make_control(store)
+            control.restore_state(state)
+            waiter.wait_for(lambda s: s.playlist_timeline_visible and s.position_seconds == 10
+                            and s.playlist_position_base_seconds == 120)
+            control.save_state()
+            store.wait_for(lambda s: s.playlist_entry_index == 2 and s.playlist_position_seconds == 130)
+
+    def test_restores_random_as_new_cycle_and_keeps_unrelated_media_detached(self):
+        store = self.RecordingStore(self.tmp_dir / "app_data")
+        store.path.parent.mkdir()
+        second = self.tmp_dir / "second.mp3"
+        second.write_bytes(b"second")
+        playlist = slopstream_playlist.PlaylistStore(store.path.parent).create_from_files(
+            "Mix", [str(self.media), str(second)]
+        )
+        state = slopstream_state.AppState(str(playlist), str(second), False, False, True, 10, 70, 1)
+        with mock.patch("slopstream_control.probe_duration_seconds", return_value=60):
+            control, waiter = self.make_control(store)
+            control.restore_state(state)
+            waiter.wait_for(lambda s: s.playlist_timeline_visible and s.position_seconds == 10
+                            and s.playlist_position_base_seconds == 0 and s.random_play)
+            detached, detached_waiter = self.make_control(store)
+            detached.restore_state(dataclasses.replace(state, media_path=str(self.media),
+                                                       playlist_entry_index=None, playlist_position_seconds=None))
+            detached_waiter.wait_for(lambda s: s.media_path == str(self.media) and s.position_seconds == 10)
+            self.assertFalse(detached.status().playlist_timeline_visible)
+
+    def test_saves_when_web_interface_closes_and_reports_write_failure(self):
+        store = self.RecordingStore(self.tmp_dir / "app_data")
+        store.path.parent.mkdir()
+        control, waiter = self.make_control(store)
+        control.open_media(self.media)
+        waiter.wait_for(lambda s: s.media_path == str(self.media))
+        control.desktop_opened()
+        control.web_client_connected()
+        control.forward_10_seconds()
+        waiter.wait_for(lambda s: s.position_seconds == 10)
+        control.perform("random_play")
+        waiter.wait_for(lambda s: s.random_play)
+        control.web_client_disconnected()
+        store.wait_for(lambda s: s.media_position_seconds == 10 and s.random_play)
+        with mock.patch.object(store, "save", side_effect=OSError("disk full")):
+            control.save_state()
+            waiter.wait_for(lambda s: "Could not save player state: disk full" in s.app_status)
+        with waiter._condition:
+            previous_updates = len(waiter.history)
+        control.save_state()
+        with waiter._condition:
+            self.assertTrue(waiter._condition.wait_for(
+                lambda: any("Could not save player state" not in s.app_status and s.random_play
+                            for s in waiter.history[previous_updates:]), WAIT_SECONDS))
+
+    def test_missing_saved_files_are_reported_without_starting_playback(self):
+        store = self.RecordingStore(self.tmp_dir / "app_data")
+        store.path.parent.mkdir()
+        state = slopstream_state.AppState(
+            str(self.tmp_dir / "missing.playlist.json"), str(self.tmp_dir / "missing.mp3"),
+            False, False, False, 10, 10, 0,
+        )
+        control, waiter = self.make_control(store)
+        control.restore_state(state)
+        waiter.wait_for(lambda s: "Playlist action failed" in s.app_status
+                        and "not where it once was" in s.message)
+        self.assertEqual(control.status().state, "no media")
+        self.assertFalse(control.status().playlist_timeline_visible)
+
+    def test_duplicate_entry_is_saved_when_playlist_duration_is_unknown(self):
+        store = self.RecordingStore(self.tmp_dir / "app_data")
+        store.path.parent.mkdir()
+        second = self.tmp_dir / "second.mp3"
+        second.write_bytes(b"second")
+        playlist = slopstream_playlist.PlaylistStore(store.path.parent).create_from_files(
+            "Mix", [str(self.media), str(second), str(self.media)]
+        )
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def probe(path):
+            started.set()
+            if not release.wait(WAIT_SECONDS):
+                raise TimeoutError("duration probe was not released")
+            return None
+
+        with mock.patch("slopstream_control.probe_duration_seconds", side_effect=probe):
+            control, waiter = self.make_control(store)
+            control.restore_state(slopstream_state.AppState(
+                str(playlist), str(self.media), False, False, False, 10, 130, 2
+            ))
+            waiter.wait_for(lambda s: s.playlist_timeline_visible and s.position_seconds == 10)
+            self.assertTrue(started.wait(WAIT_SECONDS))
+            control.save_state()
+            store.wait_for(lambda s: s.playlist_entry_index == 2 and s.playlist_position_seconds is None)
+            saved = store.load()
+            control.quit_all("test")
+            self.assertTrue(control._exit_event.wait(WAIT_SECONDS))
+            restored, restored_waiter = self.make_control(store)
+            restored.restore_state(saved)
+            restored_waiter.wait_for(lambda s: s.playlist_timeline_visible and s.media_path == str(self.media))
+            self.assertEqual(restored._playing_entry[1], 2)
+            release.set()
+            for center in (control, restored):
+                center._duration_cancel.set()
+                center._duration_jobs.put(None)
+                center._duration_thread.join(WAIT_SECONDS)
+                self.assertFalse(center._duration_thread.is_alive())
 
 
 class PlaylistStoreTest(TempDirTestCase):
@@ -2318,6 +2552,29 @@ class MainTest(unittest.TestCase):
 
 
 class ConfigTest(TempDirTestCase):
+    def test_startup_uses_saved_empty_state_instead_of_default_media(self):
+        data_dir = self.tmp_dir / "data"
+        state = slopstream_state.AppState(None, None, False, True, False, 0, None, None)
+        slopstream_state.StateStore(data_dir).save(state)
+        with mock.patch.object(slopstream, "DATA_DIR", data_dir), \
+             mock.patch.object(slopstream, "ControlCenter") as center, \
+             mock.patch.object(slopstream, "WebUI"), \
+             mock.patch.object(slopstream.signal, "signal"), \
+             mock.patch.object(slopstream, "find_default_media") as find:
+            self.assertEqual(slopstream.main(["--no-gui"]), 0)
+            center.return_value.restore_state.assert_called_once_with(state)
+            center.return_value.open_media.assert_not_called()
+            find.assert_not_called()
+
+    def test_invalid_state_stops_startup_without_overwriting_it(self):
+        data_dir = self.tmp_dir / "data"
+        data_dir.mkdir()
+        state_path = data_dir / slopstream_state.STATE_NAME
+        state_path.write_text("{invalid", encoding="utf-8")
+        with mock.patch.object(slopstream, "DATA_DIR", data_dir):
+            self.assertEqual(slopstream.main(["--no-gui"]), 1)
+        self.assertEqual(state_path.read_text(encoding="utf-8"), "{invalid")
+
     def test_existing_config_and_cli_overrides_do_not_change_file(self):
         data_dir = self.tmp_dir / "data"
         config = slopstream_config.load_config(data_dir)

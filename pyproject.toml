@@ -29,6 +29,7 @@ py-modules = [
     "slopstream_media",
     "slopstream_player",
     "slopstream_playlist",
+    "slopstream_state",
     "slopstream_version",
     "slopstream_volume",
     "slopstream_web",

@@ -76,6 +76,14 @@ class MediaPlayer(MediaPlayerInterface):
     def open_and_play_playlist(self, path: Path, request_id: int) -> None:
         self._commands.put(("open_and_play", (Path(path), request_id)))
 
+    def open_at_position(
+        self, path: Path, request_id: int, position_seconds: float, on_complete: Callable[[], None]
+    ) -> None:
+        self._commands.put(("open_at_position", (Path(path), request_id, position_seconds, on_complete)))
+
+    def associate_playlist(self, request_id: int) -> None:
+        self._commands.put(("associate_playlist", (request_id,)))
+
     def media_finished(self, media_id: int) -> None:
         self._commands.put(("media_finished", (media_id,)))
 
@@ -136,6 +144,16 @@ class MediaPlayer(MediaPlayerInterface):
             self._open_backend(*args)
             if self._backend is not None:
                 self._backend.play()
+        elif name == "open_at_position":
+            path, request_id, position_seconds, on_complete = args
+            try:
+                self._open_backend(path, request_id)
+                if self._backend is not None and position_seconds:
+                    self._backend.seek_relative_seconds(position_seconds)
+            finally:
+                on_complete()
+        elif name == "associate_playlist":
+            self._publish(playback_request_id=args[0])
         elif name == "set_desktop_output":
             self._desktop_output = args[0]
             if self._backend is not None:

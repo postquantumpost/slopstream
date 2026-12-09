@@ -34,6 +34,7 @@ from slopstream_desktop import DesktopUI
 from slopstream_media import DEFAULT_MEDIA_DIR, find_default_media, resolve_media_dirs
 from slopstream_player import MediaPlayer
 from slopstream_playlist import PlaylistStore
+from slopstream_state import StateStore
 from slopstream_version import __version__
 from slopstream_web import WebUI
 
@@ -114,6 +115,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_gui and args.no_web:
         log.info("No window, no web \u2014 / no one is left to listen / %s rests quietly", APP_NAME)
         return 0
+    state_store = StateStore(DATA_DIR)
+    try:
+        saved_state = state_store.load()
+    except (OSError, ValueError) as error:
+        log.error("The player state can't load / its settings remain unread / %s: %s", state_store.path, error)
+        return 1
     width_pixels, height_pixels = args.size or (config.default_width_pixels, config.default_height_pixels)
     port = args.port if args.port is not None else config.default_port
     timeout_seconds = (
@@ -128,14 +135,19 @@ def main(argv: list[str] | None = None) -> int:
         web_enabled=not args.no_web,
         no_interface_timeout_seconds=timeout_seconds,
         playlist_store=PlaylistStore(DATA_DIR),
+        state_store=state_store,
     )
     control.start()
-    first_media = find_default_media(media_dirs)
-    if first_media is not None:
-        control.open_media(first_media)
+    if saved_state is not None:
+        control.restore_state(saved_state)
     else:
-        searched = ", ".join(str(d) for d in media_dirs) or "no media directories"
-        control.report(f"Silence fills the room / no media files were found / in {searched}")
+        first_media = find_default_media(media_dirs)
+        if first_media is not None:
+            control.open_media(first_media)
+        else:
+            searched = ", ".join(str(d) for d in media_dirs) or "no media directories"
+            control.report(f"Silence fills the room / no media files were found / in {searched}")
+            control.save_state()
 
     web: WebUI | None = None
     if not args.no_web:

@@ -80,6 +80,28 @@ editing the file while slopstream runs must acquire the same sidecar lock
 before reading or writing it. The lock file must not be deleted while any
 instance is running.
 
+### Saved playback state
+
+`./data/slopstream_state.json` records the current playlist and media paths
+(or `null`), loop and random toggles, media and playlist offsets in seconds,
+and the playlist entry index when playback is linked to an entry. The playlist
+offset is `null` when it cannot be calculated. State is saved when a media
+file opens, the current playlist changes, or an interface closes. It is also
+saved before a clean application exit resets the player.
+
+On startup, saved media opens stopped at its saved position; playback does not
+start automatically. The playlist and toggles are restored, and playlist
+progress is recalculated from the current playlist. The entry index preserves
+duplicate entries; if it no longer matches, the saved playlist offset is used
+to choose among duplicates when their durations are known. Random playback
+starts a new shuffled cycle from the restored entry. If the state file is
+absent, the usual first-media selection applies; an invalid state file stops
+startup with an error.
+
+State reads and atomic writes use `slopstream_state.json.lock` as a stable
+sidecar lock. Multiple instances can overwrite each other's state, but cannot
+partially overwrite the file; do not delete the lock while instances are running.
+
 Both interfaces show the same lines: application name with the web address,
 copy, quit and quit all at its right; then the tabs and an outlined panel with
 the selected tab; then the bottom line with the version and, in the space to

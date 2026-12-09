@@ -21,6 +21,7 @@ from slopstream_player import MediaPlayer
 
 if TYPE_CHECKING:
     from slopstream_playlist import PlaylistStore
+    from slopstream_state import AppState, StateStore
 
 NO_INTERFACE_TIMEOUT_SECONDS = 60.0  # seconds without any interface before stopping and exiting
 
@@ -48,6 +49,7 @@ class ControlCenter:
         web_enabled: bool = True,
         no_interface_timeout_seconds: float = NO_INTERFACE_TIMEOUT_SECONDS,
         playlist_store: PlaylistStore | None = None,
+        state_store: StateStore | None = None,
     ) -> None:
         self._commands: queue.Queue = queue.Queue()
         self._lock = threading.Lock()  # guards _status, _listeners and _exit_listeners
@@ -60,6 +62,7 @@ class ControlCenter:
         # Control thread only:
         self._open_interfaces = {"desktop": 0, "web": 0}  # open interfaces, by kind
         self._app_message = ""  # latest report() message
+        self._state_error_message = ""
         self._playlist_error_message = ""
         self._playlist_error_action = ""
         self._exit_reason = ""
@@ -92,6 +95,9 @@ class ControlCenter:
         self._playlist_b: tuple[str, str] | None = None
         self._playlists: tuple[tuple[str, str], ...] = ()
         self._playlist_store = playlist_store
+        self._state_store = state_store
+        self._restoring = False
+        self._restore_entry_pending: AppState | None = None
         self._player = player_factory(self._player_status_changed)
         self._thread = threading.Thread(target=self._run, name="ControlCenter")
 
@@ -179,6 +185,12 @@ class ControlCenter:
     def open_and_play(self, path: Path) -> None:
         self._commands.put(("player", "open_and_play", (Path(path),)))
 
+    def restore_state(self, state: AppState) -> None:
+        self._commands.put(("restore_state", state))
+
+    def save_state(self) -> None:
+        self._commands.put(("save_state",))
+
     def media_finished(self, media_id: int) -> None:
         self._commands.put(("player", "media_finished", (media_id,)))
 
@@ -252,6 +264,7 @@ class ControlCenter:
                 _, method, args = command
                 if not self._exiting:
                     if method in ("open", "open_and_play"):
+                        self._restore_entry_pending = None
                         self._playing_entry = None
                         self._random_remaining = None
                         self._repeat_current_allowed = True
@@ -271,7 +284,10 @@ class ControlCenter:
                     getattr(self._player, method)(*args)
             elif kind == "status":
                 status = command[1]
+                previous_media_id = self.status().media_id
                 self._set_status(status)
+                if not self._restoring and status.media_id and status.media_id != previous_media_id:
+                    self._save_state()
                 if status.playback_request_id == self._playlist_request_id and self._playing_entry:
                     if status.state == STATE_PLAYING and self._playlist_resume_pending:
                         self._playlist_advance_enabled = True
@@ -299,7 +315,14 @@ class ControlCenter:
                 if cancel is self._duration_cancel and not cancel.is_set():
                     if duration is not None or path not in self._duration_values:
                         self._duration_values[path] = duration
+                    self._resolve_restored_entry()
                     self._restamp_status()
+            elif kind == "restore_state":
+                self._restore_state(command[1])
+            elif kind == "restore_complete":
+                self._restoring = False
+            elif kind == "save_state":
+                self._save_state()
             elif kind == "message":
                 self._app_message = command[1]
                 self._restamp_status()
@@ -349,6 +372,100 @@ class ControlCenter:
     def _playlist_contains_media(self, media_path: str | Path) -> bool:
         resolved_path = os.path.realpath(media_path)
         return any(resolved_path == os.path.realpath(entry) for entry in self._playlist_files)
+
+    def _save_state(self) -> None:
+        if self._state_store is None or self._restoring or self._exiting:
+            return
+        from slopstream_state import AppState
+
+        status = self._player.status()
+        visible, base_seconds, _ = self._playlist_timeline(status)
+        position_seconds = status.current_position_seconds()
+        entry = self._playing_entry
+        entry_index = entry[1] if visible and entry else None
+        playlist_position = base_seconds + position_seconds if visible and base_seconds is not None else None
+        pending = self._restore_entry_pending
+        if pending and pending.playlist_path == self._playlist_path and pending.media_path == status.media_path:
+            entry_index = pending.playlist_entry_index
+            playlist_position = pending.playlist_position_seconds
+        state = AppState(
+            self._playlist_path or None, status.media_path or None, self._loop_song, self._loop_playlist,
+            self._random_play, position_seconds, playlist_position, entry_index,
+        )
+        try:
+            self._state_store.save(state)
+        except (OSError, ValueError) as error:
+            log.error("Could not save player state: %s", error)
+            message = f"Could not save player state: {error}"
+        else:
+            message = ""
+        if message != self._state_error_message:
+            self._state_error_message = message
+            self._restamp_status()
+
+    def _restore_state(self, state: AppState) -> None:
+        self._restoring = True
+        self._loop_song, self._loop_playlist, self._random_play = (
+            state.loop_song, state.loop_playlist, state.random_play
+        )
+        if state.playlist_path:
+            self._open_playlist(Path(state.playlist_path))
+        if state.media_path:
+            index = state.playlist_entry_index
+            matches = [i for i, path in enumerate(self._playlist_files)
+                       if os.path.realpath(path) == os.path.realpath(state.media_path)]
+            if index is not None and index in matches:
+                self._set_restored_entry(index)
+            elif index is not None and len(matches) == 1:
+                self._set_restored_entry(matches[0])
+            elif index is not None and len(matches) > 1 and state.playlist_position_seconds is not None:
+                self._restore_entry_pending = state
+                self._schedule_playlist_durations(self._playlist_files)
+            elif index is not None and self._playlist_path:
+                self._app_message = ("Could not resolve saved playlist entry; media is not linked to the playlist"
+                                     if matches else "Saved playlist entry is no longer available")
+            request_id = self._playlist_request_id if self._playing_entry else 0
+            self._player.open_at_position(
+                Path(state.media_path), request_id, state.media_position_seconds,
+                lambda: self._commands.put(("restore_complete",)),
+            )
+        else:
+            self._restoring = False
+            self._restamp_status()
+
+    def _set_restored_entry(self, index: int) -> None:
+        files = self._playlist_files
+        self._playing_entry = (self._playlist_path, index, files, self._playlist_revision)
+        self._playlist_request_id = self._next_playlist_request_id
+        self._next_playlist_request_id += 1
+        self._playlist_advance_enabled = False
+        self._playlist_resume_pending = False
+        self._playlist_playback_detached = False
+        self._cycle_completed = [] if self._random_play else list(files[:index])
+        if self._random_play:
+            self._start_random_cycle(files, index)
+
+    def _resolve_restored_entry(self) -> None:
+        state = self._restore_entry_pending
+        if state is None or state.media_path is None:
+            return
+        files = self._playlist_files
+        matches = [i for i, path in enumerate(files) if os.path.realpath(path) == os.path.realpath(state.media_path)]
+        needed = set(files[:max(matches)]) if matches else set()
+        if not needed.issubset(self._duration_values):
+            return
+        self._restore_entry_pending = None
+        if (not matches or state.playlist_position_seconds is None
+                or any(self._duration_values[path] is None for path in needed)):
+            self._app_message = "Could not resolve saved playlist entry; media is not linked to the playlist"
+            log.warning("%s", self._app_message)
+            return
+        target = state.playlist_position_seconds - state.media_position_seconds
+        durations = {path: value for path, value in self._duration_values.items() if value is not None}
+        index = min(matches, key=lambda i: abs(sum(durations[path] for path in files[:i]) - target))
+        self._set_restored_entry(index)
+        self._playlist_advance_enabled = self._player.status().state == STATE_PLAYING
+        self._player.associate_playlist(self._playlist_request_id)
 
     def _probe_playlist_durations(self) -> None:
         while True:
@@ -600,6 +717,7 @@ class ControlCenter:
                 raise ValueError("the current playlist changed; select an entry again")
             playlist = Path(path)
             if action == "play_entry":
+                self._restore_entry_pending = None
                 data = self._playlist_store.read_checked(playlist, revision)
                 files = tuple(data["files"])
                 if not 0 <= index < len(files):
@@ -699,6 +817,8 @@ class ControlCenter:
     def _interface_changed(self, kind: str, opened: bool) -> None:
         if self._exiting:
             return
+        if not opened and self._open_interfaces[kind]:
+            self._save_state()
         if kind == "desktop":
             self._player.set_desktop_output(opened)
         if opened:
@@ -721,6 +841,7 @@ class ControlCenter:
     def _begin_exit(self, reason: str) -> None:
         if self._exiting:
             return
+        self._save_state()
         self._exiting = True
         self._exit_reason = reason
         self._no_interface_deadline_monotonic_seconds = None
@@ -746,7 +867,8 @@ class ControlCenter:
         if web_count:
             parts.append(f"{web_count} web interface{'' if web_count == 1 else 's'}")
         interfaces_text = " and ".join(parts) + " open" if parts else "no interface open"
-        messages = [message for message in (self._app_message, self._playlist_error_message) if message]
+        messages = [message for message in
+                    (self._app_message, self._playlist_error_message, self._state_error_message) if message]
         return " \u2014 ".join([interfaces_text, *messages])
 
     def _restamp_status(self) -> None:
@@ -756,6 +878,10 @@ class ControlCenter:
         self._set_status(status)
 
     def _set_status(self, status: PlayerStatus) -> None:
+        with self._lock:
+            previous_playlist_path = self._status.playlist_path
+        if self._restore_entry_pending and self._restore_entry_pending.playlist_path != self._playlist_path:
+            self._restore_entry_pending = None
         detached = self._playlist_playback_detached or (
             bool(self._playlist_path) and bool(status.media_path) and status.state in (STATE_PLAYING, STATE_PAUSED)
             and not self._playlist_contains_media(status.media_path)
@@ -779,3 +905,5 @@ class ControlCenter:
                 listener(status)
             except Exception:
                 log.exception("status listener failed")
+        if previous_playlist_path != self._playlist_path:
+            self._save_state()
