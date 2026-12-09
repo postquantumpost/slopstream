@@ -156,10 +156,33 @@ class FileBrowseTest(TempDirTestCase):
             browser.playlist_files(str(self.tmp_dir), None, False),
             [str(self.media), str(second)],
         )
+        self.assertEqual(
+            browser.playlist_files(None, str(self.tmp_dir), False),
+            [str(self.media), str(second)],
+        )
         with self.assertRaises(ValueError):
             browser.playlist_files(None, None, False)
         with self.assertRaises(ValueError):
             browser.playlist_files(str(self.tmp_dir), str(playlist), False)
+
+    def test_search_local_and_recursive_results_stay_inside_starting_root(self):
+        nested = self.tmp_dir / "nested"
+        nested.mkdir()
+        deep = nested / "deep"
+        deep.mkdir()
+        direct = nested / "match-direct.mp3"
+        direct.write_bytes(b"direct")
+        child = deep / "match-child.ogg"
+        child.write_bytes(b"child")
+        outside = self.tmp_dir / "outside-match.mp3"
+        outside.write_bytes(b"outside")
+        browser = slopstream_browse.FileBrowser([self.tmp_dir])
+        local = browser.search(str(nested), "MATCH", False)
+        self.assertEqual([result["path"] for result in local], [str(direct)])
+        recursive = browser.search(str(nested), "match", True)
+        self.assertEqual([result["path"] for result in recursive], [str(direct), str(child)])
+        self.assertNotIn(str(outside), [result["path"] for result in recursive])
+        self.assertTrue(all(Path(result["path"]).is_relative_to(nested) for result in recursive))
 
     def test_home_and_directory_entries(self):
         playlist = self.tmp_dir / "Mix.PLAYLIST.JSON"
@@ -641,6 +664,25 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.position_seconds == 0 and s.seek_revision > 1)
         control.perform("next")
         waiter.wait_for(lambda s: "Playlist navigation failed: no active playlist entry" in s.app_status)
+
+    def test_playlist_navigation_availability_at_run_boundaries(self):
+        control, waiter = self.start_control()
+        second = self.tmp_dir / "Second.mp3"
+        second.write_bytes(b"second")
+        playlist = slopstream_playlist.PlaylistStore(
+            self.tmp_dir / "app_data",
+        ).create_from_files("Mix", [str(self.media), str(second)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play_playlist_entry(str(playlist), control.status().playlist_revision, 0)
+        waiter.wait_for(lambda s: s.playlist_timeline_visible and s.playlist_next_available
+                        and not s.playlist_previous_available)
+        control.next()
+        waiter.wait_for(lambda s: s.media_path == str(second)
+                        and s.playlist_previous_available and not s.playlist_next_available)
+        control.prev()
+        waiter.wait_for(lambda s: s.media_path == str(self.media)
+                        and s.playlist_next_available and not s.playlist_previous_available)
 
     def test_navigation_distinguishes_duplicates_and_skips_removed_history(self):
         last = self.tmp_dir / "last.mp3"
@@ -1905,6 +1947,34 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(error.exception.code, 400)
         error.exception.close()
 
+    def test_browse_search_api_supports_local_recursive_and_root_scope(self):
+        self.web._browser = slopstream_browse.FileBrowser([self.tmp_dir])
+        nested = self.tmp_dir / "nested"
+        nested.mkdir()
+        local = self.tmp_dir / "find-local.mp3"
+        child = nested / "find-child.mp3"
+        local.write_bytes(b"local")
+        child.write_bytes(b"child")
+
+        def search(path, recursive):
+            query = urllib.parse.urlencode({
+                "path": str(path), "terms": "find", "recursive": str(recursive).lower(),
+            })
+            with urllib.request.urlopen(
+                self.base_url + "/api/browse_search?" + query, timeout=WAIT_SECONDS,
+            ) as response:
+                return json.load(response)["results"]
+
+        self.assertEqual(
+            [item["path"] for item in search(self.tmp_dir, False)], [str(local)],
+        )
+        self.assertEqual(
+            [item["path"] for item in search(self.tmp_dir, True)], [str(local), str(child)],
+        )
+        self.assertEqual(
+            [item["path"] for item in search(nested, True)], [str(child)],
+        )
+
     def test_seek_and_playback_toggle_api(self):
         def action(name):
             with urllib.request.urlopen(urllib.request.Request(
@@ -2114,6 +2184,8 @@ class WebUITest(TempDirTestCase):
         self.assertNotIn('id="browse_create"', page)
         self.assertIn('id="browse_recursive"', page)
         self.assertIn('id="browse_add_current"', page)
+        self.assertIn('id="browse_search_terms"', page)
+        self.assertIn('id="browse_search_start_recursive"', page)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
@@ -2540,6 +2612,31 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 
+    def test_player_navigation_buttons_disable_at_playlist_edges(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            second = self.tmp_dir / "Second.mp3"
+            second.write_bytes(b"second")
+            playlist = slopstream_playlist.PlaylistStore(
+                self.tmp_dir / "app_data",
+            ).create_from_files("Mix", [str(self.media), str(second)])
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            control.play_playlist_entry(str(playlist), control.status().playlist_revision, 0)
+            waiter.wait_for(lambda s: s.playlist_next_available and not s.playlist_previous_available)
+            desktop._render(control.status())
+            self.assertEqual(str(desktop._buttons["prev"]["state"]), "disabled")
+            self.assertEqual(str(desktop._buttons["next"]["state"]), "normal")
+            control.next()
+            waiter.wait_for(lambda s: s.media_path == str(second)
+                            and not s.playlist_next_available and s.playlist_previous_available)
+            desktop._render(control.status())
+            self.assertEqual(str(desktop._buttons["prev"]["state"]), "normal")
+            self.assertEqual(str(desktop._buttons["next"]["state"]), "disabled")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
     def test_playlist_list_buttons_play_and_remove(self):
         control, waiter, desktop = self.make_desktop()
         try:
@@ -2763,6 +2860,11 @@ class DesktopQuitTest(TempDirTestCase):
         try:
             desktop._select_tab("file_browse")
             self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "disabled")
+            desktop._browse_list.selection_set(0)
+            desktop._browse_selection_changed()
+            self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "normal")
+            desktop._browse_list.selection_clear(0, "end")
+            desktop._browse_selection_changed()
             desktop._browse_show(str(self.tmp_dir))
             self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "normal")
             desktop._browse_buttons["add_current"].invoke()
@@ -2826,6 +2928,49 @@ class DesktopQuitTest(TempDirTestCase):
             if any(entry.name == ".." for entry in desktop._browse_entries):
                 choose("..")
                 self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "disabled")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_file_browse_search_local_recursive_navigation_and_wrap(self):
+        control, waiter = self.start_control()
+        nested = self.tmp_dir / "nested"
+        nested.mkdir()
+        first = self.tmp_dir / "find-one.mp3"
+        second = nested / "find-two.mp3"
+        first.write_bytes(b"first")
+        second.write_bytes(b"second")
+        desktop = slopstream_desktop.DesktopUI(
+            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
+        )
+        try:
+            desktop._select_tab("file_browse")
+            desktop._browse_show(str(self.tmp_dir))
+            desktop._browse_search_entry.insert(0, "find")
+            desktop._browse_search_action("search")
+            self.assertEqual(
+                desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(first),
+            )
+            desktop._browse_search_action("search_recursive")
+            desktop._browse_search_action("search_next")
+            self.assertEqual(desktop._browse_location, str(nested))
+            self.assertEqual(
+                desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(second),
+            )
+            desktop._browse_search_action("search_next")
+            self.assertEqual(desktop._browse_list.curselection(), ())
+            self.assertEqual(desktop._browse_error_label["text"], "no items found")
+            desktop._browse_search_action("search_wrap")
+            desktop._browse_search_action("search_next")
+            self.assertEqual(desktop._browse_location, str(self.tmp_dir))
+            self.assertEqual(
+                desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(first),
+            )
+            desktop._browse_search_action("search_prev")
+            self.assertEqual(desktop._browse_location, str(nested))
+            self.assertEqual(
+                desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(second),
+            )
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

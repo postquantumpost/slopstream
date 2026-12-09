@@ -650,6 +650,20 @@ class ControlCenter:
         if 0 <= target < len(run):
             self._move_to_run_entry(run, target, 0.0, status, "Playlist navigation")
 
+    def _playlist_navigation_available(self) -> tuple[bool, bool]:
+        status = self._player.status()
+        if not self._playlist_timeline(status)[0]:
+            return False, False
+        run = self._playlist_run()
+        current = len(self._cycle_completed)
+        previous = current - 1
+        next_entry = current + 1
+        while previous >= 0 and run[previous][1] is None:
+            previous -= 1
+        while next_entry < len(run) and run[next_entry][1] is None:
+            next_entry += 1
+        return previous >= 0, next_entry < len(run)
+
     def _navigation_error(self, action: str, message: str) -> None:
         log.warning("%s failed: %s", action, message)
         self._app_message = f"{action} failed: {message}"
@@ -1140,6 +1154,7 @@ class ControlCenter:
             and not self._playlist_contains_media(status.media_path)
         )
         visible, position_base_seconds, duration_seconds = self._playlist_timeline(status)
+        previous_available, next_available = self._playlist_navigation_available()
         status = dataclasses.replace(
             status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path,
             playlist_name=self._playlist_name, playlist_files=self._playlist_files,
@@ -1147,6 +1162,7 @@ class ControlCenter:
             playlist_playback_detached=detached,
             playlist_timeline_visible=visible, playlist_position_base_seconds=position_base_seconds,
             playlist_duration_seconds=duration_seconds,
+            playlist_previous_available=previous_available, playlist_next_available=next_available,
             loop_song=self._loop_song, loop_playlist=self._loop_playlist, random_play=self._random_play,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )

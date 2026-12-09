@@ -65,6 +65,9 @@ WEB_PAGE = """<!DOCTYPE html>
   .browse_entry[aria-selected="true"] { background: var(--button_active_background); }
   #browse_error { overflow-wrap: anywhere; }
   #browse_buttons, #browse_add_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #browse_search { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #browse_search_terms { flex: 1 1 12em; min-width: 0; color: var(--text);
+    background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
   .playlist_slot { display: flex; align-items: center; gap: 8px; }
   .playlist_slot button { min-width: 10em; }
   .playlist_slot .playlist_name { min-width: 0; padding: 0; border: 0; background: none;
@@ -155,6 +158,12 @@ WEB_PAGE = """<!DOCTYPE html>
 <button id="browse_add_current" disabled></button><button id="browse_add_a" disabled></button>
 <button id="browse_add_b" disabled></button><button id="browse_recursive" disabled></button>
 </div>
+<div id="browse_search">
+<input id="browse_search_terms" type="text" aria-label="Search terms">
+<button id="browse_search_start"></button><button id="browse_search_start_recursive"></button>
+<button id="browse_search_next" disabled></button><button id="browse_search_prev" disabled></button>
+<button id="browse_search_wrap" aria-pressed="false"></button>
+</div>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -180,6 +189,9 @@ let browseEntries = [];
 let browseInitialized = false;
 let browseRequest = 0;
 let browseRecursive = false;
+let browseSearchMatches = [];
+let browseSearchIndex = -1;
+let browseSearchWrap = false;
 let playlistListKey = null;
 let playlistFilesKey = null;
 let playlistFileSelected = null;
@@ -664,9 +676,10 @@ function browseButtons() {
     button.disabled = !!closedMessage || (action === "home"
       ? browseLocation === null : !browseSelected || browseSelected.kind !== kind);
   }
-  const addEnabled = !closedMessage && browseLocation !== null
-    && (!browseSelected || browseSelected.name !== ".."
-      && ["directory", "media"].includes(browseSelected.kind));
+  const addEnabled = !closedMessage && (
+    browseLocation !== null && (!browseSelected || ["directory", "media"].includes(browseSelected.kind))
+    || browseLocation === null && browseSelected && browseSelected.kind === "directory"
+  ) && (!browseSelected || browseSelected.name !== "..");
   for (const [id, label] of [
     ["browse_add_current", "add_playlist"], ["browse_add_a", "add_to_playlist_a"],
     ["browse_add_b", "add_to_playlist_b"]
@@ -677,18 +690,34 @@ function browseButtons() {
   }
   const recursive = byId("browse_recursive");
   if (latest) { recursive.textContent = latest.button_labels.browse_recursive; }
-  recursive.disabled = !!closedMessage || browseLocation === null;
+  recursive.disabled = !!closedMessage || browseLocation === null
+    && (!browseSelected || browseSelected.kind !== "directory");
   recursive.classList.toggle("active", browseRecursive);
   recursive.setAttribute("aria-pressed", String(browseRecursive));
+  if (latest) {
+    byId("browse_search_start").textContent = latest.button_labels.browse_search;
+    byId("browse_search_start_recursive").textContent = latest.button_labels.browse_search_recursive;
+    byId("browse_search_next").textContent = latest.button_labels.browse_search_next;
+    byId("browse_search_prev").textContent = latest.button_labels.browse_search_prev;
+    byId("browse_search_wrap").textContent = latest.button_labels.browse_search_wrap;
+  }
+  byId("browse_search_next").disabled = !browseSearchMatches.length || !!closedMessage;
+  byId("browse_search_prev").disabled = !browseSearchMatches.length || !!closedMessage;
+  byId("browse_search_wrap").classList.toggle("active", browseSearchWrap);
+  byId("browse_search_wrap").setAttribute("aria-pressed", String(browseSearchWrap));
 }
 
-async function browseShow(location) {
+async function browseShow(location, preserveSearch = false) {
   const request = ++browseRequest;
   try {
     const response = await fetch("/api/browse" + (location === null ? "" : "?path=" + encodeURIComponent(location)));
     const result = await response.json();
     if (!response.ok) { throw new Error(result.error || response.status); }
     if (request !== browseRequest || closedMessage) { return; }
+    if (!preserveSearch) {
+      browseSearchMatches = [];
+      browseSearchIndex = -1;
+    }
     browseLocation = result.location;
     browseSelected = null;
     browseEntries = result.entries;
@@ -715,6 +744,64 @@ async function browseShow(location) {
         else if (entry.kind === "media" || entry.kind === "playlist") { browseAction(entry.kind); }
       });
       list.appendChild(item);
+    }
+
+    function clearBrowseSelection() {
+      browseSelected = null;
+      selectListItem(byId("browse_list"), null);
+    }
+
+    async function browseSearchMove(direction) {
+      const matches = browseSearchMatches;
+      if (!matches.length) {
+        clearBrowseSelection();
+        byId("browse_error").textContent = "no items found";
+        browseButtons();
+        return;
+      }
+      let target = browseSearchIndex + direction;
+      if (browseSearchWrap) { target = (target + matches.length) % matches.length; }
+      if (target < 0 || target >= matches.length) {
+        clearBrowseSelection();
+        byId("browse_error").textContent = "no items found";
+        return;
+      }
+      const result = matches[target];
+      if (result.location !== browseLocation) { await browseShow(result.location, true); }
+      const list = byId("browse_list");
+      const index = browseEntries.findIndex(entry => entry.path === result.path);
+      if (index < 0) {
+        browseSearchIndex = target;
+        await browseSearchMove(direction);
+        return;
+      }
+      const item = list.children[index];
+      browseSearchIndex = target;
+      browseSelected = result;
+      selectListItem(list, item);
+      item.scrollIntoView({block: "nearest"});
+      byId("browse_error").textContent = "";
+      browseButtons();
+    }
+
+    async function startBrowseSearch(recursive) {
+      const terms = byId("browse_search_terms").value;
+      try {
+        const query = new URLSearchParams({terms, recursive: String(recursive)});
+        if (browseLocation !== null) { query.set("path", browseLocation); }
+        const response = await fetch("/api/browse_search?" + query);
+        const result = await response.json();
+        if (!response.ok) { throw new Error(result.error || response.status); }
+        browseSearchMatches = result.results;
+        browseSearchIndex = -1;
+        await browseSearchMove(1);
+      } catch (error) {
+        browseSearchMatches = [];
+        browseSearchIndex = -1;
+        clearBrowseSelection();
+        byId("browse_error").textContent = "Cannot search: " + error;
+        browseButtons();
+      }
     }
     list.scrollTop = 0;
     list.scrollLeft = 0;
@@ -771,6 +858,14 @@ for (const action of ["home", "select", "media", "playlist"]) {
 for (const action of ["add_current", "add_a", "add_b", "recursive"]) {
   byId("browse_" + action).addEventListener("click", () => browseAction(action));
 }
+byId("browse_search_start").addEventListener("click", () => startBrowseSearch(false));
+byId("browse_search_start_recursive").addEventListener("click", () => startBrowseSearch(true));
+byId("browse_search_next").addEventListener("click", () => browseSearchMove(1));
+byId("browse_search_prev").addEventListener("click", () => browseSearchMove(-1));
+byId("browse_search_wrap").addEventListener("click", () => {
+  browseSearchWrap = !browseSearchWrap;
+  browseButtons();
+});
 
 // Create the buttons for actions inside container, keeping keepFirst children in place.
 function renderButtons(container, actions, labels, onClick, keepFirst) {
@@ -837,6 +932,13 @@ function render(s) {
   renderButtons(navigation, [
     ...s.navigation_controls, "back_10_seconds", "forward_10_seconds"
   ], s.button_labels, perform, 0);
+  for (const button of navigation.children) {
+    if (button.dataset.action === "prev") {
+      button.disabled = !s.playlist_previous_available;
+    } else if (button.dataset.action === "next") {
+      button.disabled = !s.playlist_next_available;
+    }
+  }
   renderButtons(byId("playlist_controls"), s.playlist_slot_add_controls,
     s.button_labels, perform, 1);
   syncAudio(s);

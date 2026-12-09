@@ -50,6 +50,11 @@ BUTTON_LABELS = {
     "browse_media": "\u25b6 open media",
     "browse_playlist": "\u266b open playlist",
     "browse_recursive": "recursive",
+    "browse_search": "search",
+    "browse_search_recursive": "search recursive",
+    "browse_search_next": "next",
+    "browse_search_prev": "prev",
+    "browse_search_wrap": "wrap",
     "add_playlist": "\u2795 add to current playlist",
     "add_to_playlist_a": "add to A playlist",
     "add_to_playlist_b": "add to B playlist",
@@ -137,6 +142,8 @@ class PlayerStatus:
     playlist_revision: str = ""
     playlist_playback_detached: bool = False
     playlist_timeline_visible: bool = False
+    playlist_previous_available: bool = False
+    playlist_next_available: bool = False
     playlist_duration_seconds: float | None = None
     playlist_position_base_seconds: float | None = None
     loop_song: bool = False
@@ -199,6 +206,8 @@ class PlayerStatus:
             "playlist_path": self.playlist_path,
             "playlist_name": self.playlist_name,
             "playlist_playback_active": bool(self.playlist_path and not self.playlist_playback_detached),
+            "playlist_previous_available": self.playlist_previous_available,
+            "playlist_next_available": self.playlist_next_available,
             "playlist_status_text": (f"playing from playlist {self.playlist_name}"
                                      if self.playlist_path and not self.playlist_playback_detached
                                      else "no playlist selected"),

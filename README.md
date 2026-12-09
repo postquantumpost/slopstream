@@ -199,6 +199,11 @@ to deselect it; deselecting a playlist does not change the current playlist.
   `..` enters the parent only when that parent is inside a media directory;
   **home** returns to the initial list.
   Each interface keeps its own browse location when switching tabs.
+  The search line below the browse buttons searches the current list, or all
+  descendants of the current location with **search recursive**. **next** and
+  **prev** move through results; **wrap** continues at the opposite end. A
+  recursive search never leaves its starting root. Search results are selected
+  in place, navigating to their containing directory when needed.
 
 ### Playlist files
 
@@ -277,6 +282,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   toggle the shared playback modes
 - `POST /api/quit_all` - close every interface and exit
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
+- `GET /api/browse_search` - search browse entries with `path`, `terms`, and
+  boolean `recursive` query parameters; the omitted path searches home
 - `POST /api/open_media`, `POST /api/open_playlist` - select a file using a
   JSON body containing an absolute `path`
 - `POST /api/create_playlist` - create from JSON `{"location": "...", "selected": "..."}`

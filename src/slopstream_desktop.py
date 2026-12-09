@@ -391,6 +391,27 @@ class DesktopUI:
             )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._browse_buttons[action] = button
+        browse_search = tk.Frame(browse_page)
+        browse_search.grid(row=5, column=0, sticky="ew", pady=(6, 0))
+        browse_search.columnconfigure(0, weight=1)
+        self._browse_search_entry = tk.Entry(
+            browse_search, background=COLORS["button_background"], foreground=COLORS["text"],
+            insertbackground=COLORS["text"],
+        )
+        self._browse_search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self._browse_search_matches: list[dict[str, str | None]] = []
+        self._browse_search_index = -1
+        self._browse_search_wrap = False
+        for column, action in enumerate(
+            ("search", "search_recursive", "search_next", "search_prev", "search_wrap"), start=1,
+        ):
+            button = tk.Button(
+                browse_search, text=BUTTON_LABELS["browse_" + action],
+                command=lambda name=action: self._browse_search_action(name),
+            )
+            button.grid(row=0, column=column, padx=(0, 6))
+            self._browse_buttons[action] = button
+        self._browse_search_entry.bind("<Return>", lambda _: self._browse_search_action("search"))
         self._browse_show(None)
 
         # The bottom line: the version, then the application-wide status in the space to its right.
@@ -746,7 +767,7 @@ class DesktopUI:
             else:
                 self._control.rename_playlist(Path(selected[0]), name)
 
-    def _browse_show(self, location: str | None) -> None:
+    def _browse_show(self, location: str | None, preserve_search: bool = False) -> None:
         try:
             entries = self._browser.list(location)
         except (OSError, ValueError) as error:
@@ -756,18 +777,23 @@ class DesktopUI:
         self._browse_entries = entries
         self._browse_location_label.configure(text=location if location is not None else "home")
         self._browse_error_label.configure(text="")
+        if not preserve_search:
+            self._browse_search_matches = []
+            self._browse_search_index = -1
         self._browse_list.delete(0, self._tk.END)
         for entry in entries:
             self._browse_list.insert(self._tk.END, entry.name)
         self._browse_selection_changed()
+        self._update_browse_search_buttons()
 
     def _browse_selection_changed(self, _event: object = None) -> None:
         selected = self._browse_list.curselection()
         entry = self._browse_entries[selected[0]] if selected else None
         kind = entry.kind if entry else ""
-        add_enabled = self._browse_location is not None and (
-            entry is None or (entry.name != ".." and kind in ("directory", "media"))
-        )
+        add_enabled = (
+            self._browse_location is not None and (entry is None or kind in ("directory", "media"))
+            or self._browse_location is None and kind == "directory"
+        ) and not (entry and entry.name == "..")
         for action, enabled in (
             ("home", self._browse_location is not None),
             ("select", kind == "directory"),
@@ -776,7 +802,7 @@ class DesktopUI:
             ("add_current", add_enabled),
             ("add_a", add_enabled),
             ("add_b", add_enabled),
-            ("recursive", self._browse_location is not None),
+            ("recursive", self._browse_location is not None or kind == "directory"),
         ):
             self._browse_buttons[action].configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
         self._browse_buttons["recursive"].configure(
@@ -825,6 +851,73 @@ class DesktopUI:
             else:
                 self._control.open_playlist(path)
                 self._select_tab("playlist")
+
+    def _update_browse_search_buttons(self) -> None:
+        active = bool(self._browse_search_matches)
+        self._browse_buttons["search_next"].configure(state=self._tk.NORMAL if active else self._tk.DISABLED)
+        self._browse_buttons["search_prev"].configure(state=self._tk.NORMAL if active else self._tk.DISABLED)
+        self._browse_buttons["search_wrap"].configure(
+            relief=self._tk.SUNKEN if self._browse_search_wrap else self._tk.RAISED,
+            background=COLORS[
+                "button_active_background" if self._browse_search_wrap else "button_background"
+            ],
+        )
+
+    def _browse_search_action(self, action: str) -> None:
+        if action == "search_wrap":
+            self._browse_search_wrap = not self._browse_search_wrap
+            self._update_browse_search_buttons()
+            return
+        if action in ("search", "search_recursive"):
+            try:
+                matches = self._browser.search(
+                    self._browse_location, self._browse_search_entry.get(), action == "search_recursive",
+                )
+            except (OSError, ValueError) as error:
+                self._browse_list.selection_clear(0, self._tk.END)
+                self._browse_search_matches = []
+                self._browse_search_index = -1
+                self._browse_error_label.configure(text=str(error))
+                self._update_browse_search_buttons()
+                return
+            self._browse_search_matches = matches
+            self._browse_search_index = -1
+            self._browse_search_move(1)
+            return
+        self._browse_search_move(1 if action == "search_next" else -1)
+
+    def _browse_search_move(self, direction: int) -> None:
+        matches = self._browse_search_matches
+        if not matches:
+            self._browse_list.selection_clear(0, self._tk.END)
+            self._browse_error_label.configure(text="no items found")
+            self._update_browse_search_buttons()
+            return
+        target = self._browse_search_index + direction
+        if self._browse_search_wrap and matches:
+            target %= len(matches)
+        if not 0 <= target < len(matches):
+            self._browse_list.selection_clear(0, self._tk.END)
+            self._browse_error_label.configure(text="no items found")
+            return
+        result = matches[target]
+        location = result["location"]
+        if location != self._browse_location:
+            self._browse_show(location, preserve_search=True)
+        else:
+            self._browse_list.selection_clear(0, self._tk.END)
+        index = next((i for i, entry in enumerate(self._browse_entries)
+                      if entry.path == result["path"]), None)
+        if index is None:
+            self._browse_search_index = target
+            self._browse_search_move(direction)
+            return
+        self._browse_search_index = target
+        self._browse_list.selection_set(index)
+        self._browse_list.see(index)
+        self._browse_error_label.configure(text="")
+        self._browse_selection_changed()
+        self._update_browse_search_buttons()
 
     def _browse_double_click(self, event: object) -> str | None:
         index = self._browse_list.nearest(event.y)
@@ -958,7 +1051,12 @@ class DesktopUI:
         self._update_playlist_list_buttons()
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
+            enabled = not (
+                action == "prev" and not view["playlist_previous_available"]
+                or action == "next" and not view["playlist_next_available"]
+            )
             button.configure(
+                state=self._tk.NORMAL if enabled else self._tk.DISABLED,
                 relief=self._tk.SUNKEN if active else self._tk.RAISED,
                 background=COLORS["button_active_background" if active else "button_background"],
             )

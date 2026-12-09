@@ -284,6 +284,26 @@ class WebUI:
                         self._send_json(400, {"error": f"cannot browse directory: {error}"})
                         return
                     self._send_json(200, {"location": location, "entries": [entry.to_dict() for entry in entries]})
+                elif urllib.parse.urlsplit(self.path).path == "/api/browse_search":
+                    query = urllib.parse.parse_qs(
+                        urllib.parse.urlsplit(self.path).query, keep_blank_values=True,
+                    )
+                    if (set(query) - {"path", "terms", "recursive"}
+                            or any(len(query.get(name, [])) > 1 for name in ("path", "terms", "recursive"))):
+                        self._send_json(400, {"error": "invalid browse search request"})
+                        return
+                    location = query["path"][0] if "path" in query else None
+                    terms = query.get("terms", [""])[0]
+                    recursive_text = query.get("recursive", ["false"])[0]
+                    if recursive_text not in ("true", "false"):
+                        self._send_json(400, {"error": "recursive must be true or false"})
+                        return
+                    try:
+                        results = web._browser.search(location, terms, recursive_text == "true")
+                    except (OSError, ValueError) as error:
+                        self._send_json(400, {"error": f"cannot search: {error}"})
+                        return
+                    self._send_json(200, {"results": results})
                 elif self.path.startswith("/media/"):
                     self._serve_media()
                 elif self.path == f"/{APP_IMAGE_NAME}":
