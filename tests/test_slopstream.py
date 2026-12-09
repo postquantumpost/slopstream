@@ -1581,6 +1581,31 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 
+    def test_playlist_and_media_timelines_align_for_different_time_widths(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            status = dataclasses.replace(control.status(), state="paused", position_seconds=5,
+                                         playlist_timeline_visible=True, playlist_position_base_seconds=0)
+            for media_duration, playlist_duration in ((9, 90061), (90061, None), (120, 400000000)):
+                desktop._render(dataclasses.replace(status, duration_seconds=media_duration,
+                                                    playlist_duration_seconds=playlist_duration))
+                desktop._root.update_idletasks()
+                media = desktop._timeline_canvas
+                playlist = desktop._playlist_timeline_canvas
+                self.assertEqual(media.winfo_rootx(), playlist.winfo_rootx())
+                self.assertEqual(media.winfo_width(), playlist.winfo_width())
+                self.assertEqual(media.coords(media.find_all()[0]), playlist.coords(playlist.find_all()[0]))
+
+            desktop._render(dataclasses.replace(status, duration_seconds=9, playlist_timeline_visible=False))
+            desktop._root.update_idletasks()
+            self.assertEqual(desktop._timeline_elapsed_width["text"], "09")
+            self.assertEqual(desktop._timeline_duration["text"], "09")
+            self.assertEqual(desktop._timeline_frame.grid_columnconfigure(0)["minsize"], 0)
+            self.assertEqual(desktop._timeline_frame.grid_columnconfigure(2)["minsize"], 0)
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
     def test_timeline_position_duration_and_animation(self):
         control, waiter, desktop = self.make_desktop()
         try:
@@ -1610,9 +1635,14 @@ class DesktopQuitTest(TempDirTestCase):
                 timeline_positions.append(canvas.winfo_x())
             self.assertEqual(len(set(timeline_positions)), 1)
             for duration_seconds, expected_text in ((9, "09"), (59, "59"), (60, "01:00"),
-                                                    (3599, "59:59"), (3600, "01:00:00")):
+                                                    (3599, "59:59"), (3600, "01:00:00"),
+                                                    (86399, "23:59:59"), (86400, "01:00:00:00"),
+                                                    (90061, "01:01:01:01"), (8640000, "100:00:00:00")):
                 desktop._render(dataclasses.replace(status, position_seconds=0, duration_seconds=duration_seconds))
                 self.assertEqual(desktop._timeline_duration["text"], expected_text)
+            desktop._render(dataclasses.replace(status, position_seconds=86401, duration_seconds=90061))
+            self.assertEqual(desktop._timeline_elapsed["text"], "01:00:00:01")
+            self.assertEqual(desktop._timeline_elapsed_width["text"], "01:01:01:01")
             desktop._render(dataclasses.replace(status, duration_seconds=None))
             self.assertEqual(desktop._timeline_duration["text"], "--:--:--")
             self.assertEqual(desktop._timeline_elapsed_width["text"], "--:--:--")

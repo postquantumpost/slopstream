@@ -88,7 +88,7 @@ to deselect it; deselecting a playlist does not change the current playlist.
 - **player**: the application image (`src/slopstream.jpeg`), media name,
   full path, player controls, current playlist line and player status.
   Below the image, a green timeline shows the playback position and duration
-  with leading zero hours and minutes omitted. The elapsed time retains the
+  in days:hours:minutes:seconds, with leading zero components omitted. The elapsed time retains the
   spacing needed for the full duration. If the duration is unknown, it shows `--:--:--`
   and hides the position arrow until the duration is known.
   When playing from a playlist, a darker timeline shows progress through the
@@ -96,6 +96,7 @@ to deselect it; deselecting a playlist does not change the current playlist.
   covers the selected starting entry and remaining entries; when playlist
   looping starts a new cycle, it resets. Durations are measured in the
   background, so the timeline shows unknown values until they can be calculated.
+  When both timelines are shown, their arrows align and their lines have the same length.
   The vertical slider beside the image controls volume independently in each
   browser, initially 100%. The desktop slider is currently display-only.
   The playlist line reflects the selected playlist. If the currently playing playlist entry is

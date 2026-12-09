@@ -183,7 +183,7 @@ class DesktopUI:
             canvas = tk.Canvas(frame, height=36, background=COLORS["background"], highlightthickness=0, borderwidth=0)
             canvas.grid(row=0, column=1, sticky="ew")
             duration_label = tk.Label(frame, foreground=color)
-            duration_label.grid(row=0, column=2, padx=(6, 0))
+            duration_label.grid(row=0, column=2, sticky="w", padx=(6, 0))
             canvas.bind("<Configure>", lambda _: self._draw_timeline())
             return frame, width_label, elapsed_label, canvas, duration_label
 
@@ -398,8 +398,11 @@ class DesktopUI:
         if seconds is None or not math.isfinite(seconds):
             return "--:--:--"
         total_seconds = max(0, int(seconds))
-        hours, remainder_seconds = divmod(total_seconds, 3600)
+        days, remainder_seconds = divmod(total_seconds, 86400)
+        hours, remainder_seconds = divmod(remainder_seconds, 3600)
         minutes, seconds_part = divmod(remainder_seconds, 60)
+        if days:
+            return f"{days:02d}:{hours:02d}:{minutes:02d}:{seconds_part:02d}"
         if hours:
             return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}"
         if minutes:
@@ -420,8 +423,19 @@ class DesktopUI:
                 self._playlist_timeline_elapsed_width, self._playlist_timeline_duration,
                 playlist_position_seconds, status.playlist_duration_seconds, COLORS["playlist_timeline"],
             )
+            left_width = max(label.winfo_reqwidth() for label in (
+                self._timeline_elapsed_width, self._timeline_elapsed,
+                self._playlist_timeline_elapsed_width, self._playlist_timeline_elapsed,
+            )) + 6
+            right_width = max(self._timeline_duration.winfo_reqwidth(),
+                              self._playlist_timeline_duration.winfo_reqwidth()) + 6
+            for frame in (self._timeline_frame, self._playlist_timeline_frame):
+                frame.columnconfigure(0, minsize=left_width)
+                frame.columnconfigure(2, minsize=right_width)
         else:
             self._playlist_timeline_frame.grid_remove()
+            self._timeline_frame.columnconfigure(0, minsize=0)
+            self._timeline_frame.columnconfigure(2, minsize=0)
 
     def _draw_timeline_row(self, canvas: tk.Canvas, elapsed: tk.Label, elapsed_width: tk.Label, duration: tk.Label,
                            position_seconds: float | None, duration_seconds: float | None, color: str) -> None:

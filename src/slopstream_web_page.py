@@ -44,13 +44,15 @@ WEB_PAGE = """<!DOCTYPE html>
   .app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
   #volume { flex: 0 0 52px; height: 100%; min-height: 0; stroke: var(--button_border);
     stroke-width: 2; fill: none; touch-action: none; cursor: pointer; }
-  .timeline { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--timeline); }
+  #timelines { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; column-gap: 6px; }
+  .timeline { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
+    align-items: center; margin-top: 6px; color: var(--timeline); }
   .timeline[hidden] { display: none; }
   #playlist_timeline { color: var(--playlist_timeline); }
   .timeline_elapsed_slot { display: grid; text-align: right; }
   .timeline_elapsed_slot > span { grid-area: 1 / 1; }
   .timeline_elapsed_width { visibility: hidden; }
-  .timeline svg { flex: 1 1 0; min-width: 0; height: 36px; overflow: visible;
+  .timeline svg { width: 100%; min-width: 0; height: 36px; overflow: visible;
     stroke: currentColor; stroke-width: 2; fill: none; }
   /* The bottom line: the version, then the application-wide status in the space to its right. */
   #bottom_line { display: flex; gap: 16px; margin-top: 6px; }
@@ -90,7 +92,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <line id="volume_line"></line><path id="volume_top"></path><path id="volume_bottom"></path>
 <g id="volume_marker"><line x1="34.5" y1="0" x2="18" y2="0"></line>
 <path d="M 25.5 -3 L 18 0 L 25.5 3"></path></g></svg></div>
-<div id="timeline" class="timeline" role="group" aria-label="Playback timeline">
+<div id="timelines"><div id="timeline" class="timeline" role="group" aria-label="Playback timeline">
 <span id="timeline_elapsed_slot" class="timeline_elapsed_slot">
 <span id="timeline_elapsed_width" class="timeline_elapsed_width" aria-hidden="true">--:--:--</span>
 <span id="timeline_elapsed">00</span></span>
@@ -109,7 +111,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <path id="playlist_timeline_right"></path>
 <g id="playlist_timeline_marker"><line x1="0" y1="33.5" x2="0" y2="17"></line>
 <path d="M -3 24.5 L 0 17 L 3 24.5"></path></g></svg>
-<span id="playlist_timeline_duration">--:--:--</span></div>
+<span id="playlist_timeline_duration">--:--:--</span></div></div>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
@@ -181,10 +183,12 @@ let timelineFrame = null;
 function timelineTime(seconds) {
   if (seconds === null || !Number.isFinite(seconds)) { return "--:--:--"; }
   const total = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(total / 3600);
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor(total / 3600) % 24;
   const minutes = Math.floor(total / 60) % 60;
   const remainder = total % 60;
-  const parts = hours ? [hours, minutes, remainder] : minutes ? [minutes, remainder] : [remainder];
+  const parts = days ? [days, hours, minutes, remainder] : hours ? [hours, minutes, remainder]
+    : minutes ? [minutes, remainder] : [remainder];
   return parts.map(part => String(part).padStart(2, "0")).join(":");
 }
 
