@@ -36,6 +36,7 @@ WEB_PAGE = """<!DOCTYPE html>
   button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: var(--button_active_background); }
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
   #player_playlist { margin-top: 10px; overflow-wrap: anywhere; }
+  #player_playlist.active { font-size: 1.4em; font-weight: bold; }
   /* The application image takes the space left over, pushing the lines below to the bottom. */
   #visuals { flex: 1 1 0; min-height: 0; display: flex; }
   .image_area { flex: 1 1 0; min-height: 0; }
@@ -771,6 +772,7 @@ function render(s) {
   byId("media_name").textContent = s.display_media_name;
   byId("media_path").textContent = s.display_media_path;
   byId("player_playlist").textContent = s.playlist_status_text;
+  byId("player_playlist").classList.toggle("active", s.playlist_playback_active);
   byId("version_text").textContent = s.version_text;
   const webUrl = byId("web_url");
   if (webUrl.getAttribute("href") !== s.web_url) {

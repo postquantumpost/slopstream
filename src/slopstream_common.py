@@ -191,6 +191,7 @@ class PlayerStatus:
             "tab_messages": {},
             "playlist_path": self.playlist_path,
             "playlist_name": self.playlist_name,
+            "playlist_playback_active": bool(self.playlist_path and not self.playlist_playback_detached),
             "playlist_status_text": (f"playing from playlist {self.playlist_name}"
                                      if self.playlist_path and not self.playlist_playback_detached
                                      else "no playlist selected"),

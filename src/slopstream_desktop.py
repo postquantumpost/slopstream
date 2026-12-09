@@ -208,7 +208,9 @@ class DesktopUI:
         self._playlist_timeline_frame.grid_remove()
         self._timeline_status = PlayerStatus()
         self._timeline_job: str | None = None
-        self._name_label = tk.Label(player_page, font=name_font, anchor="w", justify="left")
+        self._base_font = base_font
+        self._name_font = name_font
+        self._name_label = tk.Label(player_page, font=self._name_font, anchor="w", justify="left")
         self._name_label.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         self._path_label = tk.Label(player_page, anchor="w", justify="left")
         self._path_label.grid(row=4, column=0, sticky="ew")
@@ -880,7 +882,10 @@ class DesktopUI:
             self._timeline_job = None
         self._name_label.configure(text=view["display_media_name"])
         self._path_label.configure(text=view["display_media_path"])
-        self._player_playlist_label.configure(text=view["playlist_status_text"])
+        self._player_playlist_label.configure(
+            text=view["playlist_status_text"],
+            font=self._name_font if view["playlist_playback_active"] else self._base_font,
+        )
         self._status_label.configure(text=view["status_text"])
         self._app_status_label.configure(text=view["app_status_text"])
         playlist_name = view["playlist_name"] if status.playlist_path else "no list selected"
