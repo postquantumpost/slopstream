@@ -14,8 +14,8 @@ from slopstream_version import __version__
 
 APP_NAME = "slopstream"
 DEFAULT_PORT = 61616
-DEFAULT_WIDTH_PIXELS = 640
-DEFAULT_HEIGHT_PIXELS = 480
+DEFAULT_WIDTH_PIXELS = 1024
+DEFAULT_HEIGHT_PIXELS = 768
 
 # Player controls shown by every user interface, in display order.
 CONTROL_ACTIONS = ("play", "pause", "back_10_seconds", "forward_10_seconds", "stop")
@@ -71,6 +71,7 @@ COLORS = {
     "button_active_background": "#1f4d80",  # the control of the current player state
     "button_border": "#4da6ff",
     "disabled_text": "#2d5a80",
+    "timeline": "#00c853",
 }
 
 STATE_NO_MEDIA = "no media"

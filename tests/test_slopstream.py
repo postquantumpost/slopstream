@@ -1422,6 +1422,48 @@ class DesktopQuitTest(TempDirTestCase):
         desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
 
+    def test_timeline_position_duration_and_animation(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            desktop._root.update_idletasks()
+            status = dataclasses.replace(control.status(), state="paused", position_seconds=3661,
+                                         duration_seconds=7322)
+            desktop._render(status)
+            self.assertEqual(desktop._timeline_elapsed["text"], "01:01:01")
+            self.assertEqual(desktop._timeline_duration["text"], "02:02:02")
+            canvas = desktop._timeline_canvas
+            lines = canvas.find_all()
+            self.assertEqual(len(lines), 5)
+            left, _, right, _ = canvas.coords(lines[0])
+            self.assertAlmostEqual(canvas.coords(lines[3])[0], (left + right) / 2)
+
+            for position_seconds, expected_pixels in ((0, left), (7322, right)):
+                desktop._render(dataclasses.replace(status, position_seconds=position_seconds))
+                self.assertAlmostEqual(canvas.coords(canvas.find_all()[3])[0], expected_pixels)
+            desktop._render(dataclasses.replace(status, duration_seconds=None))
+            self.assertEqual(desktop._timeline_duration["text"], "--:--:--")
+            self.assertEqual(len(canvas.find_all()), 3)
+            playing = dataclasses.replace(status, state="playing", position_seconds=0,
+                                          position_monotonic_seconds=100, duration_seconds=10)
+            with mock.patch("slopstream_common.time.monotonic", return_value=105):
+                desktop._render(playing)
+                self.assertEqual(desktop._timeline_elapsed["text"], "00:00:05")
+                self.assertIsNotNone(desktop._timeline_job)
+                lines = canvas.find_all()
+                left, _, right, _ = canvas.coords(lines[0])
+                self.assertAlmostEqual(canvas.coords(lines[3])[0], (left + right) / 2)
+            desktop._root.after_cancel(desktop._timeline_job)
+            desktop._timeline_job = None
+            with mock.patch("slopstream_common.time.monotonic", return_value=108):
+                desktop._tick_timeline()
+                self.assertEqual(desktop._timeline_elapsed["text"], "00:00:08")
+                self.assertIsNotNone(desktop._timeline_job)
+            desktop._render(status)
+            self.assertIsNone(desktop._timeline_job)
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
     def test_player_toggle_and_seek_buttons(self):
         control, waiter, desktop = self.make_desktop()
         try:
@@ -1967,6 +2009,7 @@ class ConfigTest(TempDirTestCase):
         path.write_text(json.dumps(values), encoding="utf-8")
         before = path.read_bytes()
         self.assertEqual(config.default_port, 61616)
+        self.assertEqual((config.default_width_pixels, config.default_height_pixels), (1024, 768))
 
         with mock.patch.object(slopstream, "DATA_DIR", data_dir), \
              mock.patch.object(slopstream, "ControlCenter") as center, \

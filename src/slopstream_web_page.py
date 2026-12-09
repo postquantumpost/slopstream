@@ -41,6 +41,9 @@ WEB_PAGE = """<!DOCTYPE html>
   /* The application image takes the space left over, pushing the lines below to the bottom. */
   .image_area { flex: 1 1 0; min-height: 0; }
   .app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
+  #timeline { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--timeline); }
+  #timeline svg { flex: 1 1 0; min-width: 0; height: 36px; overflow: visible;
+    stroke: var(--timeline); stroke-width: 2; fill: none; }
   /* The bottom line: the version, then the application-wide status in the space to its right. */
   #bottom_line { display: flex; gap: 16px; margin-top: 6px; }
   #version_text { flex: none; white-space: nowrap; }
@@ -74,6 +77,14 @@ WEB_PAGE = """<!DOCTYPE html>
 <div class="tab_page" id="page_player" data-tab="player">
 <div class="image_area"><img class="app_image" src="/slopstream.jpeg" alt="slopstream"
  onerror="this.hidden = true"></div>
+<div id="timeline" role="group" aria-label="Playback timeline">
+<span id="timeline_elapsed">00:00:00</span>
+<svg id="timeline_svg" aria-hidden="true">
+<line id="timeline_line"></line><path id="timeline_left"></path><path id="timeline_right"></path>
+<g id="timeline_marker"><line x1="0" y1="35" x2="0" y2="13"></line><path d="M -4 23 L 0 13 L 4 23"></path></g>
+</svg>
+<span id="timeline_duration">--:--:--</span>
+</div>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
@@ -139,6 +150,57 @@ let playlistListKey = null;
 let playlistFilesKey = null;
 let playlistFileSelected = null;
 let playlistEdit = null;
+let timelineAnchorMilliseconds = 0;
+let timelineFrame = null;
+
+function timelineTime(seconds) {
+  if (seconds === null || !Number.isFinite(seconds)) { return "--:--:--"; }
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  const remainder = total % 60;
+  return [hours, minutes, remainder].map(part => String(part).padStart(2, "0")).join(":");
+}
+
+function drawTimeline() {
+  if (!latest) { return; }
+  const duration = latest.duration_seconds;
+  const known = duration !== null && Number.isFinite(duration) && duration >= 0;
+  const elapsed = latest.state === "playing"
+    ? (performance.now() - timelineAnchorMilliseconds) / 1000 : 0;
+  const position = Math.max(0, known ? Math.min(duration, latest.position_seconds + elapsed)
+    : latest.position_seconds + elapsed);
+  byId("timeline_elapsed").textContent = timelineTime(position);
+  byId("timeline_duration").textContent = timelineTime(known ? duration : null);
+  byId("timeline").setAttribute("aria-label", "Playback position " + timelineTime(position)
+    + " of " + timelineTime(known ? duration : null));
+  const svg = byId("timeline_svg");
+  const width = svg.clientWidth;
+  if (width <= 0) { return; }
+  const left = 8, right = Math.max(left, width - 8), y = 13;
+  svg.setAttribute("viewBox", `0 0 ${width} 36`);
+  const line = byId("timeline_line");
+  line.setAttribute("x1", left); line.setAttribute("y1", y);
+  line.setAttribute("x2", right); line.setAttribute("y2", y);
+  byId("timeline_left").setAttribute("d", `M ${left + 10} ${y - 4} L ${left} ${y} L ${left + 10} ${y + 4}`);
+  byId("timeline_right").setAttribute("d", `M ${right - 10} ${y - 4} L ${right} ${y} L ${right - 10} ${y + 4}`);
+  const marker = byId("timeline_marker");
+  marker.setAttribute("visibility", known ? "visible" : "hidden");
+  if (known) {
+    const fraction = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
+    marker.setAttribute("transform", `translate(${left + (right - left) * fraction}, 0)`);
+  }
+}
+
+function animateTimeline() {
+  timelineFrame = null;
+  drawTimeline();
+  if (latest && latest.state === "playing" && !closedMessage) {
+    timelineFrame = requestAnimationFrame(animateTimeline);
+  }
+}
+
+new ResizeObserver(drawTimeline).observe(byId("timeline_svg"));
 
 // The player status line inside the player tab, and the application status line at the bottom.
 function renderStatusText() {
@@ -524,6 +586,14 @@ function renderButtons(container, actions, labels, onClick, keepFirst) {
 function render(s) {
   if (closedMessage) { return; }
   latest = s;
+  timelineAnchorMilliseconds = performance.now();
+  drawTimeline();
+  if (s.state === "playing" && timelineFrame === null) {
+    timelineFrame = requestAnimationFrame(animateTimeline);
+  } else if (s.state !== "playing" && timelineFrame !== null) {
+    cancelAnimationFrame(timelineFrame);
+    timelineFrame = null;
+  }
   localAppMessage = "";
   byId("app_name").textContent = s.app_name;
   byId("media_name").textContent = s.display_media_name;
@@ -627,6 +697,10 @@ async function perform(action) {
 function closeInterface(message) {
   if (closedMessage) { return; }
   closedMessage = message;
+  if (timelineFrame !== null) {
+    cancelAnimationFrame(timelineFrame);
+    timelineFrame = null;
+  }
   finishPlaylistEdit(false);
   events.close();
   audio.pause();

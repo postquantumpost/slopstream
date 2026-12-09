@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import signal
 import threading
@@ -20,6 +21,7 @@ from slopstream_common import (
     CONTROL_ACTIONS,
     COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
+    STATE_PLAYING,
     TAB_LABELS,
     TABS,
     TOGGLE_ACTIONS,
@@ -31,6 +33,7 @@ from slopstream_control import ControlCenter
 from slopstream_version import __version__
 
 IMAGE_RESIZE_DELAY_MILLISECONDS = 100  # milliseconds a window size must hold before the image is rescaled
+TIMELINE_UPDATE_MILLISECONDS = 100
 # X11 has three clipboards; the copy button fills every one of them.
 X11_SELECTIONS = ("CLIPBOARD", "PRIMARY", "SECONDARY")
 
@@ -154,13 +157,27 @@ class DesktopUI:
             image_area.bind("<Configure>", lambda event, area=image_area: self._on_image_area_configure(area, event))
 
         player_page = self._tab_pages["player"]
+        timeline = tk.Frame(player_page)
+        timeline.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        timeline.columnconfigure(1, weight=1)
+        self._timeline_elapsed = tk.Label(timeline, foreground=COLORS["timeline"])
+        self._timeline_elapsed.grid(row=0, column=0, padx=(0, 6))
+        self._timeline_canvas = tk.Canvas(
+            timeline, height=36, background=COLORS["background"], highlightthickness=0, borderwidth=0,
+        )
+        self._timeline_canvas.grid(row=0, column=1, sticky="ew")
+        self._timeline_duration = tk.Label(timeline, foreground=COLORS["timeline"])
+        self._timeline_duration.grid(row=0, column=2, padx=(6, 0))
+        self._timeline_status = PlayerStatus()
+        self._timeline_job: str | None = None
+        self._timeline_canvas.bind("<Configure>", lambda _: self._draw_timeline())
         self._name_label = tk.Label(player_page, font=name_font, anchor="w", justify="left")
-        self._name_label.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self._name_label.grid(row=2, column=0, sticky="ew", pady=(8, 0))
         self._path_label = tk.Label(player_page, anchor="w", justify="left")
-        self._path_label.grid(row=2, column=0, sticky="ew")
+        self._path_label.grid(row=3, column=0, sticky="ew")
 
         controls = tk.Frame(player_page)
-        controls.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        controls.grid(row=4, column=0, sticky="w", pady=(10, 0))
         for action in CONTROL_ACTIONS:
             button = tk.Button(
                 controls, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
@@ -173,16 +190,16 @@ class DesktopUI:
         self._add_to_playlist_button.pack(side=tk.LEFT, padx=(0, 6))
 
         toggles = tk.Frame(player_page)
-        toggles.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        toggles.grid(row=5, column=0, sticky="w", pady=(6, 0))
         for action in TOGGLE_ACTIONS:
             button = tk.Button(toggles, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
 
         self._player_playlist_label = tk.Label(player_page, anchor="w", justify="left")
-        self._player_playlist_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        self._player_playlist_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
         self._status_label = tk.Label(player_page, anchor="w", justify="left")
-        self._status_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+        self._status_label.grid(row=7, column=0, sticky="ew", pady=(10, 0))
 
         detail_page = self._tab_pages["playlist"]
         detail_page.rowconfigure(0, weight=0)
@@ -351,6 +368,44 @@ class DesktopUI:
         if self._image_resize_job is not None:
             self._root.after_cancel(self._image_resize_job)
         self._image_resize_job = self._root.after(IMAGE_RESIZE_DELAY_MILLISECONDS, self._show_images)
+
+    @staticmethod
+    def _timeline_time(seconds: float | None) -> str:
+        if seconds is None or not math.isfinite(seconds):
+            return "--:--:--"
+        total_seconds = max(0, int(seconds))
+        hours, remainder_seconds = divmod(total_seconds, 3600)
+        minutes, seconds_part = divmod(remainder_seconds, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}"
+
+    def _draw_timeline(self) -> None:
+        status = self._timeline_status
+        position_seconds = status.current_position_seconds()
+        duration_seconds = status.duration_seconds
+        duration_known = duration_seconds is not None and math.isfinite(duration_seconds) and duration_seconds >= 0
+        self._timeline_elapsed.configure(text=self._timeline_time(position_seconds))
+        self._timeline_duration.configure(text=self._timeline_time(duration_seconds if duration_known else None))
+        canvas = self._timeline_canvas
+        canvas.delete("all")
+        left_pixels, right_pixels, y_pixels = 8, max(8, canvas.winfo_width() - 8), 13
+        color = COLORS["timeline"]
+        canvas.create_line(left_pixels, y_pixels, right_pixels, y_pixels, fill=color, width=2)
+        canvas.create_line(left_pixels + 10, y_pixels - 4, left_pixels, y_pixels,
+                           left_pixels + 10, y_pixels + 4, fill=color, width=2)
+        canvas.create_line(right_pixels - 10, y_pixels - 4, right_pixels, y_pixels,
+                           right_pixels - 10, y_pixels + 4, fill=color, width=2)
+        if duration_known and duration_seconds is not None:
+            fraction = min(1.0, max(0.0, position_seconds / duration_seconds)) if duration_seconds > 0 else 0
+            x_pixels = left_pixels + (right_pixels - left_pixels) * fraction
+            canvas.create_line(x_pixels, 35, x_pixels, y_pixels, fill=color, width=2)
+            canvas.create_line(x_pixels - 4, y_pixels + 10, x_pixels, y_pixels,
+                               x_pixels + 4, y_pixels + 10, fill=color, width=2)
+
+    def _tick_timeline(self) -> None:
+        self._timeline_job = None
+        self._draw_timeline()
+        if self._timeline_status.state == STATE_PLAYING:
+            self._timeline_job = self._root.after(TIMELINE_UPDATE_MILLISECONDS, self._tick_timeline)
 
     def _show_images(self) -> None:
         """Fit the image inside each area, keeping its proportions and never enlarging it."""
@@ -605,6 +660,9 @@ class DesktopUI:
             if self._image_resize_job is not None:
                 self._root.after_cancel(self._image_resize_job)
                 self._image_resize_job = None
+            if self._timeline_job is not None:
+                self._root.after_cancel(self._timeline_job)
+                self._timeline_job = None
             self._root.destroy()
 
     def _on_status(self, status: PlayerStatus) -> None:
@@ -644,6 +702,13 @@ class DesktopUI:
             self._finish_playlist_edit(False)
             self._control.report("Playlist changed; rename canceled")
         view = status.to_dict()
+        self._timeline_status = status
+        self._draw_timeline()
+        if status.state == STATE_PLAYING and self._timeline_job is None:
+            self._timeline_job = self._root.after(TIMELINE_UPDATE_MILLISECONDS, self._tick_timeline)
+        elif status.state != STATE_PLAYING and self._timeline_job is not None:
+            self._root.after_cancel(self._timeline_job)
+            self._timeline_job = None
         self._name_label.configure(text=view["display_media_name"])
         self._path_label.configure(text=view["display_media_path"])
         self._player_playlist_label.configure(text=view["playlist_status_text"])

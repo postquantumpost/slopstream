@@ -40,7 +40,7 @@ time.
   and every `--mediadir DIR` (may be repeated). Duplicate paths are skipped.
   The first media file of the first media directory is opened stopped.
 - Web interface: `http://<host>:61616/` on all network interfaces (`--port` to change).
-- Desktop interface: 640x480 pixels by default (`--size` to change). The web
+- Desktop interface: 1024x768 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
   `--no-web` runs desktop only, and both together just exit.
 - When every interface is closed (desktop window closed and no browser
@@ -57,8 +57,8 @@ both interfaces are disabled. The initial values are:
 ```json
 {
   "default_port": 61616,
-  "default_width_pixels": 640,
-  "default_height_pixels": 480,
+  "default_width_pixels": 1024,
+  "default_height_pixels": 768,
   "media_directories": ["./media"],
   "reconnect_timeout_seconds": 60.0
 }
@@ -70,6 +70,7 @@ is always searched first if present, even if omitted from `media_directories`.
 settings for that run; `--mediadir` adds directories. Command-line options
 never modify the configuration, including when it is first created. Invalid
 or unreadable configuration stops startup with an error.
+Existing configuration files keep their configured window dimensions.
 
 Instances coordinate configuration creation and reads with an advisory lock
 on `slopstream_config.json.lock`; creation uses an atomic rename. Programs
@@ -86,6 +87,9 @@ to deselect it; deselecting a playlist does not change the current playlist.
 
 - **player**: the application image (`src/slopstream.jpeg`), media name,
   full path, player controls, current playlist line and player status.
+  Below the image, a green timeline shows the playback position and duration
+  as hours:minutes:seconds. If the duration is unknown, it shows `--:--:--`
+  and hides the position arrow until the duration is known.
   The playlist line reflects the selected playlist. If the currently playing playlist entry is
   removed, a file outside the current playlist is played from file browse,
   or a playlist that does not contain the playing media is selected, playback
