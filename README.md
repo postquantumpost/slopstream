@@ -155,9 +155,11 @@ to deselect it; deselecting a playlist does not change the current playlist.
   selected entry; with loop playlist on, it starts a new shuffled cycle.
   These modes do not modify playlist files. Removing a playing playlist still
   stops playback after its current item, even if looping is enabled.
-  **add to playlist** appends
+  **add to current playlist** appends
   the current media to the current playlist, creating an `unnamed` playlist
-  when none is selected.
+  when none is selected. **add to A playlist** and **add to B playlist**
+  append to their respective slots, creating an `unnamed` playlist in the
+  chosen slot if it is empty, without changing the current playlist.
 - **playlist**: the current playlist name and a scrollable list of its media
   filenames in order. Click the name to edit it in place; Enter or leaving
   the field saves it, and Escape cancels. Select an entry and press **play**,
@@ -290,8 +292,9 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   `POST /api/randomize_playlist`, `POST /api/randomize_playlist_new` - act
   on the current playlist, supplying its path and status revision; the entry
   actions also require an index. Stale revisions are rejected.
-- `POST /api/add_to_playlist`, `POST /api/refresh_playlists` - add the current
-  media or refresh the available playlist names
+- `POST /api/add_to_playlist`, `POST /api/add_to_playlist_a`,
+  `POST /api/add_to_playlist_b` - add the current media to the chosen slot
+- `POST /api/refresh_playlists` - refresh the available playlist names
 - `GET /slopstream.jpeg` - the application image
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)
 
@@ -380,7 +383,7 @@ queue work, so every interface thread may call them.
 | Group | Methods |
 | --- | --- |
 | player actions | `play()`, `pause()`, `back_10_seconds()`, `forward_10_seconds()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `media_finished(media_id)`, `perform(action)` (controls and toggles by name) |
-| playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
+| playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `add_to_playlist_a()`, `add_to_playlist_b()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |

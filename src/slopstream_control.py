@@ -10,12 +10,13 @@ import random
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Literal
 
 from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
-    CONTROL_ACTIONS, NAVIGATION_ACTIONS, TOGGLE_ACTIONS, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
+    CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, TOGGLE_ACTIONS,
+    STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
 from slopstream_player import MediaPlayer
@@ -237,7 +238,13 @@ class ControlCenter:
         self._commands.put(("playlist_action", "randomize_new" if new_list else "randomize_order", path, revision, -1))
 
     def add_to_playlist(self) -> None:
-        self._commands.put(("add_to_playlist",))
+        self._commands.put(("add_to_playlist", "current"))
+
+    def add_to_playlist_a(self) -> None:
+        self._commands.put(("add_to_playlist", "a"))
+
+    def add_to_playlist_b(self) -> None:
+        self._commands.put(("add_to_playlist", "b"))
 
     def refresh_playlists(self) -> None:
         if self._playlist_store is not None:
@@ -255,7 +262,7 @@ class ControlCenter:
         """Run a player control or toggle by name."""
         if action in TOGGLE_ACTIONS:
             self._commands.put(("toggle", action))
-        elif action not in (*CONTROL_ACTIONS, *NAVIGATION_ACTIONS):
+        elif action not in (*CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS):
             raise ValueError(f"unknown action: {action}")
         else:
             getattr(self, action)()
@@ -378,7 +385,7 @@ class ControlCenter:
                         log.exception("playlist creation callback failed")
             elif kind == "add_to_playlist":
                 if not self._exiting:
-                    self._add_to_playlist()
+                    self._add_to_playlist(command[1])
             elif kind == "rename_playlist":
                 if not self._exiting:
                     self._rename_playlist(command[1], command[2])
@@ -828,7 +835,7 @@ class ControlCenter:
         self._playlist_error_action = ""
         self._refresh_playlists()
 
-    def _add_to_playlist(self) -> None:
+    def _add_to_playlist(self, target: Literal["current", "a", "b"]) -> None:
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
@@ -836,16 +843,19 @@ class ControlCenter:
                 media_path = self._status.media_path
             if not media_path:
                 raise ValueError("no media is open")
-            if self._playlist_path:
+            slot = self._playlist_a if target == "a" else self._playlist_b if target == "b" else None
+            playlist_path = self._playlist_path if target == "current" else slot[0] if slot else ""
+            if playlist_path:
                 old_files = self._playlist_files
                 old_revision = self._playlist_revision
                 data, previous_revision, revision = self._playlist_store.append_snapshot(
-                    Path(self._playlist_path), media_path,
+                    Path(playlist_path), media_path,
                 )
-                self._playlist_name = data["name"]
-                self._playlist_files = tuple(data["files"])
-                self._playlist_revision = revision
-                if self._playing_entry and self._playing_entry[0] == self._playlist_path:
+                if playlist_path == self._playlist_path:
+                    self._playlist_name = data["name"]
+                    self._playlist_files = tuple(data["files"])
+                    self._playlist_revision = revision
+                if self._playing_entry and self._playing_entry[0] == playlist_path == self._playlist_path:
                     if (self._playing_entry[2] == old_files == self._playlist_files[:-1]
                             and self._playing_entry[3] == old_revision == previous_revision):
                         self._playing_entry = (self._playlist_path, self._playing_entry[1],
@@ -860,9 +870,14 @@ class ControlCenter:
                         self._playlist_playback_detached = True
             else:
                 path = self._playlist_store.create("unnamed", media_path)
-                self._playlist_path = str(path)
-                self._playlist_name = "unnamed"
-                self._playlist_files = (media_path,)
+                if target == "current":
+                    self._playlist_path = str(path)
+                    self._playlist_name = "unnamed"
+                    self._playlist_files = (media_path,)
+                elif target == "a":
+                    self._playlist_a = (str(path), "unnamed")
+                else:
+                    self._playlist_b = (str(path), "unnamed")
         except (OSError, ValueError) as error:
             self._playlist_error(error, "add")
             return

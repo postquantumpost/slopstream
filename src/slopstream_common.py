@@ -21,6 +21,7 @@ DEFAULT_HEIGHT_PIXELS = 768
 CONTROL_ACTIONS = ("play", "pause", "back_10_seconds", "forward_10_seconds", "stop")
 TOGGLE_ACTIONS = ("loop_song", "loop_playlist", "random_play")
 NAVIGATION_ACTIONS = ("restart", "prev", "next")
+PLAYLIST_SLOT_ADD_ACTIONS = ("add_to_playlist_a", "add_to_playlist_b")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -46,7 +47,9 @@ BUTTON_LABELS = {
     "browse_media": "\u25b6 open media",
     "browse_playlist": "\u266b open playlist",
     "browse_create": "\u2795 create playlist",
-    "add_playlist": "\u2795 add to playlist",
+    "add_playlist": "\u2795 add to current playlist",
+    "add_to_playlist_a": "add to A playlist",
+    "add_to_playlist_b": "add to B playlist",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -177,6 +180,7 @@ class PlayerStatus:
             "status_text": self.status_text(),
             "controls": list(CONTROL_ACTIONS),
             "navigation_controls": list(NAVIGATION_ACTIONS),
+            "playlist_slot_add_controls": list(PLAYLIST_SLOT_ADD_ACTIONS),
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

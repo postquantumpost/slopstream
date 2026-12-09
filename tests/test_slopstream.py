@@ -1485,6 +1485,70 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(json.loads(moved.read_text(encoding="utf-8"))["extra"], 7)
         self.assertEqual(len(control.status().playlists), 1)
 
+    def test_add_to_playlist_slots_creates_and_appends_without_changing_current(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        control.perform("add_to_playlist_b")
+        waiter.wait_for(lambda s: s.playlist_b is not None)
+        status = control.status()
+        b_path = Path(status.playlist_b[0])
+        self.assertEqual(status.playlist_b[1], "unnamed")
+        self.assertIsNone(status.playlist_a)
+        self.assertEqual(status.playlist_path, "")
+        self.assertEqual(store.read(b_path)["files"], [str(self.media)])
+        control.add_to_playlist_a()
+        waiter.wait_for(lambda s: s.playlist_a is not None)
+        a_path = Path(control.status().playlist_a[0])
+        self.assertNotEqual(a_path, b_path)
+        self.assertEqual(store.read(a_path)["files"], [str(self.media)])
+        current = store.create("Current", str(self.media))
+        control.open_playlist(current)
+        waiter.wait_for(lambda s: s.playlist_path == str(current))
+        control.add_to_playlist_a()
+        control.add_to_playlist_b()
+        control.report("slot adds complete")
+        waiter.wait_for(lambda s: "slot adds complete" in s.app_status)
+        self.assertEqual(store.read(a_path)["files"], [str(self.media)] * 2)
+        self.assertEqual(store.read(b_path)["files"], [str(self.media)] * 2)
+        self.assertEqual(store.read(current)["files"], [str(self.media)])
+        self.assertEqual(control.status().playlist_path, str(current))
+
+    def test_add_to_slot_shared_with_current_keeps_playback_tracking(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        first = store.create("First", str(self.media))
+        second = store.create("Second", str(self.media))
+        control.open_playlist(first)
+        waiter.wait_for(lambda s: s.playlist_path == str(first))
+        control.open_playlist(second)
+        waiter.wait_for(lambda s: s.playlist_path == str(second))
+        control.open_playlist(first)
+        waiter.wait_for(lambda s: s.playlist_path == str(first) and s.playlist_b == (str(first), "First"))
+        control.perform("random_play")
+        control.play_playlist(str(first))
+        waiter.wait_for(lambda s: s.state == "playing" and s.playlist_timeline_visible)
+        control.add_to_playlist_b()
+        waiter.wait_for(lambda s: s.playlist_files == (str(self.media), str(self.media))
+                        and s.playlist_timeline_visible)
+        status = control.status()
+        self.assertEqual(status.playlist_path, str(first))
+        self.assertEqual(status.playlist_a, (str(second), "Second"))
+        self.assertEqual(status.playlist_b, (str(first), "First"))
+        control.perform("next")
+        waiter.wait_for(lambda s: s.media_id > status.media_id and s.state == "playing"
+                        and s.playlist_timeline_visible)
+
+    def test_add_to_missing_slot_playlist_reports_error_without_replacing_slot(self):
+        control, waiter = self.start_control()
+        control.add_to_playlist_a()
+        waiter.wait_for(lambda s: s.playlist_a is not None)
+        slot = control.status().playlist_a
+        Path(slot[0]).unlink()
+        control.add_to_playlist_a()
+        waiter.wait_for(lambda s: "Playlist action failed" in s.app_status)
+        self.assertEqual(control.status().playlist_a, slot)
+        self.assertEqual(list((self.tmp_dir / "app_data").glob("*.playlist.json")), [])
+
     def test_playlist_refresh_updates_ordered_file_snapshot(self):
         control, waiter = self.start_control()
         playlist = self.tmp_dir / "external.playlist.json"
@@ -1518,6 +1582,10 @@ class ControlChainTest(TempDirTestCase):
         control.report("another message")
         control.add_to_playlist()
         waiter.wait_for(lambda s: "no media is open" in s.app_status and "another message" in s.app_status)
+        control.add_to_playlist_a()
+        control.add_to_playlist_b()
+        control.report("another message; slot errors checked")
+        waiter.wait_for(lambda s: "slot errors checked" in s.app_status and "no media is open" in s.app_status)
         self.assertEqual(list(data_dir.glob("*.playlist.json")), [])
         malformed = self.tmp_dir / "broken.playlist.json"
         malformed.write_text("not JSON", encoding="utf-8")
@@ -1687,6 +1755,20 @@ class WebUITest(TempDirTestCase):
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["navigation_controls"], ["restart", "prev", "next"])
+
+    def test_add_to_playlist_slot_api(self):
+        for action in ("add_to_playlist_a", "add_to_playlist_b"):
+            with urllib.request.urlopen(urllib.request.Request(
+                    self.base_url + "/api/" + action, data=b"", method="POST"), timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.playlist_a is not None and s.playlist_b is not None)
+        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            status = json.load(response)
+        self.assertEqual(status["playlist_slot_add_controls"], ["add_to_playlist_a", "add_to_playlist_b"])
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        for slot in ("playlist_a", "playlist_b"):
+            self.assertEqual(store.read(Path(status[slot]["path"]))["files"], [str(self.media)])
+        self.assertEqual(status["playlist_path"], "")
 
     def test_seek_and_playback_toggle_api(self):
         def action(name):
@@ -2301,7 +2383,13 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: s.position_seconds == 10)
             self.assertEqual(control.status().state, "stopped")
             self.assertEqual([button["text"] for button in desktop._buttons["random_play"].master.winfo_children()],
-                             ["loop song", "loop playlist", "random play", "restart", "prev", "next"])
+                             ["loop song", "loop playlist", "random play", "restart", "prev", "next",
+                              "add to A playlist", "add to B playlist"])
+            self.assertIn("add to current playlist", desktop._add_to_playlist_button["text"])
+            desktop._buttons["add_to_playlist_a"].invoke()
+            waiter.wait_for(lambda s: s.playlist_a is not None)
+            desktop._buttons["add_to_playlist_b"].invoke()
+            waiter.wait_for(lambda s: s.playlist_b is not None)
             desktop._buttons["restart"].invoke()
             waiter.wait_for(lambda s: s.position_seconds == 0 and s.seek_revision > 1)
         finally:

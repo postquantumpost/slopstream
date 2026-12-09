@@ -20,6 +20,7 @@ from slopstream_common import (
     COLORS,
     CONTROL_ACTIONS,
     NAVIGATION_ACTIONS,
+    PLAYLIST_SLOT_ADD_ACTIONS,
     COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
     STATE_PLAYING,
@@ -231,7 +232,7 @@ class DesktopUI:
             button = tk.Button(toggles, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
-        for action in NAVIGATION_ACTIONS:
+        for action in (*NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS):
             button = tk.Button(toggles, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
