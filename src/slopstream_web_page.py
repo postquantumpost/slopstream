@@ -42,6 +42,9 @@ WEB_PAGE = """<!DOCTYPE html>
   .image_area { flex: 1 1 0; min-height: 0; }
   .app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
   #timeline { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--timeline); }
+  #timeline_elapsed_slot { display: grid; text-align: right; }
+  #timeline_elapsed_slot > span { grid-area: 1 / 1; }
+  #timeline_elapsed_width { visibility: hidden; }
   #timeline svg { flex: 1 1 0; min-width: 0; height: 36px; overflow: visible;
     stroke: var(--timeline); stroke-width: 2; fill: none; }
   /* The bottom line: the version, then the application-wide status in the space to its right. */
@@ -78,10 +81,12 @@ WEB_PAGE = """<!DOCTYPE html>
 <div class="image_area"><img class="app_image" src="/slopstream.jpeg" alt="slopstream"
  onerror="this.hidden = true"></div>
 <div id="timeline" role="group" aria-label="Playback timeline">
-<span id="timeline_elapsed">00:00:00</span>
+<span id="timeline_elapsed_slot"><span id="timeline_elapsed_width" aria-hidden="true">--:--:--</span>
+<span id="timeline_elapsed">00</span></span>
 <svg id="timeline_svg" aria-hidden="true">
 <line id="timeline_line"></line><path id="timeline_left"></path><path id="timeline_right"></path>
-<g id="timeline_marker"><line x1="0" y1="35" x2="0" y2="13"></line><path d="M -4 23 L 0 13 L 4 23"></path></g>
+<g id="timeline_marker"><line x1="0" y1="33.5" x2="0" y2="17"></line>
+<path d="M -3 24.5 L 0 17 L 3 24.5"></path></g>
 </svg>
 <span id="timeline_duration">--:--:--</span>
 </div>
@@ -159,7 +164,8 @@ function timelineTime(seconds) {
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor(total / 60) % 60;
   const remainder = total % 60;
-  return [hours, minutes, remainder].map(part => String(part).padStart(2, "0")).join(":");
+  const parts = hours ? [hours, minutes, remainder] : minutes ? [minutes, remainder] : [remainder];
+  return parts.map(part => String(part).padStart(2, "0")).join(":");
 }
 
 function drawTimeline() {
@@ -171,9 +177,11 @@ function drawTimeline() {
   const position = Math.max(0, known ? Math.min(duration, latest.position_seconds + elapsed)
     : latest.position_seconds + elapsed);
   byId("timeline_elapsed").textContent = timelineTime(position);
-  byId("timeline_duration").textContent = timelineTime(known ? duration : null);
+  const durationText = timelineTime(known ? duration : null);
+  byId("timeline_duration").textContent = durationText;
+  byId("timeline_elapsed_width").textContent = durationText;
   byId("timeline").setAttribute("aria-label", "Playback position " + timelineTime(position)
-    + " of " + timelineTime(known ? duration : null));
+    + " of " + durationText);
   const svg = byId("timeline_svg");
   const width = svg.clientWidth;
   if (width <= 0) { return; }

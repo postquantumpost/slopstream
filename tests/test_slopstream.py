@@ -1436,18 +1436,33 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(len(lines), 5)
             left, _, right, _ = canvas.coords(lines[0])
             self.assertAlmostEqual(canvas.coords(lines[3])[0], (left + right) / 2)
+            self.assertEqual(canvas.coords(lines[3])[1:], [33.5, (left + right) / 2, 17.0])
+            self.assertEqual(canvas.coords(lines[4])[3], 17.0)
 
             for position_seconds, expected_pixels in ((0, left), (7322, right)):
                 desktop._render(dataclasses.replace(status, position_seconds=position_seconds))
                 self.assertAlmostEqual(canvas.coords(canvas.find_all()[3])[0], expected_pixels)
+            timeline_positions = []
+            for position_seconds, expected_text in ((0, "00"), (61, "01:01"), (3661, "01:01:01")):
+                desktop._render(dataclasses.replace(status, position_seconds=position_seconds))
+                desktop._root.update_idletasks()
+                self.assertEqual(desktop._timeline_elapsed["text"], expected_text)
+                self.assertEqual(desktop._timeline_elapsed_width["text"], "02:02:02")
+                timeline_positions.append(canvas.winfo_x())
+            self.assertEqual(len(set(timeline_positions)), 1)
+            for duration_seconds, expected_text in ((9, "09"), (59, "59"), (60, "01:00"),
+                                                    (3599, "59:59"), (3600, "01:00:00")):
+                desktop._render(dataclasses.replace(status, position_seconds=0, duration_seconds=duration_seconds))
+                self.assertEqual(desktop._timeline_duration["text"], expected_text)
             desktop._render(dataclasses.replace(status, duration_seconds=None))
             self.assertEqual(desktop._timeline_duration["text"], "--:--:--")
+            self.assertEqual(desktop._timeline_elapsed_width["text"], "--:--:--")
             self.assertEqual(len(canvas.find_all()), 3)
             playing = dataclasses.replace(status, state="playing", position_seconds=0,
                                           position_monotonic_seconds=100, duration_seconds=10)
             with mock.patch("slopstream_common.time.monotonic", return_value=105):
                 desktop._render(playing)
-                self.assertEqual(desktop._timeline_elapsed["text"], "00:00:05")
+                self.assertEqual(desktop._timeline_elapsed["text"], "05")
                 self.assertIsNotNone(desktop._timeline_job)
                 lines = canvas.find_all()
                 left, _, right, _ = canvas.coords(lines[0])
@@ -1456,7 +1471,7 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._timeline_job = None
             with mock.patch("slopstream_common.time.monotonic", return_value=108):
                 desktop._tick_timeline()
-                self.assertEqual(desktop._timeline_elapsed["text"], "00:00:08")
+                self.assertEqual(desktop._timeline_elapsed["text"], "08")
                 self.assertIsNotNone(desktop._timeline_job)
             desktop._render(status)
             self.assertIsNone(desktop._timeline_job)

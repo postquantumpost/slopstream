@@ -160,8 +160,10 @@ class DesktopUI:
         timeline = tk.Frame(player_page)
         timeline.grid(row=1, column=0, sticky="ew", pady=(6, 0))
         timeline.columnconfigure(1, weight=1)
-        self._timeline_elapsed = tk.Label(timeline, foreground=COLORS["timeline"])
-        self._timeline_elapsed.grid(row=0, column=0, padx=(0, 6))
+        self._timeline_elapsed_width = tk.Label(timeline, foreground=COLORS["background"])
+        self._timeline_elapsed_width.grid(row=0, column=0, padx=(0, 6))
+        self._timeline_elapsed = tk.Label(timeline, foreground=COLORS["timeline"], anchor="e")
+        self._timeline_elapsed.grid(row=0, column=0, sticky="e", padx=(0, 6))
         self._timeline_canvas = tk.Canvas(
             timeline, height=36, background=COLORS["background"], highlightthickness=0, borderwidth=0,
         )
@@ -376,7 +378,11 @@ class DesktopUI:
         total_seconds = max(0, int(seconds))
         hours, remainder_seconds = divmod(total_seconds, 3600)
         minutes, seconds_part = divmod(remainder_seconds, 60)
-        return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}"
+        if hours:
+            return f"{hours:02d}:{minutes:02d}:{seconds_part:02d}"
+        if minutes:
+            return f"{minutes:02d}:{seconds_part:02d}"
+        return f"{seconds_part:02d}"
 
     def _draw_timeline(self) -> None:
         status = self._timeline_status
@@ -384,7 +390,9 @@ class DesktopUI:
         duration_seconds = status.duration_seconds
         duration_known = duration_seconds is not None and math.isfinite(duration_seconds) and duration_seconds >= 0
         self._timeline_elapsed.configure(text=self._timeline_time(position_seconds))
-        self._timeline_duration.configure(text=self._timeline_time(duration_seconds if duration_known else None))
+        duration_text = self._timeline_time(duration_seconds if duration_known else None)
+        self._timeline_duration.configure(text=duration_text)
+        self._timeline_elapsed_width.configure(text=duration_text)
         canvas = self._timeline_canvas
         canvas.delete("all")
         left_pixels, right_pixels, y_pixels = 8, max(8, canvas.winfo_width() - 8), 13
@@ -397,9 +405,10 @@ class DesktopUI:
         if duration_known and duration_seconds is not None:
             fraction = min(1.0, max(0.0, position_seconds / duration_seconds)) if duration_seconds > 0 else 0
             x_pixels = left_pixels + (right_pixels - left_pixels) * fraction
-            canvas.create_line(x_pixels, 35, x_pixels, y_pixels, fill=color, width=2)
-            canvas.create_line(x_pixels - 4, y_pixels + 10, x_pixels, y_pixels,
-                               x_pixels + 4, y_pixels + 10, fill=color, width=2)
+            tip_pixels = y_pixels + 4
+            canvas.create_line(x_pixels, 33.5, x_pixels, tip_pixels, fill=color, width=2)
+            canvas.create_line(x_pixels - 3, tip_pixels + 7.5, x_pixels, tip_pixels,
+                               x_pixels + 3, tip_pixels + 7.5, fill=color, width=2)
 
     def _tick_timeline(self) -> None:
         self._timeline_job = None

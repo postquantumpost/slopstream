@@ -88,7 +88,8 @@ to deselect it; deselecting a playlist does not change the current playlist.
 - **player**: the application image (`src/slopstream.jpeg`), media name,
   full path, player controls, current playlist line and player status.
   Below the image, a green timeline shows the playback position and duration
-  as hours:minutes:seconds. If the duration is unknown, it shows `--:--:--`
+  with leading zero hours and minutes omitted. The elapsed time retains the
+  spacing needed for the full duration. If the duration is unknown, it shows `--:--:--`
   and hides the position arrow until the duration is known.
   The playlist line reflects the selected playlist. If the currently playing playlist entry is
   removed, a file outside the current playlist is played from file browse,
