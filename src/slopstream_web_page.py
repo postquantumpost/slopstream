@@ -62,7 +62,7 @@ WEB_PAGE = """<!DOCTYPE html>
     background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
   #playlist_list, #playlist_file_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
     border: 1px solid var(--button_border); }
-  #playlist_file_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #playlist_file_actions, #playlist_list_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 </style>
 </head>
 <body>
@@ -97,6 +97,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <div class="playlist_slot"><button disabled>B playlist</button>
 <button class="playlist_name" id="playlist_b_name" disabled>no list selected</button></div>
 <div id="playlist_list" role="listbox" aria-label="Playlists"></div>
+<div id="playlist_list_actions">
+<button id="play_playlist" disabled></button><button id="remove_playlist" disabled></button>
+</div>
 </div>
 <div class="tab_page" id="page_file_browse" data-tab="file_browse" hidden>
 <div id="browse_location"></div>
@@ -213,6 +216,16 @@ function toggleListItem(list, item) {
   return selected;
 }
 
+function selectedPlaylistPath() {
+  const selected = byId("playlist_list").querySelector('[aria-selected="true"]');
+  return selected ? selected.dataset.path : (latest ? latest.playlist_path : "");
+}
+
+function updatePlaylistListButtons() {
+  const enabled = !!selectedPlaylistPath() && !closedMessage;
+  for (const action of ["play_playlist", "remove_playlist"]) { byId(action).disabled = !enabled; }
+}
+
 function renderPlaylists(s) {
   const current = s.playlist_path ? {path: s.playlist_path, name: s.playlist_name} : null;
   for (const [id, slot] of [["current_playlist_name", current], ["playlist_detail_name", current],
@@ -229,6 +242,9 @@ function renderPlaylists(s) {
     button.dataset.name = slot ? slot.name : "";
   }
   for (const action of ["play_entry", "remove_entry", "randomize_order", "randomize_new"]) {
+    byId(action).textContent = s.button_labels[action];
+  }
+  for (const action of ["play_playlist", "remove_playlist"]) {
     byId(action).textContent = s.button_labels[action];
   }
   byId("randomize_order").disabled = !s.playlist_path;
@@ -262,7 +278,7 @@ function renderPlaylists(s) {
   }
   byId("remove_entry").disabled = playlistFileSelected === null;
   const key = JSON.stringify(s.playlists);
-  if (key === playlistListKey) { return; }
+  if (key === playlistListKey) { updatePlaylistListButtons(); return; }
   playlistListKey = key;
   const list = byId("playlist_list");
   list.replaceChildren();
@@ -276,9 +292,12 @@ function renderPlaylists(s) {
     item.className = "browse_entry";
     item.setAttribute("role", "option");
     item.setAttribute("aria-selected", "false");
+    item.dataset.path = playlist.path;
     item.textContent = playlist.name;
     item.addEventListener("click", async () => {
-      if (!toggleListItem(list, item)) { return; }
+      const selected = toggleListItem(list, item);
+      updatePlaylistListButtons();
+      if (!selected) { return; }
       try {
         const response = await fetch("/api/open_playlist", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -293,10 +312,28 @@ function renderPlaylists(s) {
     });
     list.appendChild(item);
   }
+  updatePlaylistListButtons();
 }
 byId("current_playlist").addEventListener("click", () => perform("refresh_playlists"));
 byId("current_playlist_detail").addEventListener("click", () => perform("refresh_playlists"));
 byId("add_playlist").addEventListener("click", () => perform("add_to_playlist"));
+for (const action of ["play_playlist", "remove_playlist"]) {
+  byId(action).addEventListener("click", async () => {
+    const path = selectedPlaylistPath();
+    if (!path || closedMessage) { return; }
+    try {
+      const response = await fetch("/api/" + action, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({path})
+      });
+      const result = await response.json();
+      if (!response.ok) { throw new Error(result.error || response.status); }
+      if (action === "play_playlist" && !closedMessage) { selectTab("player"); }
+    } catch (error) {
+      localAppMessage = "Playlist action failed: " + error;
+      renderStatusText();
+    }
+  });
+}
 async function playlistFileAction(action, index) {
   if (!latest || !latest.playlist_path || closedMessage) { return; }
   const endpoints = {

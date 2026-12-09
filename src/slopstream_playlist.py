@@ -112,6 +112,13 @@ class PlaylistStore:
             self._write_unlocked(path, data)
             return data, self._revision_unlocked(path, data)
 
+    def remove(self, path: Path) -> None:
+        path = path.resolve(strict=True)
+        with locked_file(path.parent / "playlists"):
+            with locked_file(path):
+                self._read_unlocked(path)
+                path.unlink()
+
     def shuffle(self, path: Path, revision: str) -> tuple[dict, str, list[int]]:
         path = path.resolve(strict=True)
         with locked_file(path):

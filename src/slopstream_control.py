@@ -159,6 +159,12 @@ class ControlCenter:
     def open_playlist(self, path: Path) -> None:
         self._commands.put(("playlist", str(path)))
 
+    def play_playlist(self, path: str) -> None:
+        self._commands.put(("play_playlist", path))
+
+    def remove_playlist(self, path: str) -> None:
+        self._commands.put(("remove_playlist", path))
+
     def create_playlist(self, source: Path, on_complete: Callable[[str], None] | None = None) -> None:
         """Create a playlist; on_complete receives an empty string on success or an error message."""
         self._commands.put(("create_playlist", str(source), on_complete))
@@ -251,6 +257,12 @@ class ControlCenter:
             elif kind == "playlist":
                 if not self._exiting:
                     self._open_playlist(Path(command[1]))
+            elif kind == "play_playlist":
+                if not self._exiting:
+                    self._play_playlist(command[1])
+            elif kind == "remove_playlist":
+                if not self._exiting:
+                    self._remove_playlist(command[1])
             elif kind == "create_playlist":
                 error = "application is exiting" if self._exiting else self._create_playlist(Path(command[1]))
                 if command[2] is not None:
@@ -331,6 +343,56 @@ class ControlCenter:
         if not self._open_playlist(path):
             return self._playlist_error_message
         return ""
+
+    def _known_playlist(self, path: str) -> bool:
+        return bool(path) and (path == self._playlist_path or any(entry[1] == path for entry in self._playlists))
+
+    def _play_playlist(self, path: str) -> None:
+        if not self._known_playlist(path):
+            self._playlist_error(ValueError("playlist is no longer available"), "play_playlist")
+            return
+        if path != self._playlist_path and not self._open_playlist(Path(path)):
+            return
+        if not self._playlist_files:
+            self._playlist_error(ValueError("playlist is empty"), "play_playlist")
+            return
+        self._playlist_action("play_entry", self._playlist_path, self._playlist_revision, 0)
+
+    def _remove_playlist(self, path: str) -> None:
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            if not self._known_playlist(path):
+                raise ValueError("playlist is no longer available")
+            current = (self._playlist_path, self._playlist_name) if self._playlist_path else None
+            slots = [slot for slot in (current, self._playlist_a, self._playlist_b) if slot and slot[0] != path]
+            promoted = None
+            if current and current[0] == path and slots:
+                promoted = self._playlist_store.read_snapshot(Path(slots[0][0]))
+            self._playlist_store.remove(Path(path))
+            if current and current[0] == path:
+                if promoted is not None:
+                    data, self._playlist_revision = promoted
+                    self._playlist_path = slots[0][0]
+                    self._playlist_name = data["name"]
+                    self._playlist_files = tuple(data["files"])
+                else:
+                    self._playlist_path = self._playlist_name = self._playlist_revision = ""
+                    self._playlist_files = ()
+            self._playlist_a = slots[1] if len(slots) > 1 else None
+            self._playlist_b = slots[2] if len(slots) > 2 else None
+            if self._playing_entry and self._playing_entry[0] == path:
+                self._playing_entry = None
+                self._playlist_playback_detached = True
+                self._playlist_advance_enabled = False
+                self._playlist_resume_pending = False
+            self._playlists = tuple(entry for entry in self._playlists if entry[1] != path)
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "remove_playlist")
+            return
+        self._playlist_error_message = ""
+        self._playlist_error_action = ""
+        self._refresh_playlists()
 
     def _rename_playlist(self, path: str, name: str) -> None:
         try:

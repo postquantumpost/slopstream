@@ -112,7 +112,14 @@ to deselect it; deselecting a playlist does not change the current playlist.
   Selecting a list entry or opening a playlist through file browse makes it
   current, moving the previous current playlist to A and A to B. Selecting the
   same current playlist does not shift the slots; selecting A or B may create
-  duplicate slots. The A and B buttons are not implemented yet.
+  duplicate slots. **play** starts the selected playlist (or the current one
+  when nothing is selected) from its first entry and switches to the player.
+  **remove playlist** deletes the selected playlist file, or the current one
+  if nothing is selected, without deleting media. All occurrences of the
+  removed playlist are cleared from the slots and remaining slots move up.
+  Playback from a removed playlist finishes the current media, then stops.
+  Both buttons are disabled when no playlist is selected or current.
+  The A and B buttons are not implemented yet.
 - **file browse**: a scrollable file and directory picker. Home lists media
   directories, the application's working directory, and the user's home
   directory. Select an entry, then use **select** to enter a directory,
@@ -159,7 +166,7 @@ Each UTF-8 JSON playlist is an object containing a `name` and an ordered
 Object key order is not significant. Files are appended in the order added;
 other object fields are preserved. Playlist reads and updates use a per-file
 advisory sidecar lock (`<playlist filename>.lock`) and atomic replacement;
-creation also uses `data/playlists.lock` to prevent filename collisions.
+creation and deletion also use a `playlists.lock` in the playlist's directory.
 Other programs modifying playlists must use the same locks.
 
 The web server has no authentication and listens on all network interfaces.
@@ -205,6 +212,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   30 seconds; a timed-out creation may still complete.
 - `POST /api/rename_playlist` - rename a playlist currently in a slot using
   JSON `{"path": "...", "name": "..."}`
+- `POST /api/play_playlist`, `POST /api/remove_playlist` - queue playback or
+  deletion of an available playlist using JSON `{"path": "..."}`
 - `POST /api/play_playlist_entry`, `POST /api/remove_playlist_entry`,
   `POST /api/randomize_playlist`, `POST /api/randomize_playlist_new` - act
   on the current playlist, supplying its path and status revision; the entry
@@ -294,7 +303,7 @@ queue work, so every interface thread may call them.
 | Group | Methods |
 | --- | --- |
 | player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `media_finished(media_id)`, `perform(action)` (by name) |
-| playlist actions | `open_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
+| playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |

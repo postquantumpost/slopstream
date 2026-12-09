@@ -256,6 +256,14 @@ class DesktopUI:
         self._playlist_entries: tuple[tuple[str, str], ...] | None = None
         self._playlist_list.bind("<<ListboxSelect>>", self._playlist_selected)
         self._playlist_list.bind("<Button-1>", self._toggle_selected_list_item)
+        playlist_actions = tk.Frame(playlist_page)
+        playlist_actions.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._playlist_list_buttons: dict[str, object] = {}
+        for action in ("play_playlist", "remove_playlist"):
+            button = tk.Button(playlist_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
+                               command=lambda a=action: self._playlist_list_action(a))
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._playlist_list_buttons[action] = button
 
         browse_page = self._tab_pages["file_browse"]
         self._browse_location: str | None = None
@@ -383,6 +391,27 @@ class DesktopUI:
         selected = self._playlist_list.curselection()
         if selected and self._playlist_entries:
             self._control.open_playlist(Path(self._playlist_entries[selected[0]][1]))
+        self._update_playlist_list_buttons()
+
+    def _update_playlist_list_buttons(self) -> None:
+        selected = self._playlist_list.curselection()
+        has_selection = bool(selected and self._playlist_entries and selected[0] < len(self._playlist_entries))
+        enabled = has_selection or bool(self._control.status().playlist_path)
+        for button in self._playlist_list_buttons.values():
+            button.configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
+
+    def _playlist_list_action(self, action: str) -> None:
+        selected = self._playlist_list.curselection()
+        path = (self._playlist_entries[selected[0]][1]
+                if selected and self._playlist_entries and selected[0] < len(self._playlist_entries)
+                else self._control.status().playlist_path)
+        if not path:
+            return
+        if action == "play_playlist":
+            self._control.play_playlist(path)
+            self._select_tab("player")
+        elif action == "remove_playlist":
+            self._control.remove_playlist(path)
 
     def _playlist_file_selected(self, _event: object = None) -> None:
         selected = bool(self._playlist_file_list.curselection())
@@ -642,6 +671,7 @@ class DesktopUI:
                 self._playlist_list.insert(self._tk.END, name)
             if not entries:
                 self._playlist_list.insert(self._tk.END, "no playlists")
+        self._update_playlist_list_buttons()
         for action, button in self._buttons.items():
             active = action == view["active_control"]
             button.configure(

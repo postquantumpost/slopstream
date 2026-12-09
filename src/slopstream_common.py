@@ -38,6 +38,8 @@ BUTTON_LABELS = {
     "browse_create": "\u2795 create playlist",
     "add_playlist": "\u2795 add to playlist",
     "play_entry": "\u25b6 play",
+    "play_playlist": "\u25b6 play",
+    "remove_playlist": "\u2715 remove playlist",
     "remove_entry": "\u2715 remove entry",
     "randomize_order": "\u21c4 randomize",
     "randomize_new": "\u21c4 randomize to new list",

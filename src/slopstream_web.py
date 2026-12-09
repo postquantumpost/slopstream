@@ -365,6 +365,20 @@ class WebUI:
                     web._control.rename_playlist(Path(value["path"]), value["name"])
                     self._send_json(202, {"accepted": "rename_playlist"})
                     return
+                if self.path in ("/api/play_playlist", "/api/remove_playlist"):
+                    try:
+                        value = json.loads(body)
+                        if not isinstance(value, dict) or not isinstance(value.get("path"), str) or not value["path"]:
+                            raise ValueError("expected a playlist path")
+                    except (ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    if self.path == "/api/play_playlist":
+                        web._control.play_playlist(value["path"])
+                    else:
+                        web._control.remove_playlist(value["path"])
+                    self._send_json(202, {"accepted": self.path.removeprefix("/api/")})
+                    return
                 playlist_actions = {
                     "/api/play_playlist_entry": "play_entry",
                     "/api/remove_playlist_entry": "remove_entry",
