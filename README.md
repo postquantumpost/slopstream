@@ -81,21 +81,28 @@ Both interfaces show the same lines: application name with the web address,
 copy, quit and quit all at its right; then the tabs and an outlined panel with
 the selected tab; then the bottom line with the version and, in the space to
 its right, the application status line. Each interface picks its own tab.
+In the playlist, playlists, and file browse lists, click a selected item again
+to deselect it; deselecting a playlist does not change the current playlist.
 
 - **player**: the application image (`src/slopstream.jpeg`), media name,
   full path, player controls, current playlist line and player status.
-  The playlist line reflects the selected playlist; it does not imply
-  automatic playlist playback. If the currently playing playlist entry is
-  removed, or a file outside the current playlist is played from file browse,
-  playback continues and the line says "no playlist selected". The current
-  playlist remains selected in the playlist tabs.
+  The playlist line reflects the selected playlist. If the currently playing playlist entry is
+  removed, a file outside the current playlist is played from file browse,
+  or a playlist that does not contain the playing media is selected, playback
+  continues and the line says "no playlist selected". The current playlist
+  remains selected in the playlist tabs.
   **add to playlist** appends
   the current media to the current playlist, creating an `unnamed` playlist
   when none is selected.
 - **playlist**: the current playlist name and a scrollable list of its media
   filenames in order. Click the name to edit it in place; Enter or leaving
-  the field saves it, and Escape cancels. Double-click a media filename to
-  play it. Select an entry to remove it from the playlist without deleting the
+  the field saves it, and Escape cancels. Select an entry and press **play**,
+  or double-click it, to play from that entry through the end of the playlist.
+  With nothing selected, **play** starts at the first entry. Playback stops at
+  the end of the list or if a subsequent entry is unavailable or has changed.
+  When the duration is unknown, the desktop player or a browser playing the
+  media reports its end before the next entry can start.
+  Select an entry to remove it from the playlist without deleting the
   media file. Randomize can shuffle the current list in place or create a
   shuffled `unnamed` playlist in slot A, moving the previous A to B.
   Shuffles use the operating system's cryptographic random source; a shuffle
@@ -111,6 +118,13 @@ its right, the application status line. Each interface picks its own tab.
   directory. Select an entry, then use **select** to enter a directory,
   **open media** to play a media file, or **open playlist** to select a
   `.playlist.json` file. Double-clicking an entry performs the same action.
+  **create playlist** creates a current `unnamed` playlist: at home it uses
+  the first listed directory; inside a directory it uses the selected
+  directory, media file, or playlist, or the open directory if nothing is
+  selected. Directory playlists include only directly contained media files,
+  sorted by name. A selected playlist is copied in its existing order.
+  The previous current playlist moves to A and the previous A moves to B.
+  Once creation succeeds, the requesting interface switches to the playlist tab.
   `..` enters the parent only when that parent is inside a media directory;
   **home** returns to the initial list.
   Each interface keeps its own browse location when switching tabs.
@@ -186,6 +200,9 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
 - `POST /api/open_media`, `POST /api/open_playlist` - select a file using a
   JSON body containing an absolute `path`
+- `POST /api/create_playlist` - create from JSON `{"location": "...", "selected": "..."}`
+  (either value may be `null`). Responds after creation, or times out after
+  30 seconds; a timed-out creation may still complete.
 - `POST /api/rename_playlist` - rename a playlist currently in a slot using
   JSON `{"path": "...", "name": "..."}`
 - `POST /api/play_playlist_entry`, `POST /api/remove_playlist_entry`,
@@ -232,7 +249,8 @@ application. The source is in `src/`, one module per thread or job:
 
 **`PlayerStatus`** (`slopstream_common`) is the immutable snapshot that travels
 up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
-`paused`), `media_name`, `media_path`, `media_id`, `message`,
+`paused`), `media_name`, `media_path`, `media_id`, `playback_request_id`
+(used to identify playlist playback requests), `message`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
 `web_url`, `app_status` (the application status line), `playlist_path`,
 `playlist_name`, `playlist_files` (ordered full paths), `playlist_revision`
@@ -275,8 +293,8 @@ queue work, so every interface thread may call them.
 
 | Group | Methods |
 | --- | --- |
-| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `perform(action)` (by name) |
-| playlist actions | `open_playlist(path)`, `rename_playlist(path, name)`, `add_to_playlist()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
+| player actions | `play()`, `pause()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `media_finished(media_id)`, `perform(action)` (by name) |
+| playlist actions | `open_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |
@@ -285,6 +303,8 @@ queue work, so every interface thread may call them.
 `report(message)` puts a message on the application status line of every
 interface. Status listeners and exit listeners are called on the control
 thread and must not block.
+The optional `create_playlist` completion callback also runs on the control
+thread and receives an empty string on success or an error message on failure.
 
 **`DesktopUI(control, width_pixels, height_pixels)`** (`slopstream_desktop`)
 must be created and run on the main thread. `run()` shows the window until it

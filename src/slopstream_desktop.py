@@ -52,6 +52,7 @@ class DesktopUI:
         self._control = control
         self._browser = browser if browser is not None else FileBrowser([])
         self._quit_requested = threading.Event()
+        self._playlist_created = threading.Event()
         self._root = tk.Tk(className=APP_NAME)
         self._root.title(APP_NAME)
         self._root.geometry(f"{width_pixels}x{height_pixels}")
@@ -203,11 +204,12 @@ class DesktopUI:
         self._playlist_file_list.configure(yscrollcommand=detail_scroll.set)
         self._playlist_files_key: tuple[str, tuple[str, ...], str] | None = None
         self._playlist_file_list.bind("<<ListboxSelect>>", self._playlist_file_selected)
+        self._playlist_file_list.bind("<Button-1>", self._toggle_selected_list_item)
         self._playlist_file_list.bind("<Double-Button-1>", self._playlist_file_double_click)
         detail_actions = tk.Frame(detail_page)
         detail_actions.grid(row=2, column=0, sticky="w", pady=(6, 0))
         self._playlist_detail_buttons: dict[str, object] = {}
-        for action in ("remove_entry", "randomize_order", "randomize_new"):
+        for action in ("play_entry", "remove_entry", "randomize_order", "randomize_new"):
             button = tk.Button(detail_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_file_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
@@ -253,6 +255,7 @@ class DesktopUI:
         self._playlist_list.configure(yscrollcommand=playlist_scroll.set)
         self._playlist_entries: tuple[tuple[str, str], ...] | None = None
         self._playlist_list.bind("<<ListboxSelect>>", self._playlist_selected)
+        self._playlist_list.bind("<Button-1>", self._toggle_selected_list_item)
 
         browse_page = self._tab_pages["file_browse"]
         self._browse_location: str | None = None
@@ -276,13 +279,14 @@ class DesktopUI:
         horizontal_scroll.grid(row=1, column=0, sticky="ew")
         self._browse_list.configure(yscrollcommand=vertical_scroll.set, xscrollcommand=horizontal_scroll.set)
         self._browse_list.bind("<<ListboxSelect>>", self._browse_selection_changed)
+        self._browse_list.bind("<Button-1>", self._toggle_selected_list_item)
         self._browse_list.bind("<Double-Button-1>", self._browse_double_click)
         self._browse_error_label = tk.Label(browse_page, anchor="w", justify="left")
         self._browse_error_label.grid(row=2, column=0, sticky="ew")
         browse_buttons = tk.Frame(browse_page)
         browse_buttons.grid(row=3, column=0, sticky="w", pady=(6, 0))
         self._browse_buttons: dict[str, object] = {}
-        for action in ("home", "select", "media", "playlist"):
+        for action in ("home", "select", "media", "playlist", "create"):
             button = tk.Button(
                 browse_buttons, text=BUTTON_LABELS["browse_" + action],
                 command=lambda name=action: self._browse_action(name),
@@ -365,6 +369,16 @@ class DesktopUI:
                 background=COLORS["button_active_background" if selected else "button_background"],
             )
 
+    def _toggle_selected_list_item(self, event: object) -> str | None:
+        listbox = event.widget
+        index = listbox.nearest(event.y)
+        bounds = listbox.bbox(index)
+        if index in listbox.curselection() and bounds and bounds[1] <= event.y < bounds[1] + bounds[3]:
+            listbox.selection_clear(index)
+            listbox.event_generate("<<ListboxSelect>>")
+            return "break"
+        return None
+
     def _playlist_selected(self, _event: object) -> None:
         selected = self._playlist_list.curselection()
         if selected and self._playlist_entries:
@@ -376,7 +390,7 @@ class DesktopUI:
             state=self._tk.NORMAL if selected else self._tk.DISABLED,
         )
 
-    def _playlist_file_double_click(self, event: object) -> None:
+    def _playlist_file_double_click(self, event: object) -> str | None:
         index = self._playlist_file_list.nearest(event.y)
         bounds = self._playlist_file_list.bbox(index)
         if bounds is None or not bounds[1] <= event.y < bounds[1] + bounds[3]:
@@ -385,6 +399,7 @@ class DesktopUI:
         self._playlist_file_list.selection_set(index)
         self._playlist_file_selected()
         self._playlist_file_action("play_entry")
+        return "break"
 
     def _playlist_file_action(self, action: str) -> None:
         if not self._playlist_files_key or not self._playlist_files_key[0]:
@@ -392,10 +407,10 @@ class DesktopUI:
         path, _, revision = self._playlist_files_key
         if action in ("play_entry", "remove_entry"):
             selected = self._playlist_file_list.curselection()
-            if not selected:
+            if not selected and (action == "remove_entry" or not self._playlist_files_key[1]):
                 return
             if action == "play_entry":
-                self._control.play_playlist_entry(path, revision, selected[0])
+                self._control.play_playlist_entry(path, revision, selected[0] if selected else 0)
                 self._select_tab("player")
             else:
                 self._control.remove_playlist_entry(path, revision, selected[0])
@@ -471,6 +486,9 @@ class DesktopUI:
             ("select", kind == "directory"),
             ("media", kind == "media"),
             ("playlist", kind == "playlist"),
+            ("create", (any(entry.kind == "directory" for entry in self._browse_entries)
+                        if self._browse_location is None
+                        else not selected or kind in ("directory", "media", "playlist"))),
         ):
             self._browse_buttons[action].configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
 
@@ -479,6 +497,17 @@ class DesktopUI:
             self._browse_show(None)
             return
         selected = self._browse_list.curselection()
+        if action == "create":
+            try:
+                path = self._browser.playlist_source(
+                    self._browse_location, self._browse_entries[selected[0]].path if selected else None
+                )
+            except (OSError, ValueError) as error:
+                self._browse_error_label.configure(text=f"Cannot create playlist: {error}")
+                return
+            self._browse_error_label.configure(text="")
+            self._control.create_playlist(path, self._on_playlist_created)
+            return
         if not selected:
             return
         entry = self._browse_entries[selected[0]]
@@ -497,15 +526,18 @@ class DesktopUI:
                 self._control.open_playlist(path)
                 self._select_tab("playlist")
 
-    def _browse_double_click(self, event: object) -> None:
-        selected = self._browse_list.curselection()
-        if selected:
-            bounds = self._browse_list.bbox(selected[0])
-            if bounds is None or not bounds[1] <= event.y < bounds[1] + bounds[3]:
-                return
-            kind = self._browse_entries[selected[0]].kind
-            if kind in ("directory", "media", "playlist"):
-                self._browse_action("select" if kind == "directory" else kind)
+    def _browse_double_click(self, event: object) -> str | None:
+        index = self._browse_list.nearest(event.y)
+        bounds = self._browse_list.bbox(index)
+        if bounds is None or not bounds[1] <= event.y < bounds[1] + bounds[3]:
+            return None
+        self._browse_list.selection_clear(0, self._tk.END)
+        self._browse_list.selection_set(index)
+        self._browse_selection_changed()
+        kind = self._browse_entries[index].kind
+        if kind in ("directory", "media", "playlist"):
+            self._browse_action("select" if kind == "directory" else kind)
+        return "break"
 
     def request_quit(self) -> None:
         """Thread-safe request to close the window."""
@@ -541,6 +573,11 @@ class DesktopUI:
     def _on_status(self, status: PlayerStatus) -> None:
         self._wake()
 
+    def _on_playlist_created(self, error: str) -> None:
+        if not error:
+            self._playlist_created.set()
+            self._wake()
+
     def _wake(self) -> None:
         with self._wake_lock:
             if self._wake_write is None:
@@ -559,6 +596,9 @@ class DesktopUI:
         if self._quit_requested.is_set():
             self._root.quit()
             return
+        if self._playlist_created.is_set():
+            self._playlist_created.clear()
+            self._select_tab("playlist")
         self._render(self._control.status())
 
     def _render(self, status: PlayerStatus) -> None:
@@ -587,6 +627,9 @@ class DesktopUI:
             for name in view["playlist_file_names"]:
                 self._playlist_file_list.insert(self._tk.END, name)
         self._playlist_file_selected()
+        self._playlist_detail_buttons["play_entry"].configure(
+            state=self._tk.NORMAL if status.playlist_path and status.playlist_files else self._tk.DISABLED,
+        )
         for action in ("randomize_order", "randomize_new"):
             self._playlist_detail_buttons[action].configure(
                 state=self._tk.NORMAL if status.playlist_path else self._tk.DISABLED,

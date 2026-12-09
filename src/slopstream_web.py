@@ -32,6 +32,7 @@ SSE_KEEPALIVE_SECONDS = 15.0  # seconds between keepalive comments on idle event
 SSE_CLIENT_QUEUE_SIZE = 32  # pending status messages per web client before dropping old ones
 MEDIA_CHUNK_BYTES = 64 * 1024  # bytes per write when sending a media file to a browser
 CLOSE_TIMEOUT_SECONDS = 2.0  # seconds to wait for event streams to deliver their close event
+CREATE_PLAYLIST_TIMEOUT_SECONDS = 30.0  # seconds to wait for a playlist creation result
 
 
 def parse_byte_range(header: str, size_bytes: int) -> tuple[int, int] | None:
@@ -295,6 +296,45 @@ class WebUI:
                     self._send_json(400, {"error": "invalid content length"})
                     return
                 body = self.rfile.read(length) if length else b""
+                if self.path == "/api/media_finished":
+                    try:
+                        value = json.loads(body)
+                        if (not isinstance(value, dict) or type(value.get("media_id")) is not int
+                                or value["media_id"] <= 0):
+                            raise ValueError("expected a positive media ID")
+                    except (ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    web._control.media_finished(value["media_id"])
+                    self._send_json(202, {"accepted": "media_finished"})
+                    return
+                if self.path == "/api/create_playlist":
+                    try:
+                        value = json.loads(body)
+                        if (not isinstance(value, dict)
+                                or not (value.get("location") is None or isinstance(value.get("location"), str))
+                                or not (value.get("selected") is None or isinstance(value.get("selected"), str))):
+                            raise ValueError("expected a browse location and selected path")
+                        path = web._browser.playlist_source(value.get("location"), value.get("selected"))
+                    except (OSError, ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    completed = threading.Event()
+                    errors: list[str] = []
+
+                    def created(error: str) -> None:
+                        errors.append(error)
+                        completed.set()
+
+                    web._control.create_playlist(path, created)
+                    if not completed.wait(CREATE_PLAYLIST_TIMEOUT_SECONDS):
+                        self._send_json(504, {"error": "playlist creation timed out; it may still complete"})
+                        return
+                    if errors[0]:
+                        self._send_json(500, {"error": errors[0]})
+                        return
+                    self._send_json(202, {"accepted": "create_playlist"})
+                    return
                 if self.path in ("/api/open_media", "/api/open_playlist"):
                     try:
                         value = json.loads(body)

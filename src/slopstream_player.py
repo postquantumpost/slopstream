@@ -19,6 +19,7 @@ from slopstream_common import (
     DEFAULT_HEIGHT_PIXELS,
     DEFAULT_WIDTH_PIXELS,
     STATE_NO_MEDIA,
+    STATE_PLAYING,
     STATE_STOPPED,
     PlayerStatus,
     StatusListener,
@@ -71,6 +72,12 @@ class MediaPlayer(MediaPlayerInterface):
 
     def open_and_play(self, path: Path) -> None:
         self._commands.put(("open_and_play", (Path(path),)))
+
+    def open_and_play_playlist(self, path: Path, request_id: int) -> None:
+        self._commands.put(("open_and_play", (Path(path), request_id)))
+
+    def media_finished(self, media_id: int) -> None:
+        self._commands.put(("media_finished", (media_id,)))
 
     def play(self) -> None:
         self._commands.put(("play", ()))
@@ -130,6 +137,11 @@ class MediaPlayer(MediaPlayerInterface):
             self._desktop_output = args[0]
             if self._backend is not None:
                 self._backend.set_desktop_output(self._desktop_output)
+        elif name == "media_finished":
+            status = self.status()
+            if (self._backend is not None and status.media_id == args[0]
+                    and status.state == STATE_PLAYING and status.duration_seconds is None):
+                self._backend.reached_end()
         elif self._backend is None:
             self._publish(message=f"can not {name}: no media is open")
         else:
@@ -141,7 +153,7 @@ class MediaPlayer(MediaPlayerInterface):
                     position_seconds=0.0, duration_seconds=None,
                 )
 
-    def _open_backend(self, path: Path) -> None:
+    def _open_backend(self, path: Path, playback_request_id: int = 0) -> None:
         if self._backend is not None:
             self._backend.close()
             self._backend = None
@@ -156,7 +168,8 @@ class MediaPlayer(MediaPlayerInterface):
         self._next_media_id += 1
         with self._lock:
             self._status = PlayerStatus(
-                state=STATE_STOPPED, media_name=path.stem, media_path=str(path), media_id=media_id
+                state=STATE_STOPPED, media_name=path.stem, media_path=str(path), media_id=media_id,
+                playback_request_id=playback_request_id,
             )
         self._backend = self._backend_factory(path, self._events, self._width_pixels, self._height_pixels)
         self._backend.set_desktop_output(self._desktop_output)

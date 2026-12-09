@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for slopstream."""
 
+import dataclasses
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -112,6 +114,23 @@ class MediaDiscoveryTest(TempDirTestCase):
 
 
 class FileBrowseTest(TempDirTestCase):
+    def test_playlist_source_for_home_directory_and_selection(self):
+        nested = self.tmp_dir / "nested"
+        nested.mkdir()
+        playlist = self.tmp_dir / "mix.playlist.json"
+        playlist.write_text('{"name":"mix","files":[]}', encoding="utf-8")
+        notes = self.tmp_dir / "notes.txt"
+        notes.write_text("notes", encoding="utf-8")
+        browser = slopstream_browse.FileBrowser([self.tmp_dir])
+        self.assertEqual(browser.playlist_source(None, str(self.media)), self.tmp_dir)
+        self.assertEqual(browser.playlist_source(str(self.tmp_dir), None), self.tmp_dir)
+        for path in (nested, self.media, playlist):
+            self.assertEqual(browser.playlist_source(str(self.tmp_dir), str(path)), path)
+        with self.assertRaises(ValueError):
+            browser.playlist_source(str(self.tmp_dir), str(notes))
+        with self.assertRaises(ValueError):
+            browser.playlist_source(str(self.tmp_dir), str(self.tmp_dir.parent / "outside.mp3"))
+
     def test_home_and_directory_entries(self):
         playlist = self.tmp_dir / "Mix.PLAYLIST.JSON"
         playlist.write_text("{}", encoding="utf-8")
@@ -246,6 +265,172 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_selecting_playlist_reflects_current_playing_media(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        first = store.create("First", str(self.media))
+        other = self.tmp_dir / "Other.mp3"
+        other.write_bytes(b"other")
+        second = store.create("Second", str(other))
+        alias = self.tmp_dir / "alias.mp3"
+        alias.symlink_to(self.media)
+        third = store.create("Third", str(alias))
+        control.open_playlist(first)
+        waiter.wait_for(lambda s: s.playlist_path == str(first))
+        control.play_playlist_entry(str(first), control.status().playlist_revision, 0)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+
+        control.open_playlist(second)
+        waiter.wait_for(lambda s: s.playlist_path == str(second))
+        status = control.status()
+        self.assertEqual(status.state, "playing")
+        self.assertEqual(status.media_path, str(self.media))
+        self.assertEqual(status.playlist_a, (str(first), "First"))
+        self.assertEqual(status.to_dict()["playlist_status_text"], "no playlist selected")
+
+        control.pause()
+        waiter.wait_for(lambda s: s.state == "paused" and s.playlist_path == str(second))
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+
+        control.open_playlist(third)
+        waiter.wait_for(lambda s: s.playlist_path == str(third))
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Third")
+
+    def test_starting_media_after_playlist_selection_updates_status(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Empty", [])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play()
+        waiter.wait_for(lambda s: s.state == "playing" and s.playlist_path == str(playlist))
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+
+    def test_create_playlist_from_directory_media_and_playlist_shifts_slots(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        previous = store.create("Previous", str(self.media))
+        current = store.create("Current", str(self.media))
+        control.open_playlist(previous)
+        waiter.wait_for(lambda s: s.playlist_path == str(previous))
+        control.open_playlist(current)
+        waiter.wait_for(lambda s: s.playlist_path == str(current))
+        folder = self.tmp_dir / "songs"
+        folder.mkdir()
+        (folder / "sub").mkdir()
+        (folder / "sub" / "hidden.mp3").write_bytes(b"nested")
+        (folder / "b.MP3").write_bytes(b"b")
+        (folder / "A.mp3").write_bytes(b"a")
+        (folder / "notes.txt").write_text("notes", encoding="utf-8")
+
+        control.create_playlist(folder)
+        waiter.wait_for(lambda s: s.playlist_name == "unnamed" and s.playlist_b == (str(previous), "Previous"))
+        first = control.status()
+        self.assertEqual(first.playlist_a, (str(current), "Current"))
+        self.assertEqual(first.playlist_files, (str(folder / "A.mp3"), str(folder / "b.MP3")))
+        self.assertEqual(store.read(Path(first.playlist_path))["files"], list(first.playlist_files))
+
+        control.create_playlist(self.media)
+        waiter.wait_for(lambda s: s.playlist_a == (first.playlist_path, "unnamed")
+                        and s.playlist_files == (str(self.media),))
+        second = control.status()
+        self.assertEqual(second.playlist_a, (first.playlist_path, "unnamed"))
+        self.assertEqual(second.playlist_b, (str(current), "Current"))
+        control.create_playlist(Path(first.playlist_path))
+        waiter.wait_for(lambda s: s.playlist_a == (second.playlist_path, "unnamed")
+                        and s.playlist_files == first.playlist_files)
+        self.assertEqual(control.status().playlist_a, (second.playlist_path, "unnamed"))
+
+    def test_playlist_playback_advances_from_selected_item_and_stops_at_end(self):
+        control, waiter = self.start_control(duration_seconds=0.15)
+        second = self.tmp_dir / "Second.mp3"
+        second.write_bytes(b"second")
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Mix", [str(self.media), str(second), str(self.media)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play_playlist_entry(str(playlist), control.status().playlist_revision, 1)
+        waiter.wait_for(lambda s: s.media_path == str(second) and s.state == "playing")
+        waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing" and s.media_id > 2)
+        waiter.wait_for(lambda s: s.media_id > 2 and s.state == "stopped" and s.message == "finished")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+        self.assertEqual([s.media_path for s in waiter.history if s.state == "playing"],
+                         [str(second), str(self.media)])
+
+    def test_unknown_duration_browser_end_advances_only_current_playing_media(self):
+        control, waiter = self.start_control(duration_seconds=None)
+        second = self.tmp_dir / "Second.mp3"
+        second.write_bytes(b"second")
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Mix", [str(self.media), str(second)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play_playlist_entry(str(playlist), control.status().playlist_revision, 0)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 2)
+        control.media_finished(1)
+        control.pause()
+        waiter.wait_for(lambda s: s.state == "paused" and s.media_id == 2)
+        control.play()
+        waiter.wait_for(lambda s: sum(h.state == "playing" and h.media_id == 2 for h in waiter.history) >= 2)
+        control.media_finished(2)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(second))
+        control.media_finished(2)
+        control.pause()
+        waiter.wait_for(lambda s: s.state == "paused" and s.media_id == 3)
+        control.media_finished(3)
+        control.play()
+        waiter.wait_for(lambda s: sum(h.state == "playing" and h.media_id == 3 for h in waiter.history) >= 2)
+        control.media_finished(3)
+        waiter.wait_for(lambda s: s.state == "stopped" and s.media_id == 3 and s.message == "finished")
+
+    def test_playlist_stop_does_not_advance_and_play_resumes_sequence(self):
+        control, waiter = self.start_control(duration_seconds=0.4)
+        second = self.tmp_dir / "Second.mp3"
+        second.write_bytes(b"second")
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Mix", [str(self.media), str(second)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play_playlist_entry(str(playlist), control.status().playlist_revision, 0)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+        control.stop()
+        waiter.wait_for(lambda s: s.state == "stopped" and s.media_id > 1)
+        threading.Event().wait(0.5)
+        self.assertEqual(control.status().media_path, str(self.media))
+        control.play()
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(second))
+
+    def test_playlist_does_not_advance_after_external_change(self):
+        control, waiter = self.start_control(duration_seconds=0.2)
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Mix", [str(self.media), str(self.media)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play_playlist_entry(str(playlist), control.status().playlist_revision, 0)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+        store.append(playlist, str(self.media))
+        waiter.wait_for(lambda s: "playlist changed; refresh it" in s.app_status)
+        self.assertEqual(control.status().state, "stopped")
+        self.assertEqual(control.status().media_id, 2)
+
+    def test_stale_finish_cannot_advance_a_new_playlist_request(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create_from_files("Mix", [str(self.media), str(self.media), str(self.media)])
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        revision = control.status().playlist_revision
+        control.play_playlist_entry(str(playlist), revision, 0)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 2)
+        old_status = control.status()
+        control.play_playlist_entry(str(playlist), revision, 1)
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 3)
+        with mock.patch.object(control._player, "open_and_play_playlist") as open_next:
+            control._player_status_changed(dataclasses.replace(old_status, state="stopped", message="finished"))
+            control.report("stale finish checked")
+            waiter.wait_for(lambda s: "stale finish checked" in s.app_status)
+            open_next.assert_not_called()
+
     def test_browsed_media_only_shows_playlist_when_it_is_a_member(self):
         control, waiter = self.start_control()
         other = self.tmp_dir / "Other.mp3"
@@ -615,6 +800,112 @@ class WebUITest(TempDirTestCase):
         events.readline()  # blank line that ends the event
         return json.loads(line.removeprefix("data: "))
 
+    def test_selecting_unrelated_playlist_updates_player_status_api(self):
+        playlist = self.tmp_dir / "mix.playlist.json"
+        playlist.write_text('{"name": "mix", "files": []}', encoding="utf-8")
+        self.control.play()
+        self.waiter.wait_for(lambda s: s.state == "playing")
+        request = urllib.request.Request(
+            self.base_url + "/api/open_playlist", data=json.dumps({"path": str(playlist)}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            status = json.load(response)
+        self.assertEqual(status["playlist_path"], str(playlist))
+        self.assertEqual(status["playlist_status_text"], "no playlist selected")
+
+    def test_create_playlist_api_for_browse_sources(self):
+        self.web._browser = slopstream_browse.FileBrowser([self.tmp_dir])
+        folder = self.tmp_dir / "folder"
+        folder.mkdir()
+        song = folder / "song.mp3"
+        song.write_bytes(b"song")
+        original = self.tmp_dir / "original.playlist.json"
+        original.write_text(json.dumps({"name": "Original", "files": [str(song), str(self.media)]}),
+                            encoding="utf-8")
+
+        def create(location, selected):
+            request = urllib.request.Request(
+                self.base_url + "/api/create_playlist",
+                data=json.dumps({"location": location, "selected": selected}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            return urllib.request.urlopen(request, timeout=WAIT_SECONDS)
+
+        expected = [str(self.media)]
+        for location, selected, files in (
+            (None, str(song), expected),
+            (str(self.tmp_dir), None, expected),
+            (str(self.tmp_dir), str(folder), [str(song)]),
+            (str(self.tmp_dir), str(self.media), expected),
+            (str(self.tmp_dir), str(original), [str(song), str(self.media)]),
+        ):
+            previous_path = self.control.status().playlist_path
+            with create(location, selected) as response:
+                self.assertEqual(response.status, 202)
+            self.waiter.wait_for(lambda s: s.playlist_path != previous_path and s.playlist_files == tuple(files)
+                                 and (not previous_path or s.playlist_a == (previous_path, "unnamed")))
+            self.assertEqual(self.control.status().playlist_name, "unnamed")
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            create(str(self.tmp_dir), str(folder / "song.mp3"))
+        self.assertEqual(error.exception.code, 400)
+
+    def test_create_playlist_api_waits_for_completion_and_reports_failure(self):
+        started = threading.Event()
+        release = threading.Event()
+        store = self.control._playlist_store
+        assert store is not None
+        create = store.create_from_files
+
+        def delayed_create(name, files):
+            started.set()
+            if not release.wait(WAIT_SECONDS):
+                raise TimeoutError("test did not release playlist creation")
+            return create(name, files)
+
+        def request():
+            return urllib.request.urlopen(urllib.request.Request(
+                self.base_url + "/api/create_playlist",
+                data=json.dumps({"location": str(self.tmp_dir), "selected": str(self.media)}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            ), timeout=WAIT_SECONDS)
+
+        with mock.patch.object(store, "create_from_files", side_effect=delayed_create):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(request)
+                try:
+                    self.assertTrue(started.wait(WAIT_SECONDS))
+                    self.assertFalse(future.done())
+                    self.assertEqual(self.control.status().playlist_path, "")
+                finally:
+                    release.set()
+                with future.result(timeout=WAIT_SECONDS) as response:
+                    self.assertEqual(response.status, 202)
+                    self.assertEqual(self.control.status().playlist_files, (str(self.media),))
+
+        with mock.patch.object(store, "create_from_files", side_effect=OSError("disk full")):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                request()
+            self.assertEqual(error.exception.code, 500)
+            self.assertIn("disk full", error.exception.read().decode())
+
+    def test_media_finished_api_validates_media_id(self):
+        def finish(media_id):
+            request = urllib.request.Request(
+                self.base_url + "/api/media_finished", data=json.dumps({"media_id": media_id}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            return urllib.request.urlopen(request, timeout=WAIT_SECONDS)
+
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            finish(True)
+        self.assertEqual(error.exception.code, 400)
+        with finish(self.control.status().media_id) as response:
+            self.assertEqual(response.status, 202)
+
     def test_playlist_entry_actions_api(self):
         playlist = self.tmp_dir / "mix.playlist.json"
         playlist.write_text(json.dumps({"name": "mix", "files": [str(self.media)]}), encoding="utf-8")
@@ -795,6 +1086,100 @@ class DesktopQuitTest(TempDirTestCase):
         desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
 
+    def test_selected_list_items_can_be_deselected(self):
+        control, waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        control.web_client_connected()
+        desktop = slopstream_desktop.DesktopUI(
+            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
+        )
+        try:
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            playlist = store.create("Mix", str(self.media))
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+
+            def click(listbox, index, timestamp):
+                desktop._root.update()
+                bounds = listbox.bbox(index)
+                self.assertIsNotNone(bounds)
+                for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                    listbox.event_generate(event, x=5, y=bounds[1] + 1, time=timestamp)
+                    desktop._root.update()
+
+            desktop._select_tab("playlist")
+            desktop._render(control.status())
+            click(desktop._playlist_file_list, 0, 1000)
+            self.assertEqual(desktop._playlist_file_list.curselection(), (0,))
+            self.assertEqual(str(desktop._playlist_detail_buttons["remove_entry"]["state"]), "normal")
+            click(desktop._playlist_file_list, 0, 2000)
+            self.assertEqual(desktop._playlist_file_list.curselection(), ())
+            self.assertEqual(str(desktop._playlist_detail_buttons["remove_entry"]["state"]), "disabled")
+
+            desktop._select_tab("playlists")
+            desktop._render(control.status())
+            index = next(i for i, entry in enumerate(desktop._playlist_entries) if entry[1] == str(playlist))
+            click(desktop._playlist_list, index, 3000)
+            self.assertEqual(desktop._playlist_list.curselection(), (index,))
+            click(desktop._playlist_list, index, 4000)
+            self.assertEqual(desktop._playlist_list.curselection(), ())
+            self.assertEqual(control.status().playlist_path, str(playlist))
+
+            desktop._select_tab("file_browse")
+            desktop._browse_show(str(self.tmp_dir))
+            index = next(i for i, entry in enumerate(desktop._browse_entries) if entry.path == str(self.media))
+            click(desktop._browse_list, index, 5000)
+            self.assertEqual(desktop._browse_list.curselection(), (index,))
+            self.assertEqual(str(desktop._browse_buttons["media"]["state"]), "normal")
+            click(desktop._browse_list, index, 6000)
+            self.assertEqual(desktop._browse_list.curselection(), ())
+            self.assertEqual(str(desktop._browse_buttons["media"]["state"]), "disabled")
+            self.assertEqual(str(desktop._browse_buttons["create"]["state"]), "normal")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_double_clicking_selected_browse_and_playlist_items_still_opens_them(self):
+        control, waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        control.web_client_connected()
+        desktop = slopstream_desktop.DesktopUI(
+            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
+        )
+        try:
+            second = self.tmp_dir / "Second.mp3"
+            second.write_bytes(b"second")
+            playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create_from_files(
+                "Mix", [str(self.media), str(second)]
+            )
+
+            def double_click(listbox, index, timestamp):
+                desktop._root.update()
+                bounds = listbox.bbox(index)
+                self.assertIsNotNone(bounds)
+                for offset in (0, 100):
+                    for event in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+                        listbox.event_generate(event, x=5, y=bounds[1] + 1, time=timestamp + offset)
+                        desktop._root.update()
+
+            desktop._select_tab("file_browse")
+            desktop._browse_show(str(self.tmp_dir))
+            index = next(i for i, entry in enumerate(desktop._browse_entries) if entry.path == str(self.media))
+            desktop._browse_list.selection_set(index)
+            double_click(desktop._browse_list, index, 1000)
+            self.assertEqual(desktop._selected_tab, "player")
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(self.media))
+
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            desktop._select_tab("playlist")
+            desktop._render(control.status())
+            desktop._playlist_file_list.selection_set(1)
+            double_click(desktop._playlist_file_list, 1, 3000)
+            self.assertEqual(desktop._selected_tab, "player")
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(second))
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
     def test_quit_closes_only_the_desktop(self):
         control, waiter, desktop = self.make_desktop()
         desktop._root.after_idle(desktop._buttons["quit"].invoke)
@@ -864,6 +1249,88 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 
+    def test_browse_create_button_uses_home_then_selected_media(self):
+        control, waiter = self.start_control()
+        desktop = slopstream_desktop.DesktopUI(
+            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
+        )
+        try:
+            desktop._select_tab("file_browse")
+            self.assertEqual(str(desktop._browse_buttons["create"]["state"]), "normal")
+            desktop._browse_buttons["create"].invoke()
+            waiter.wait_for(lambda s: s.playlist_files == (str(self.media),))
+            control.report("creation completed")
+            waiter.wait_for(lambda s: "creation completed" in s.app_status)
+            desktop._root.update()
+            self.assertEqual(desktop._selected_tab, "playlist")
+            first = control.status().playlist_path
+            desktop._select_tab("file_browse")
+            desktop._browse_show(str(self.tmp_dir))
+            index = next(i for i, entry in enumerate(desktop._browse_entries) if entry.path == str(self.media))
+            desktop._browse_list.selection_set(index)
+            desktop._browse_selection_changed()
+            desktop._browse_buttons["create"].invoke()
+            waiter.wait_for(lambda s: s.playlist_a == (first, "unnamed"))
+            control.report("second creation completed")
+            waiter.wait_for(lambda s: "second creation completed" in s.app_status)
+            desktop._root.update()
+            self.assertEqual(desktop._selected_tab, "playlist")
+            self.assertEqual(control.status().playlist_files, (str(self.media),))
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_browse_create_failure_keeps_file_browse_active(self):
+        control, waiter = self.start_control()
+        desktop = slopstream_desktop.DesktopUI(
+            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
+        )
+        try:
+            desktop._select_tab("file_browse")
+            with mock.patch.object(control._playlist_store, "create_from_files", side_effect=OSError("disk full")):
+                desktop._browse_buttons["create"].invoke()
+                waiter.wait_for(lambda s: "disk full" in s.app_status)
+                desktop._root.update()
+                self.assertEqual(desktop._selected_tab, "file_browse")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_browse_create_switches_only_after_completion(self):
+        control, waiter = self.start_control()
+        desktop = slopstream_desktop.DesktopUI(
+            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
+        )
+        started = threading.Event()
+        release = threading.Event()
+        store = control._playlist_store
+        assert store is not None
+        create = store.create_from_files
+
+        def delayed_create(name, files):
+            started.set()
+            if not release.wait(WAIT_SECONDS):
+                raise TimeoutError("test did not release playlist creation")
+            return create(name, files)
+
+        try:
+            desktop._select_tab("file_browse")
+            with mock.patch.object(store, "create_from_files", side_effect=delayed_create):
+                desktop._browse_buttons["create"].invoke()
+                self.assertTrue(started.wait(WAIT_SECONDS))
+                desktop._root.update()
+                self.assertEqual(desktop._selected_tab, "file_browse")
+                release.set()
+                waiter.wait_for(lambda s: s.playlist_files == (str(self.media),))
+                control.report("creation callback processed")
+                waiter.wait_for(lambda s: "creation callback processed" in s.app_status)
+                desktop._root.update()
+                self.assertEqual(desktop._selected_tab, "playlist")
+        finally:
+            release.set()
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
     def test_playlists_tab_and_add_button(self):
         control, waiter = self.start_control()
         control.web_client_connected()
@@ -911,6 +1378,27 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._render(control.status())
             self.assertEqual(desktop._playlist_detail_name.cget("text"), "Other")
             self.assertEqual(desktop._playlist_file_list.get(0, "end"), (self.media.name, "Second.mp4"))
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_selecting_unrelated_playlist_updates_player_label(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create_from_files("Empty", [])
+            control.play()
+            waiter.wait_for(lambda s: s.state == "playing")
+            control.refresh_playlists()
+            waiter.wait_for(lambda s: ("Empty", str(playlist)) in s.playlists)
+            desktop._select_tab("playlists")
+            desktop._render(control.status())
+            index = next(i for i, entry in enumerate(desktop._playlist_entries) if entry[1] == str(playlist))
+            desktop._playlist_list.selection_set(index)
+            desktop._playlist_selected(None)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            desktop._render(control.status())
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "no playlist selected")
+            self.assertEqual(desktop._playlist_name_label.cget("text"), "Empty")
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
@@ -1003,6 +1491,31 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: s.playlist_playback_detached)
             self.assertEqual(control.status().state, "playing")
             self.assertTrue(self.media.exists())
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_playlist_play_button_uses_selected_or_first_entry(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            second = self.tmp_dir / "Second.mp3"
+            second.write_bytes(b"second")
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            playlist = store.create_from_files("Mix", [str(self.media), str(second)])
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            desktop._select_tab("playlist")
+            desktop._render(control.status())
+            self.assertEqual(str(desktop._playlist_detail_buttons["play_entry"]["state"]), "normal")
+            desktop._playlist_detail_buttons["play_entry"].invoke()
+            self.assertEqual(desktop._selected_tab, "player")
+            waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")
+            self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+            desktop._select_tab("playlist")
+            desktop._playlist_file_list.selection_set(1)
+            desktop._playlist_detail_buttons["play_entry"].invoke()
+            self.assertEqual(desktop._selected_tab, "player")
+            waiter.wait_for(lambda s: s.media_path == str(second) and s.state == "playing")
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

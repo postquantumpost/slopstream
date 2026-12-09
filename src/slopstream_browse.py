@@ -64,3 +64,21 @@ class FileBrowser:
         if file_kind(candidate) != kind:
             raise ValueError(f"not an available {kind} file: {path}")
         return candidate
+
+    def playlist_source(self, location: str | None, selected: str | None) -> Path:
+        if location is None:
+            for entry in self.list():
+                if entry.kind == "directory":
+                    return Path(entry.path)
+            raise ValueError("no directory is available at home")
+        directory = Path(location)
+        if not directory.is_absolute() or not directory.is_dir():
+            raise ValueError("browse location is not an available directory")
+        if selected is None:
+            return directory
+        candidate = Path(selected)
+        if not candidate.is_absolute() or not any(entry.path == selected for entry in self.list(location)):
+            raise ValueError("selection is not in the browse directory")
+        if file_kind(candidate) not in ("directory", "media", "playlist"):
+            raise ValueError("select a directory, media file, or playlist")
+        return candidate

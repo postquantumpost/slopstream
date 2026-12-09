@@ -84,7 +84,8 @@ WEB_PAGE = """<!DOCTYPE html>
 <button class="playlist_name" id="playlist_detail_name" disabled>no list selected</button></div>
 <div id="playlist_file_list" role="listbox" aria-label="Playlist media files"></div>
 <div id="playlist_file_actions">
-<button id="remove_entry" disabled></button><button id="randomize_order" disabled></button>
+<button id="play_entry" disabled></button><button id="remove_entry" disabled></button>
+<button id="randomize_order" disabled></button>
 <button id="randomize_new" disabled></button>
 </div>
 </div>
@@ -104,6 +105,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="browse_buttons">
 <button id="browse_home" disabled></button><button id="browse_select" disabled></button>
 <button id="browse_media" disabled></button><button id="browse_playlist" disabled></button>
+<button id="browse_create" disabled></button>
 </div>
 </div>
 </div>
@@ -125,6 +127,7 @@ let selectedTab = "";  // each web interface picks its own tab
 let copyFeedbackTimer = null;  // restores the copy button label after a copy
 let browseLocation = null;
 let browseSelected = null;
+let browseEntries = [];
 let browseInitialized = false;
 let browseRequest = 0;
 let playlistListKey = null;
@@ -200,6 +203,16 @@ function selectTab(tab) {
   }
 }
 
+function selectListItem(list, item) {
+  for (const other of list.children) { other.setAttribute("aria-selected", String(other === item)); }
+}
+
+function toggleListItem(list, item) {
+  const selected = item.getAttribute("aria-selected") !== "true";
+  selectListItem(list, selected ? item : null);
+  return selected;
+}
+
 function renderPlaylists(s) {
   const current = s.playlist_path ? {path: s.playlist_path, name: s.playlist_name} : null;
   for (const [id, slot] of [["current_playlist_name", current], ["playlist_detail_name", current],
@@ -215,11 +228,12 @@ function renderPlaylists(s) {
     button.dataset.path = slot ? slot.path : "";
     button.dataset.name = slot ? slot.name : "";
   }
-  for (const action of ["remove_entry", "randomize_order", "randomize_new"]) {
+  for (const action of ["play_entry", "remove_entry", "randomize_order", "randomize_new"]) {
     byId(action).textContent = s.button_labels[action];
   }
   byId("randomize_order").disabled = !s.playlist_path;
   byId("randomize_new").disabled = !s.playlist_path;
+  byId("play_entry").disabled = !s.playlist_path || !s.playlist_file_names.length;
   const filesKey = JSON.stringify([s.playlist_path, s.playlist_revision]);
   if (filesKey !== playlistFilesKey) {
     playlistFilesKey = filesKey;
@@ -232,12 +246,17 @@ function renderPlaylists(s) {
       item.setAttribute("role", "option");
       item.setAttribute("aria-selected", "false");
       item.textContent = name;
-      item.addEventListener("click", () => {
-        playlistFileSelected = index;
-        for (const other of files.children) { other.setAttribute("aria-selected", String(other === item)); }
-        byId("remove_entry").disabled = false;
+      item.addEventListener("click", (event) => {
+        if (event.detail > 1) { return; }
+        playlistFileSelected = toggleListItem(files, item) ? index : null;
+        byId("remove_entry").disabled = playlistFileSelected === null;
       });
-      item.addEventListener("dblclick", () => playlistFileAction("play_entry", index));
+      item.addEventListener("dblclick", () => {
+        playlistFileSelected = index;
+        selectListItem(files, item);
+        byId("remove_entry").disabled = false;
+        playlistFileAction("play_entry", index);
+      });
       files.appendChild(item);
     }
   }
@@ -256,8 +275,10 @@ function renderPlaylists(s) {
     const item = document.createElement("button");
     item.className = "browse_entry";
     item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", "false");
     item.textContent = playlist.name;
     item.addEventListener("click", async () => {
+      if (!toggleListItem(list, item)) { return; }
       try {
         const response = await fetch("/api/open_playlist", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -295,6 +316,7 @@ async function playlistFileAction(action, index) {
     renderStatusText();
   }
 }
+byId("play_entry").addEventListener("click", () => playlistFileAction("play_entry", playlistFileSelected ?? 0));
 byId("remove_entry").addEventListener("click", () => playlistFileAction("remove_entry", playlistFileSelected));
 for (const action of ["randomize_order", "randomize_new"]) {
   byId(action).addEventListener("click", () => playlistFileAction(action, null));
@@ -349,12 +371,18 @@ for (const id of ["current_playlist_name", "playlist_detail_name", "playlist_a_n
 }
 
 function browseButtons() {
-  for (const action of ["home", "select", "media", "playlist"]) {
+  for (const action of ["home", "select", "media", "playlist", "create"]) {
     const button = byId("browse_" + action);
     if (latest) { button.textContent = latest.button_labels["browse_" + action]; }
     const kind = action === "select" ? "directory" : action;
-    button.disabled = !!closedMessage || (action === "home"
-      ? browseLocation === null : !browseSelected || browseSelected.kind !== kind);
+    if (action === "create") {
+      button.disabled = !!closedMessage || (browseLocation === null
+        ? !browseEntries.some(entry => entry.kind === "directory")
+        : !!browseSelected && !["directory", "media", "playlist"].includes(browseSelected.kind));
+    } else {
+      button.disabled = !!closedMessage || (action === "home"
+        ? browseLocation === null : !browseSelected || browseSelected.kind !== kind);
+    }
   }
 }
 
@@ -367,6 +395,7 @@ async function browseShow(location) {
     if (request !== browseRequest || closedMessage) { return; }
     browseLocation = result.location;
     browseSelected = null;
+    browseEntries = result.entries;
     byId("browse_location").textContent = browseLocation === null ? "home" : browseLocation;
     byId("browse_error").textContent = "";
     const list = byId("browse_list");
@@ -377,12 +406,15 @@ async function browseShow(location) {
       item.setAttribute("role", "option");
       item.setAttribute("aria-selected", "false");
       item.textContent = entry.name;
-      item.addEventListener("click", () => {
-        browseSelected = entry;
-        for (const other of list.children) { other.setAttribute("aria-selected", String(other === item)); }
+      item.addEventListener("click", (event) => {
+        if (event.detail > 1) { return; }
+        browseSelected = toggleListItem(list, item) ? entry : null;
         browseButtons();
       });
       item.addEventListener("dblclick", () => {
+        browseSelected = entry;
+        selectListItem(list, item);
+        browseButtons();
         if (entry.kind === "directory") { browseAction("select"); }
         else if (entry.kind === "media" || entry.kind === "playlist") { browseAction(entry.kind); }
       });
@@ -399,6 +431,23 @@ async function browseShow(location) {
 async function browseAction(action) {
   if (closedMessage) { return; }
   if (action === "home") { await browseShow(null); return; }
+  if (action === "create") {
+    try {
+      const response = await fetch("/api/create_playlist", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({location: browseLocation, selected: browseSelected ? browseSelected.path : null})
+      });
+      const result = await response.json();
+      if (!response.ok) { throw new Error(result.error || response.status); }
+      if (!closedMessage) {
+        byId("browse_error").textContent = "";
+        selectTab("playlist");
+      }
+    } catch (error) {
+      if (!closedMessage) { byId("browse_error").textContent = "Cannot create playlist: " + error; }
+    }
+    return;
+  }
   const entry = browseSelected;
   if (!entry) { return; }
   if (action === "select" && entry.kind === "directory") { await browseShow(entry.path); return; }
@@ -414,7 +463,7 @@ async function browseAction(action) {
     if (!closedMessage) { byId("browse_error").textContent = "Cannot open: " + error; }
   }
 }
-for (const action of ["home", "select", "media", "playlist"]) {
+for (const action of ["home", "select", "media", "playlist", "create"]) {
   byId("browse_" + action).addEventListener("click", () => browseAction(action));
 }
 
@@ -498,6 +547,21 @@ function syncAudio(s) {
     });
   }
 }
+
+audio.addEventListener("ended", async () => {
+  if (!audio.ended || !latest || closedMessage || latest.state !== "playing" || latest.duration_seconds !== null
+      || latest.media_url !== loadedMediaUrl) { return; }
+  try {
+    const response = await fetch("/api/media_finished", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({media_id: latest.media_id})
+    });
+    if (!response.ok) { throw new Error(response.status); }
+  } catch (error) {
+    localAppMessage = "Cannot report media end: " + error;
+    renderStatusText();
+  }
+});
 
 document.addEventListener("click", () => {
   if (audioBlocked && latest && !closedMessage) { syncAudio(latest); }

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from slopstream_browse import file_kind
-from slopstream_common import CONTROL_ACTIONS, PlayerStatus, StatusListener, log
+from slopstream_common import CONTROL_ACTIONS, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED, PlayerStatus, StatusListener, log
 from slopstream_player import MediaPlayer
 
 if TYPE_CHECKING:
@@ -66,6 +66,10 @@ class ControlCenter:
         self._playlist_files: tuple[str, ...] = ()
         self._playlist_revision = ""
         self._playing_entry: tuple[str, int, tuple[str, ...], str] | None = None
+        self._next_playlist_request_id = 1
+        self._playlist_request_id = 0
+        self._playlist_advance_enabled = False
+        self._playlist_resume_pending = False
         self._playlist_playback_detached = False
         self._playlist_a: tuple[str, str] | None = None
         self._playlist_b: tuple[str, str] | None = None
@@ -149,8 +153,15 @@ class ControlCenter:
     def open_and_play(self, path: Path) -> None:
         self._commands.put(("player", "open_and_play", (Path(path),)))
 
+    def media_finished(self, media_id: int) -> None:
+        self._commands.put(("player", "media_finished", (media_id,)))
+
     def open_playlist(self, path: Path) -> None:
         self._commands.put(("playlist", str(path)))
+
+    def create_playlist(self, source: Path, on_complete: Callable[[str], None] | None = None) -> None:
+        """Create a playlist; on_complete receives an empty string on success or an error message."""
+        self._commands.put(("create_playlist", str(source), on_complete))
 
     def rename_playlist(self, path: Path, name: str) -> None:
         self._commands.put(("rename_playlist", str(path), name))
@@ -207,15 +218,30 @@ class ControlCenter:
                 if not self._exiting:
                     if method in ("open", "open_and_play"):
                         self._playing_entry = None
+                        self._playlist_advance_enabled = False
+                        self._playlist_resume_pending = False
                         self._playlist_playback_detached = False
                         if method == "open_and_play" and self._playlist_path:
-                            media_path = os.path.realpath(args[0])
-                            self._playlist_playback_detached = not any(
-                                media_path == os.path.realpath(entry) for entry in self._playlist_files
-                            )
+                            self._playlist_playback_detached = not self._playlist_contains_media(args[0])
+                    elif method == "stop":
+                        self._playlist_advance_enabled = False
+                        self._playlist_resume_pending = False
+                    elif method == "play" and self._playing_entry and not self._playlist_advance_enabled:
+                        self._playlist_resume_pending = True
                     getattr(self._player, method)(*args)
             elif kind == "status":
-                self._set_status(command[1])
+                status = command[1]
+                self._set_status(status)
+                if status.playback_request_id == self._playlist_request_id and self._playing_entry:
+                    if status.state == STATE_PLAYING and self._playlist_resume_pending:
+                        self._playlist_advance_enabled = True
+                        self._playlist_resume_pending = False
+                    elif (status.state == STATE_STOPPED and status.message == "finished"
+                          and self._playlist_advance_enabled and not self._exiting):
+                        path, index, files, revision = self._playing_entry
+                        self._playlist_advance_enabled = False
+                        if path == self._playlist_path and index + 1 < len(files):
+                            self._playlist_action("play_entry", path, revision, index + 1)
             elif kind == "message":
                 self._app_message = command[1]
                 self._restamp_status()
@@ -225,6 +251,13 @@ class ControlCenter:
             elif kind == "playlist":
                 if not self._exiting:
                     self._open_playlist(Path(command[1]))
+            elif kind == "create_playlist":
+                error = "application is exiting" if self._exiting else self._create_playlist(Path(command[1]))
+                if command[2] is not None:
+                    try:
+                        command[2](error)
+                    except Exception:
+                        log.exception("playlist creation callback failed")
             elif kind == "add_to_playlist":
                 if not self._exiting:
                     self._add_to_playlist()
@@ -249,7 +282,11 @@ class ControlCenter:
         self._playlist_error_action = action
         self._restamp_status()
 
-    def _open_playlist(self, path: Path) -> None:
+    def _playlist_contains_media(self, media_path: str | Path) -> bool:
+        resolved_path = os.path.realpath(media_path)
+        return any(resolved_path == os.path.realpath(entry) for entry in self._playlist_files)
+
+    def _open_playlist(self, path: Path) -> bool:
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
@@ -264,10 +301,36 @@ class ControlCenter:
             self._playlist_playback_detached = False
         except (OSError, ValueError) as error:
             self._playlist_error(error, "open")
-            return
+            return False
         self._playlist_error_message = ""
         self._playlist_error_action = ""
         self._refresh_playlists()
+        return True
+
+    def _create_playlist(self, source: Path) -> str:
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            kind = file_kind(source)
+            if kind == "directory":
+                with os.scandir(source) as entries:
+                    files = sorted(
+                        (entry.path for entry in entries if file_kind(Path(entry.path)) == "media"),
+                        key=lambda path: Path(path).name.casefold(),
+                    )
+            elif kind == "media":
+                files = [str(source)]
+            elif kind == "playlist":
+                files = self._playlist_store.read(source)["files"]
+            else:
+                raise ValueError(f"not an available directory, media file, or playlist: {source}")
+            path = self._playlist_store.create_from_files("unnamed", files)
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "create")
+            return self._playlist_error_message
+        if not self._open_playlist(path):
+            return self._playlist_error_message
+        return ""
 
     def _rename_playlist(self, path: str, name: str) -> None:
         try:
@@ -353,7 +416,11 @@ class ControlCenter:
                     raise ValueError(f"not an available media file: {media}")
                 self._playing_entry = (path, index, files, revision)
                 self._playlist_playback_detached = False
-                self._player.open_and_play(media)
+                self._playlist_request_id = self._next_playlist_request_id
+                self._next_playlist_request_id += 1
+                self._playlist_advance_enabled = True
+                self._playlist_resume_pending = False
+                self._player.open_and_play_playlist(media, self._playlist_request_id)
             elif action == "remove_entry":
                 data, new_revision = self._playlist_store.remove_entry(playlist, index, revision)
                 files = tuple(data["files"])
@@ -481,11 +548,15 @@ class ControlCenter:
         self._set_status(status)
 
     def _set_status(self, status: PlayerStatus) -> None:
+        detached = self._playlist_playback_detached or (
+            bool(self._playlist_path) and bool(status.media_path) and status.state in (STATE_PLAYING, STATE_PAUSED)
+            and not self._playlist_contains_media(status.media_path)
+        )
         status = dataclasses.replace(
             status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path,
             playlist_name=self._playlist_name, playlist_files=self._playlist_files,
             playlist_revision=self._playlist_revision,
-            playlist_playback_detached=self._playlist_playback_detached,
+            playlist_playback_detached=detached,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

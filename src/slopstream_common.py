@@ -35,10 +35,12 @@ BUTTON_LABELS = {
     "browse_select": "\u25b8 select",
     "browse_media": "\u25b6 open media",
     "browse_playlist": "\u266b open playlist",
+    "browse_create": "\u2795 create playlist",
     "add_playlist": "\u2795 add to playlist",
+    "play_entry": "\u25b6 play",
     "remove_entry": "\u2715 remove entry",
-    "randomize_order": "\u21c4 randomize list order",
-    "randomize_new": "\u21c4 randomize list order to new list",
+    "randomize_order": "\u21c4 randomize",
+    "randomize_new": "\u21c4 randomize to new list",
 }
 # How long the copy button shows its "copied" label.
 COPIED_FEEDBACK_MILLISECONDS = 1500
@@ -98,6 +100,7 @@ class PlayerStatus:
     media_name: str = ""
     media_path: str = ""
     media_id: int = 0  # changes every time a media file is opened
+    playback_request_id: int = 0  # identifies a playlist playback request
     message: str = ""
     position_seconds: float = 0.0  # seconds into the media at position_monotonic_seconds
     position_monotonic_seconds: float = 0.0  # time.monotonic() seconds when position_seconds was measured
@@ -140,6 +143,7 @@ class PlayerStatus:
             "state": self.state,
             "media_name": self.media_name,
             "media_path": self.media_path,
+            "media_id": self.media_id,
             "media_url": self.media_url(),
             "display_media_name": self.media_name or "(no media)",
             "display_media_path": self.media_path or "",
