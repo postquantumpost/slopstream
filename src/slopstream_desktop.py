@@ -402,6 +402,8 @@ class DesktopUI:
         self._browse_search_matches: list[dict[str, str | None]] = []
         self._browse_search_index = -1
         self._browse_search_wrap = False
+        self._browse_search_recursive = False
+        self._browse_search_operation = ""
         for column, action in enumerate(
             ("search", "search_recursive", "search_next", "search_prev", "search_wrap"), start=1,
         ):
@@ -780,6 +782,7 @@ class DesktopUI:
         if not preserve_search:
             self._browse_search_matches = []
             self._browse_search_index = -1
+            self._browse_search_operation = ""
         self._browse_list.delete(0, self._tk.END)
         for entry in entries:
             self._browse_list.insert(self._tk.END, entry.name)
@@ -863,12 +866,29 @@ class DesktopUI:
             ],
         )
 
+    def _update_browse_search_status(self, operation: str) -> None:
+        self._browse_search_operation = operation
+        if operation == "search_recursive":
+            message = "search recursive"
+        elif operation in ("search", "search_next", "search_prev"):
+            prefix = "search recursive " if self._browse_search_recursive else ""
+            message = prefix + operation.replace("_", " ")
+        else:
+            return
+        if self._browse_search_wrap:
+            message += " wrap"
+        self._browse_error_label.configure(text=message)
+
     def _browse_search_action(self, action: str) -> None:
         if action == "search_wrap":
             self._browse_search_wrap = not self._browse_search_wrap
             self._update_browse_search_buttons()
+            if self._browse_search_operation:
+                self._update_browse_search_status(self._browse_search_operation)
             return
         if action in ("search", "search_recursive"):
+            self._browse_search_recursive = action == "search_recursive"
+            self._update_browse_search_status(action)
             try:
                 matches = self._browser.search(
                     self._browse_location, self._browse_search_entry.get(), action == "search_recursive",
@@ -884,7 +904,9 @@ class DesktopUI:
             self._browse_search_index = -1
             self._browse_search_move(1)
             return
-        self._browse_search_move(1 if action == "search_next" else -1)
+        direction = 1 if action == "search_next" else -1
+        self._update_browse_search_status("search_next" if direction > 0 else "search_prev")
+        self._browse_search_move(direction)
 
     def _browse_search_move(self, direction: int) -> None:
         matches = self._browse_search_matches
@@ -915,7 +937,10 @@ class DesktopUI:
         self._browse_search_index = target
         self._browse_list.selection_set(index)
         self._browse_list.see(index)
-        self._browse_error_label.configure(text="")
+        self._update_browse_search_status(
+            self._browse_search_operation or ("search" if not self._browse_search_recursive
+                                               else "search_recursive"),
+        )
         self._browse_selection_changed()
         self._update_browse_search_buttons()
 

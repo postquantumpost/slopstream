@@ -192,6 +192,8 @@ let browseRecursive = false;
 let browseSearchMatches = [];
 let browseSearchIndex = -1;
 let browseSearchWrap = false;
+let browseSearchRecursive = false;
+let browseSearchOperation = "";
 let playlistListKey = null;
 let playlistFilesKey = null;
 let playlistFileSelected = null;
@@ -717,6 +719,7 @@ async function browseShow(location, preserveSearch = false) {
     if (!preserveSearch) {
       browseSearchMatches = [];
       browseSearchIndex = -1;
+      browseSearchOperation = "";
     }
     browseLocation = result.location;
     browseSelected = null;
@@ -746,68 +749,85 @@ async function browseShow(location, preserveSearch = false) {
       list.appendChild(item);
     }
 
-    function clearBrowseSelection() {
-      browseSelected = null;
-      selectListItem(byId("browse_list"), null);
-    }
-
-    async function browseSearchMove(direction) {
-      const matches = browseSearchMatches;
-      if (!matches.length) {
-        clearBrowseSelection();
-        byId("browse_error").textContent = "no items found";
-        browseButtons();
-        return;
-      }
-      let target = browseSearchIndex + direction;
-      if (browseSearchWrap) { target = (target + matches.length) % matches.length; }
-      if (target < 0 || target >= matches.length) {
-        clearBrowseSelection();
-        byId("browse_error").textContent = "no items found";
-        return;
-      }
-      const result = matches[target];
-      if (result.location !== browseLocation) { await browseShow(result.location, true); }
-      const list = byId("browse_list");
-      const index = browseEntries.findIndex(entry => entry.path === result.path);
-      if (index < 0) {
-        browseSearchIndex = target;
-        await browseSearchMove(direction);
-        return;
-      }
-      const item = list.children[index];
-      browseSearchIndex = target;
-      browseSelected = result;
-      selectListItem(list, item);
-      item.scrollIntoView({block: "nearest"});
-      byId("browse_error").textContent = "";
-      browseButtons();
-    }
-
-    async function startBrowseSearch(recursive) {
-      const terms = byId("browse_search_terms").value;
-      try {
-        const query = new URLSearchParams({terms, recursive: String(recursive)});
-        if (browseLocation !== null) { query.set("path", browseLocation); }
-        const response = await fetch("/api/browse_search?" + query);
-        const result = await response.json();
-        if (!response.ok) { throw new Error(result.error || response.status); }
-        browseSearchMatches = result.results;
-        browseSearchIndex = -1;
-        await browseSearchMove(1);
-      } catch (error) {
-        browseSearchMatches = [];
-        browseSearchIndex = -1;
-        clearBrowseSelection();
-        byId("browse_error").textContent = "Cannot search: " + error;
-        browseButtons();
-      }
-    }
     list.scrollTop = 0;
     list.scrollLeft = 0;
     browseButtons();
   } catch (error) {
     if (request === browseRequest && !closedMessage) { byId("browse_error").textContent = "Cannot browse: " + error; }
+  }
+}
+
+function clearBrowseSelection() {
+  browseSelected = null;
+  selectListItem(byId("browse_list"), null);
+}
+
+function updateBrowseSearchStatus(operation) {
+  browseSearchOperation = operation;
+  let message;
+  if (operation === "search_recursive") {
+    message = "search recursive";
+  } else {
+    message = (browseSearchRecursive ? "search recursive " : "") + operation.replaceAll("_", " ");
+  }
+  if (browseSearchWrap) { message += " wrap"; }
+  byId("browse_error").textContent = message;
+}
+
+async function browseSearchMove(direction) {
+  updateBrowseSearchStatus(direction > 0 ? "search_next" : "search_prev");
+  const matches = browseSearchMatches;
+  if (!matches.length) {
+    clearBrowseSelection();
+    byId("browse_error").textContent = "no items found";
+    browseButtons();
+    return;
+  }
+  let target = browseSearchIndex + direction;
+  if (browseSearchWrap) { target = (target + matches.length) % matches.length; }
+  if (target < 0 || target >= matches.length) {
+    clearBrowseSelection();
+    byId("browse_error").textContent = "no items found";
+    return;
+  }
+  const result = matches[target];
+  if (result.location !== browseLocation) { await browseShow(result.location, true); }
+  const list = byId("browse_list");
+  const index = browseEntries.findIndex(entry => entry.path === result.path);
+  if (index < 0) {
+    browseSearchIndex = target;
+    await browseSearchMove(direction);
+    return;
+  }
+  const item = list.children[index];
+  browseSearchIndex = target;
+  browseSelected = result;
+  selectListItem(list, item);
+  item.scrollIntoView({block: "nearest"});
+  updateBrowseSearchStatus(browseSearchOperation);
+  browseButtons();
+}
+
+async function startBrowseSearch(recursive) {
+  browseSearchRecursive = recursive;
+  updateBrowseSearchStatus(recursive ? "search_recursive" : "search");
+  const terms = byId("browse_search_terms").value;
+  try {
+    const query = new URLSearchParams({terms, recursive: String(recursive)});
+    if (browseLocation !== null) { query.set("path", browseLocation); }
+    const response = await fetch("/api/browse_search?" + query);
+    const result = await response.json();
+    if (!response.ok) { throw new Error(result.error || response.status); }
+    browseSearchMatches = result.results;
+    browseSearchIndex = -1;
+    await browseSearchMove(1);
+    updateBrowseSearchStatus(recursive ? "search_recursive" : "search");
+  } catch (error) {
+    browseSearchMatches = [];
+    browseSearchIndex = -1;
+    clearBrowseSelection();
+    byId("browse_error").textContent = "Cannot search: " + error;
+    browseButtons();
   }
 }
 
@@ -865,6 +885,7 @@ byId("browse_search_prev").addEventListener("click", () => browseSearchMove(-1))
 byId("browse_search_wrap").addEventListener("click", () => {
   browseSearchWrap = !browseSearchWrap;
   browseButtons();
+  if (browseSearchOperation) { updateBrowseSearchStatus(browseSearchOperation); }
 });
 
 // Create the buttons for actions inside container, keeping keepFirst children in place.
