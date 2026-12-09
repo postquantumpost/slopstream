@@ -82,3 +82,33 @@ class FileBrowser:
         if file_kind(candidate) not in ("directory", "media", "playlist"):
             raise ValueError("select a directory, media file, or playlist")
         return candidate
+
+    def playlist_files(self, location: str | None, selected: str | None, recursive: bool) -> list[str]:
+        if location is None:
+            raise ValueError("select a directory before adding files")
+        directory = Path(location)
+        if not directory.is_absolute() or not directory.is_dir():
+            raise ValueError("browse location is not an available directory")
+        if selected is None:
+            source = directory
+        else:
+            entry = next((item for item in self.list(location) if item.path == selected), None)
+            if entry is None:
+                raise ValueError("selection is not in the browse directory")
+            if entry.name == ".." or entry.kind not in ("directory", "media"):
+                raise ValueError("select a media file or directory")
+            source = Path(selected)
+        if file_kind(source) == "media":
+            return [str(source)]
+        files = []
+        for root, directories, names in os.walk(source):
+            directories.sort(key=lambda name: (name.casefold(), name))
+            for name in sorted(names, key=lambda name: (name.casefold(), name)):
+                path = Path(root, name)
+                if file_kind(path) == "media":
+                    files.append(str(path))
+            if not recursive:
+                directories.clear()
+        if not files:
+            raise ValueError("the selected directory contains no media files")
+        return sorted(files, key=lambda path: (path.casefold(), path))

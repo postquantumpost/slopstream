@@ -191,13 +191,11 @@ to deselect it; deselecting a playlist does not change the current playlist.
   directory. Select an entry, then use **select** to enter a directory,
   **open media** to play a media file, or **open playlist** to select a
   `.playlist.json` file. Double-clicking an entry performs the same action.
-  **create playlist** creates a current `unnamed` playlist: at home it uses
-  the first listed directory; inside a directory it uses the selected
-  directory, media file, or playlist, or the open directory if nothing is
-  selected. Directory playlists include only directly contained media files,
-  sorted by name. A selected playlist is copied in its existing order.
-  The previous current playlist moves to A and the previous A moves to B.
-  Once creation succeeds, the requesting interface switches to the playlist tab.
+  **add to current playlist**, **add to A playlist**, and **add to B playlist**
+  add a selected media file or directory contents to that slot. If the slot is
+  empty, an `unnamed` playlist is created. With no selection, they add the open
+  directory. **recursive** also includes media in subdirectories. These actions
+  are unavailable at home, for a selected playlist, and for `..`.
   `..` enters the parent only when that parent is inside a media directory;
   **home** returns to the initial list.
   Each interface keeps its own browse location when switching tabs.
@@ -294,6 +292,9 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   actions also require an index. Stale revisions are rejected.
 - `POST /api/add_to_playlist`, `POST /api/add_to_playlist_a`,
   `POST /api/add_to_playlist_b` - add the current media to the chosen slot
+- `POST /api/add_from_browse` - add a selected browse source to a slot using
+  JSON `{"location": "...", "selected": "...", "recursive": false,
+  "target": "current"}`; target may also be `a` or `b`
 - `POST /api/clear_current_playlist_slot`, `POST /api/clear_a_playlist_slot`,
   `POST /api/clear_b_playlist_slot` - empty a playlist slot without deleting
   the playlist

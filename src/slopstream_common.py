@@ -49,7 +49,7 @@ BUTTON_LABELS = {
     "browse_select": "\u25b8 select",
     "browse_media": "\u25b6 open media",
     "browse_playlist": "\u266b open playlist",
-    "browse_create": "\u2795 create playlist",
+    "browse_recursive": "recursive",
     "add_playlist": "\u2795 add to current playlist",
     "add_to_playlist_a": "add to A playlist",
     "add_to_playlist_b": "add to B playlist",

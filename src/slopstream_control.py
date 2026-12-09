@@ -246,6 +246,11 @@ class ControlCenter:
     def add_to_playlist_b(self) -> None:
         self._commands.put(("add_to_playlist", "b"))
 
+    def add_browse_to_playlist(
+        self, target: Literal["current", "a", "b"], media_paths: list[str]
+    ) -> None:
+        self._commands.put(("add_files_to_playlist", target, media_paths))
+
     def clear_current_playlist_slot(self) -> None:
         self._commands.put(("clear_playlist_slot", "current"))
 
@@ -397,6 +402,9 @@ class ControlCenter:
             elif kind == "add_to_playlist":
                 if not self._exiting:
                     self._add_to_playlist(command[1])
+            elif kind == "add_files_to_playlist":
+                if not self._exiting:
+                    self._add_files_to_playlist(command[1], command[2])
             elif kind == "clear_playlist_slot":
                 if not self._exiting:
                     self._clear_playlist_slot(command[1])
@@ -881,43 +889,53 @@ class ControlCenter:
 
     def _add_to_playlist(self, target: Literal["current", "a", "b"]) -> None:
         try:
-            if self._playlist_store is None:
-                raise ValueError("playlist storage is not configured")
             with self._lock:
                 media_path = self._status.media_path
             if not media_path:
                 raise ValueError("no media is open")
+            self._add_files_to_playlist(target, [media_path])
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "add")
+
+    def _add_files_to_playlist(
+        self, target: Literal["current", "a", "b"], media_paths: list[str]
+    ) -> None:
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            if not media_paths or any(file_kind(Path(path)) != "media" for path in media_paths):
+                raise ValueError("no media files were selected")
             slot = self._playlist_a if target == "a" else self._playlist_b if target == "b" else None
             playlist_path = self._playlist_path if target == "current" else slot[0] if slot else ""
             if playlist_path:
                 old_files = self._playlist_files
                 old_revision = self._playlist_revision
-                data, previous_revision, revision = self._playlist_store.append_snapshot(
-                    Path(playlist_path), media_path,
+                data, previous_revision, revision = self._playlist_store.append_files_snapshot(
+                    Path(playlist_path), media_paths,
                 )
                 if playlist_path == self._playlist_path:
                     self._playlist_name = data["name"]
                     self._playlist_files = tuple(data["files"])
                     self._playlist_revision = revision
                 if self._playing_entry and self._playing_entry[0] == playlist_path == self._playlist_path:
-                    if (self._playing_entry[2] == old_files == self._playlist_files[:-1]
+                    if (self._playing_entry[2] == old_files == self._playlist_files[:-len(media_paths)]
                             and self._playing_entry[3] == old_revision == previous_revision):
                         self._playing_entry = (self._playlist_path, self._playing_entry[1],
                                                self._playlist_files, revision)
                         if self._random_remaining is not None:
-                            self._random_remaining.append(len(old_files))
+                            self._random_remaining.extend(range(len(old_files), len(self._playlist_files)))
                             random.SystemRandom().shuffle(self._random_remaining)
                         if self._seek_remaining is not None:
-                            self._seek_remaining.insert(0, len(old_files))
+                            self._seek_remaining[0:0] = list(range(len(old_files), len(self._playlist_files)))
                     else:
                         self._playing_entry = None
                         self._playlist_playback_detached = True
             else:
-                path = self._playlist_store.create("unnamed", media_path)
+                path = self._playlist_store.create_from_files("unnamed", media_paths)
                 if target == "current":
                     self._playlist_path = str(path)
                     self._playlist_name = "unnamed"
-                    self._playlist_files = (media_path,)
+                    self._playlist_files = tuple(media_paths)
                 elif target == "a":
                     self._playlist_a = (str(path), "unnamed")
                 else:

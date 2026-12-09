@@ -133,6 +133,34 @@ class FileBrowseTest(TempDirTestCase):
         with self.assertRaises(ValueError):
             browser.playlist_source(str(self.tmp_dir), str(self.tmp_dir.parent / "outside.mp3"))
 
+    def test_playlist_files_for_media_directories_and_recursive_toggle(self):
+        nested = self.tmp_dir / "nested"
+        nested.mkdir()
+        deep = nested / "deep"
+        deep.mkdir()
+        nested_media = nested / "Nested.wav"
+        nested_media.write_bytes(b"nested")
+        second = self.tmp_dir / "Second.MP3"
+        second.write_bytes(b"second")
+        third = deep / "Third.ogg"
+        third.write_bytes(b"third")
+        playlist = self.tmp_dir / "mix.playlist.json"
+        playlist.write_text('{"name":"mix","files":[]}', encoding="utf-8")
+        browser = slopstream_browse.FileBrowser([self.tmp_dir])
+        self.assertEqual(browser.playlist_files(str(self.tmp_dir), str(self.media), True), [str(self.media)])
+        self.assertEqual(browser.playlist_files(str(self.tmp_dir), str(nested), False), [str(nested_media)])
+        self.assertEqual(
+            browser.playlist_files(str(self.tmp_dir), str(nested), True), [str(third), str(nested_media)],
+        )
+        self.assertEqual(
+            browser.playlist_files(str(self.tmp_dir), None, False),
+            [str(self.media), str(second)],
+        )
+        with self.assertRaises(ValueError):
+            browser.playlist_files(None, None, False)
+        with self.assertRaises(ValueError):
+            browser.playlist_files(str(self.tmp_dir), str(playlist), False)
+
     def test_home_and_directory_entries(self):
         playlist = self.tmp_dir / "Mix.PLAYLIST.JSON"
         playlist.write_text("{}", encoding="utf-8")
@@ -1829,6 +1857,54 @@ class WebUITest(TempDirTestCase):
         self.assertTrue(first.exists())
         self.assertTrue(second.exists())
 
+    def test_add_from_browse_api_resolves_directory_and_recursive_files(self):
+        self.web._browser = slopstream_browse.FileBrowser([self.tmp_dir])
+        nested = self.tmp_dir / "nested"
+        nested.mkdir()
+        deep = nested / "deep"
+        deep.mkdir()
+        direct = nested / "Direct.mp3"
+        direct.write_bytes(b"direct")
+        recursive = deep / "Recursive.ogg"
+        recursive.write_bytes(b"recursive")
+
+        def add(target, selected, recursive_flag):
+            request = urllib.request.Request(
+                self.base_url + "/api/add_from_browse",
+                data=json.dumps({
+                    "location": str(nested), "selected": selected,
+                    "recursive": recursive_flag, "target": target,
+                }).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+
+        add("current", None, False)
+        self.waiter.wait_for(lambda s: s.playlist_files == (str(direct),))
+        add("a", None, True)
+        self.waiter.wait_for(lambda s: s.playlist_a is not None)
+        a_path = Path(self.control.status().playlist_a[0])
+        self.assertEqual(
+            self.control._playlist_store.read(a_path)["files"],
+            [str(recursive), str(direct)],
+        )
+        playlist = slopstream_playlist.PlaylistStore(
+            self.tmp_dir / "app_data",
+        ).create("Other", str(self.media))
+        invalid = urllib.request.Request(
+            self.base_url + "/api/add_from_browse",
+            data=json.dumps({
+                "location": str(nested), "selected": str(playlist),
+                "recursive": False, "target": "b",
+            }).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(invalid, timeout=WAIT_SECONDS)
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+
     def test_seek_and_playback_toggle_api(self):
         def action(name):
             with urllib.request.urlopen(urllib.request.Request(
@@ -2035,6 +2111,9 @@ class WebUITest(TempDirTestCase):
         self.assertIn('id="tab_panel"', page)
         self.assertIn('id="page_playlist" data-tab="playlist"', page)
         self.assertIn('id="page_playlists" data-tab="playlists"', page)
+        self.assertNotIn('id="browse_create"', page)
+        self.assertIn('id="browse_recursive"', page)
+        self.assertIn('id="browse_add_current"', page)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
@@ -2559,7 +2638,8 @@ class DesktopQuitTest(TempDirTestCase):
             click(desktop._browse_list, index, 6000)
             self.assertEqual(desktop._browse_list.curselection(), ())
             self.assertEqual(str(desktop._browse_buttons["media"]["state"]), "disabled")
-            self.assertEqual(str(desktop._browse_buttons["create"]["state"]), "normal")
+            self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "normal")
+            self.assertNotIn("create", desktop._browse_buttons)
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
@@ -2675,85 +2755,78 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 
-    def test_browse_create_button_uses_home_then_selected_media(self):
+    def test_browse_add_buttons_create_or_append_playlist_from_selection(self):
         control, waiter = self.start_control()
         desktop = slopstream_desktop.DesktopUI(
             control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
         )
         try:
             desktop._select_tab("file_browse")
-            self.assertEqual(str(desktop._browse_buttons["create"]["state"]), "normal")
-            desktop._browse_buttons["create"].invoke()
-            waiter.wait_for(lambda s: s.playlist_files == (str(self.media),))
-            control.report("creation completed")
-            waiter.wait_for(lambda s: "creation completed" in s.app_status)
-            desktop._root.update()
-            self.assertEqual(desktop._selected_tab, "playlist")
-            first = control.status().playlist_path
-            desktop._select_tab("file_browse")
+            self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "disabled")
             desktop._browse_show(str(self.tmp_dir))
+            self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "normal")
+            desktop._browse_buttons["add_current"].invoke()
+            waiter.wait_for(lambda s: s.playlist_files == (str(self.media),))
+            self.assertEqual(desktop._selected_tab, "file_browse")
+            first = control.status().playlist_path
             index = next(i for i, entry in enumerate(desktop._browse_entries) if entry.path == str(self.media))
             desktop._browse_list.selection_set(index)
             desktop._browse_selection_changed()
-            desktop._browse_buttons["create"].invoke()
-            waiter.wait_for(lambda s: s.playlist_a == (first, "unnamed"))
-            control.report("second creation completed")
-            waiter.wait_for(lambda s: "second creation completed" in s.app_status)
-            desktop._root.update()
-            self.assertEqual(desktop._selected_tab, "playlist")
+            desktop._browse_buttons["add_a"].invoke()
+            waiter.wait_for(lambda s: s.playlist_a is not None)
+            self.assertEqual(control.status().playlist_path, first)
             self.assertEqual(control.status().playlist_files, (str(self.media),))
+            a_path = Path(control.status().playlist_a[0])
+            self.assertEqual(control._playlist_store.read(a_path)["files"], [str(self.media)])
+            desktop._browse_buttons["add_current"].invoke()
+            waiter.wait_for(lambda s: s.playlist_files == (str(self.media), str(self.media)))
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 
-    def test_browse_create_failure_keeps_file_browse_active(self):
+    def test_browse_add_buttons_follow_selection_rules_and_recursive_toggle(self):
         control, waiter = self.start_control()
         desktop = slopstream_desktop.DesktopUI(
             control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
         )
         try:
+            nested = self.tmp_dir / "nested"
+            nested.mkdir()
+            deep = nested / "deep"
+            deep.mkdir()
+            second = nested / "Second.mp3"
+            second.write_bytes(b"second")
+            third = deep / "Third.mp3"
+            third.write_bytes(b"third")
+            playlist = self.tmp_dir / "mix.playlist.json"
+            playlist.write_text('{"name":"mix","files":[]}', encoding="utf-8")
             desktop._select_tab("file_browse")
-            with mock.patch.object(control._playlist_store, "create_from_files", side_effect=OSError("disk full")):
-                desktop._browse_buttons["create"].invoke()
-                waiter.wait_for(lambda s: "disk full" in s.app_status)
-                desktop._root.update()
-                self.assertEqual(desktop._selected_tab, "file_browse")
+            desktop._browse_show(str(self.tmp_dir))
+
+            def choose(name):
+                index = next(i for i, entry in enumerate(desktop._browse_entries) if entry.name == name)
+                desktop._browse_list.selection_clear(0, "end")
+                desktop._browse_list.selection_set(index)
+                desktop._browse_selection_changed()
+                return desktop._browse_entries[index]
+
+            choose(playlist.name)
+            self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "disabled")
+            choose("nested")
+            self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "normal")
+            desktop._browse_buttons["add_current"].invoke()
+            waiter.wait_for(lambda s: s.playlist_files == (str(second),))
+            desktop._browse_buttons["recursive"].invoke()
+            desktop._browse_buttons["add_b"].invoke()
+            waiter.wait_for(lambda s: s.playlist_b is not None)
+            b_path = Path(control.status().playlist_b[0])
+            self.assertEqual(control._playlist_store.read(b_path)["files"], [str(third), str(second)])
+            desktop._browse_action("select")
+            desktop._browse_selection_changed()
+            if any(entry.name == ".." for entry in desktop._browse_entries):
+                choose("..")
+                self.assertEqual(str(desktop._browse_buttons["add_current"]["state"]), "disabled")
         finally:
-            desktop._root.after_idle(desktop._root.quit)
-            desktop.run()
-
-    def test_browse_create_switches_only_after_completion(self):
-        control, waiter = self.start_control()
-        desktop = slopstream_desktop.DesktopUI(
-            control, 640, 480, browser=slopstream_browse.FileBrowser([self.tmp_dir])
-        )
-        started = threading.Event()
-        release = threading.Event()
-        store = control._playlist_store
-        assert store is not None
-        create = store.create_from_files
-
-        def delayed_create(name, files):
-            started.set()
-            if not release.wait(WAIT_SECONDS):
-                raise TimeoutError("test did not release playlist creation")
-            return create(name, files)
-
-        try:
-            desktop._select_tab("file_browse")
-            with mock.patch.object(store, "create_from_files", side_effect=delayed_create):
-                desktop._browse_buttons["create"].invoke()
-                self.assertTrue(started.wait(WAIT_SECONDS))
-                desktop._root.update()
-                self.assertEqual(desktop._selected_tab, "file_browse")
-                release.set()
-                waiter.wait_for(lambda s: s.playlist_files == (str(self.media),))
-                control.report("creation callback processed")
-                waiter.wait_for(lambda s: "creation callback processed" in s.app_status)
-                desktop._root.update()
-                self.assertEqual(desktop._selected_tab, "playlist")
-        finally:
-            release.set()
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 

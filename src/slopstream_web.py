@@ -340,6 +340,23 @@ class WebUI:
                         return
                     self._send_json(202, {"accepted": "create_playlist"})
                     return
+                if self.path == "/api/add_from_browse":
+                    try:
+                        value = json.loads(body)
+                        if (not isinstance(value, dict) or value.get("target") not in ("current", "a", "b")
+                                or type(value.get("recursive")) is not bool
+                                or not (value.get("location") is None or isinstance(value.get("location"), str))
+                                or not (value.get("selected") is None or isinstance(value.get("selected"), str))):
+                            raise ValueError("expected a playlist target and browse selection")
+                        files = web._browser.playlist_files(
+                            value.get("location"), value.get("selected"), value["recursive"],
+                        )
+                    except (OSError, ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    web._control.add_browse_to_playlist(value["target"], files)
+                    self._send_json(202, {"accepted": "add_from_browse"})
+                    return
                 if self.path in ("/api/open_media", "/api/open_playlist"):
                     try:
                         value = json.loads(body)

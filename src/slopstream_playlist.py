@@ -139,11 +139,14 @@ class PlaylistStore:
         return self.append_snapshot(path, media_path)[0]
 
     def append_snapshot(self, path: Path, media_path: str) -> tuple[dict, str, str]:
+        return self.append_files_snapshot(path, [media_path])
+
+    def append_files_snapshot(self, path: Path, media_paths: list[str]) -> tuple[dict, str, str]:
         path = path.resolve(strict=True)
         with locked_file(path):
             data = self._read_unlocked(path)
             previous_revision = self._revision_unlocked(path, data)
-            data["files"].append(media_path)
+            data["files"].extend(media_paths)
             self._write_unlocked(path, data)
             return data, previous_revision, self._revision_unlocked(path, data)
 

@@ -60,7 +60,6 @@ class DesktopUI:
         self._control = control
         self._browser = browser if browser is not None else FileBrowser([])
         self._quit_requested = threading.Event()
-        self._playlist_created = threading.Event()
         self._root = tk.Tk(className=APP_NAME)
         self._root.title(APP_NAME)
         self._root.geometry(f"{width_pixels}x{height_pixels}")
@@ -370,10 +369,25 @@ class DesktopUI:
         browse_buttons = tk.Frame(browse_page)
         browse_buttons.grid(row=3, column=0, sticky="w", pady=(6, 0))
         self._browse_buttons: dict[str, object] = {}
-        for action in ("home", "select", "media", "playlist", "create"):
+        for action in ("home", "select", "media", "playlist"):
             button = tk.Button(
                 browse_buttons, text=BUTTON_LABELS["browse_" + action],
                 command=lambda name=action: self._browse_action(name),
+            )
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._browse_buttons[action] = button
+        browse_add_buttons = tk.Frame(browse_page)
+        browse_add_buttons.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self._browse_recursive = False
+        for action in ("add_current", "add_a", "add_b", "recursive"):
+            label = (
+                BUTTON_LABELS["add_playlist"] if action == "add_current"
+                else BUTTON_LABELS["add_to_playlist_a"] if action == "add_a"
+                else BUTTON_LABELS["add_to_playlist_b"] if action == "add_b"
+                else BUTTON_LABELS["browse_recursive"]
+            )
+            button = tk.Button(
+                browse_add_buttons, text=label, command=lambda name=action: self._browse_action(name),
             )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._browse_buttons[action] = button
@@ -749,33 +763,50 @@ class DesktopUI:
 
     def _browse_selection_changed(self, _event: object = None) -> None:
         selected = self._browse_list.curselection()
-        kind = self._browse_entries[selected[0]].kind if selected else ""
+        entry = self._browse_entries[selected[0]] if selected else None
+        kind = entry.kind if entry else ""
+        add_enabled = self._browse_location is not None and (
+            entry is None or (entry.name != ".." and kind in ("directory", "media"))
+        )
         for action, enabled in (
             ("home", self._browse_location is not None),
             ("select", kind == "directory"),
             ("media", kind == "media"),
             ("playlist", kind == "playlist"),
-            ("create", (any(entry.kind == "directory" for entry in self._browse_entries)
-                        if self._browse_location is None
-                        else not selected or kind in ("directory", "media", "playlist"))),
+            ("add_current", add_enabled),
+            ("add_a", add_enabled),
+            ("add_b", add_enabled),
+            ("recursive", self._browse_location is not None),
         ):
             self._browse_buttons[action].configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
+        self._browse_buttons["recursive"].configure(
+            relief=self._tk.SUNKEN if self._browse_recursive else self._tk.RAISED,
+            background=COLORS[
+                "button_active_background" if self._browse_recursive else "button_background"
+            ],
+        )
 
     def _browse_action(self, action: str) -> None:
         if action == "home":
             self._browse_show(None)
             return
+        if action == "recursive":
+            self._browse_recursive = not self._browse_recursive
+            self._browse_selection_changed()
+            return
         selected = self._browse_list.curselection()
-        if action == "create":
+        if action in ("add_current", "add_a", "add_b"):
             try:
-                path = self._browser.playlist_source(
-                    self._browse_location, self._browse_entries[selected[0]].path if selected else None
+                files = self._browser.playlist_files(
+                    self._browse_location, self._browse_entries[selected[0]].path if selected else None,
+                    self._browse_recursive,
                 )
             except (OSError, ValueError) as error:
-                self._browse_error_label.configure(text=f"Cannot create playlist: {error}")
+                self._browse_error_label.configure(text=f"Cannot add to playlist: {error}")
                 return
             self._browse_error_label.configure(text="")
-            self._control.create_playlist(path, self._on_playlist_created)
+            target = "current" if action == "add_current" else "a" if action == "add_a" else "b"
+            self._control.add_browse_to_playlist(target, files)
             return
         if not selected:
             return
@@ -846,11 +877,6 @@ class DesktopUI:
     def _on_status(self, status: PlayerStatus) -> None:
         self._wake()
 
-    def _on_playlist_created(self, error: str) -> None:
-        if not error:
-            self._playlist_created.set()
-            self._wake()
-
     def _wake(self) -> None:
         with self._wake_lock:
             if self._wake_write is None:
@@ -869,9 +895,6 @@ class DesktopUI:
         if self._quit_requested.is_set():
             self._root.quit()
             return
-        if self._playlist_created.is_set():
-            self._playlist_created.clear()
-            self._select_tab("playlist")
         with self._volume_lock:
             volume_update = self._volume_update
             self._volume_update = None

@@ -64,7 +64,7 @@ WEB_PAGE = """<!DOCTYPE html>
     background: var(--background); white-space: pre; }
   .browse_entry[aria-selected="true"] { background: var(--button_active_background); }
   #browse_error { overflow-wrap: anywhere; }
-  #browse_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #browse_buttons, #browse_add_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .playlist_slot { display: flex; align-items: center; gap: 8px; }
   .playlist_slot button { min-width: 10em; }
   .playlist_slot .playlist_name { min-width: 0; padding: 0; border: 0; background: none;
@@ -150,7 +150,10 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="browse_buttons">
 <button id="browse_home" disabled></button><button id="browse_select" disabled></button>
 <button id="browse_media" disabled></button><button id="browse_playlist" disabled></button>
-<button id="browse_create" disabled></button>
+</div>
+<div id="browse_add_buttons">
+<button id="browse_add_current" disabled></button><button id="browse_add_a" disabled></button>
+<button id="browse_add_b" disabled></button><button id="browse_recursive" disabled></button>
 </div>
 </div>
 </div>
@@ -176,6 +179,7 @@ let browseSelected = null;
 let browseEntries = [];
 let browseInitialized = false;
 let browseRequest = 0;
+let browseRecursive = false;
 let playlistListKey = null;
 let playlistFilesKey = null;
 let playlistFileSelected = null;
@@ -653,19 +657,29 @@ for (const id of ["current_playlist_name", "playlist_detail_name", "playlist_a_n
 }
 
 function browseButtons() {
-  for (const action of ["home", "select", "media", "playlist", "create"]) {
+  for (const action of ["home", "select", "media", "playlist"]) {
     const button = byId("browse_" + action);
     if (latest) { button.textContent = latest.button_labels["browse_" + action]; }
     const kind = action === "select" ? "directory" : action;
-    if (action === "create") {
-      button.disabled = !!closedMessage || (browseLocation === null
-        ? !browseEntries.some(entry => entry.kind === "directory")
-        : !!browseSelected && !["directory", "media", "playlist"].includes(browseSelected.kind));
-    } else {
-      button.disabled = !!closedMessage || (action === "home"
-        ? browseLocation === null : !browseSelected || browseSelected.kind !== kind);
-    }
+    button.disabled = !!closedMessage || (action === "home"
+      ? browseLocation === null : !browseSelected || browseSelected.kind !== kind);
   }
+  const addEnabled = !closedMessage && browseLocation !== null
+    && (!browseSelected || browseSelected.name !== ".."
+      && ["directory", "media"].includes(browseSelected.kind));
+  for (const [id, label] of [
+    ["browse_add_current", "add_playlist"], ["browse_add_a", "add_to_playlist_a"],
+    ["browse_add_b", "add_to_playlist_b"]
+  ]) {
+    const button = byId(id);
+    if (latest) { button.textContent = latest.button_labels[label]; }
+    button.disabled = !addEnabled;
+  }
+  const recursive = byId("browse_recursive");
+  if (latest) { recursive.textContent = latest.button_labels.browse_recursive; }
+  recursive.disabled = !!closedMessage || browseLocation === null;
+  recursive.classList.toggle("active", browseRecursive);
+  recursive.setAttribute("aria-pressed", String(browseRecursive));
 }
 
 async function browseShow(location) {
@@ -713,20 +727,26 @@ async function browseShow(location) {
 async function browseAction(action) {
   if (closedMessage) { return; }
   if (action === "home") { await browseShow(null); return; }
-  if (action === "create") {
+  if (action === "recursive") {
+    browseRecursive = !browseRecursive;
+    browseButtons();
+    return;
+  }
+  if (["add_current", "add_a", "add_b"].includes(action)) {
     try {
-      const response = await fetch("/api/create_playlist", {
+      const response = await fetch("/api/add_from_browse", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({location: browseLocation, selected: browseSelected ? browseSelected.path : null})
+        body: JSON.stringify({
+          location: browseLocation, selected: browseSelected ? browseSelected.path : null,
+          recursive: browseRecursive,
+          target: action === "add_current" ? "current" : action === "add_a" ? "a" : "b"
+        })
       });
       const result = await response.json();
       if (!response.ok) { throw new Error(result.error || response.status); }
-      if (!closedMessage) {
-        byId("browse_error").textContent = "";
-        selectTab("playlist");
-      }
+      if (!closedMessage) { byId("browse_error").textContent = ""; }
     } catch (error) {
-      if (!closedMessage) { byId("browse_error").textContent = "Cannot create playlist: " + error; }
+      if (!closedMessage) { byId("browse_error").textContent = "Cannot add to playlist: " + error; }
     }
     return;
   }
@@ -745,7 +765,10 @@ async function browseAction(action) {
     if (!closedMessage) { byId("browse_error").textContent = "Cannot open: " + error; }
   }
 }
-for (const action of ["home", "select", "media", "playlist", "create"]) {
+for (const action of ["home", "select", "media", "playlist"]) {
+  byId("browse_" + action).addEventListener("click", () => browseAction(action));
+}
+for (const action of ["add_current", "add_a", "add_b", "recursive"]) {
   byId("browse_" + action).addEventListener("click", () => browseAction(action));
 }
 
