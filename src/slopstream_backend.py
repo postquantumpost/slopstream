@@ -28,6 +28,22 @@ STOP_TIMEOUT_SECONDS = 2.0  # seconds to wait for a player process to exit after
 PROBE_TIMEOUT_SECONDS = 10.0  # seconds to wait for ffprobe to report a media duration
 
 
+def probe_duration_seconds(path: Path, probe_executable: str = "ffprobe") -> float | None:
+    """Media duration in seconds, or None when it can not be determined."""
+    command = [
+        probe_executable, "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", "--", str(path),
+    ]
+    try:
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_SECONDS, check=False
+        )
+        return float(result.stdout.decode("utf-8", errors="replace").strip())
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        log.warning("Length unknown / %s could not measure it / %s", probe_executable, path)
+        return None
+
+
 class MediaPlayerInterface(abc.ABC):
     """Actions that can be performed to play or record audio, video, or video with audio.
 
@@ -113,18 +129,7 @@ class MediaBackend(MediaPlayerInterface):
 
     def probe_duration_seconds(self, path: Path) -> float | None:
         """Media duration in seconds, or None when it can not be determined."""
-        command = [
-            self.probe_executable, "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", "--", str(path),
-        ]
-        try:
-            result = subprocess.run(
-                command, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_SECONDS, check=False
-            )
-            return float(result.stdout.decode("utf-8", errors="replace").strip())
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            log.warning("Length unknown / %s could not measure it / %s", self.probe_executable, path)
-            return None
+        return probe_duration_seconds(path, self.probe_executable)
 
     # clock
     def position_seconds(self) -> float:

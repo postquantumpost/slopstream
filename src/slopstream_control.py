@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import os
 import queue
 import random
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from slopstream_browse import file_kind
+from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
     CONTROL_ACTIONS, TOGGLE_ACTIONS, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED, PlayerStatus, StatusListener, log,
 )
@@ -79,6 +81,13 @@ class ControlCenter:
         self._random_play = False
         self._random_remaining: list[int] | None = None
         self._repeat_current_allowed = True
+        self._cycle_completed: list[str] = []
+        self._duration_values: dict[str, float | None] = {}
+        self._duration_files: tuple[str, ...] | None = None
+        self._duration_cancel = threading.Event()
+        self._duration_jobs: queue.Queue = queue.Queue()
+        self._duration_thread = threading.Thread(target=self._probe_playlist_durations, daemon=True,
+                                                 name="PlaylistDurations")
         self._playlist_a: tuple[str, str] | None = None
         self._playlist_b: tuple[str, str] | None = None
         self._playlists: tuple[tuple[str, str], ...] = ()
@@ -89,11 +98,14 @@ class ControlCenter:
     # lifecycle
     def start(self) -> None:
         self._player.start()
+        self._duration_thread.start()
         if self._playlist_store is not None:
             self._commands.put(("refresh_playlists",))
         self._thread.start()
 
     def shutdown(self) -> None:
+        self._duration_cancel.set()
+        self._duration_jobs.put(None)
         self._commands.put(None)
         self._thread.join()
         self._player.shutdown()
@@ -282,6 +294,12 @@ class ControlCenter:
                         if self._random_play and self._playing_entry:
                             self._start_random_cycle(self._playing_entry[2], self._playing_entry[1])
                     self._restamp_status()
+            elif kind == "duration":
+                _, cancel, path, duration = command
+                if cancel is self._duration_cancel and not cancel.is_set():
+                    if duration is not None or path not in self._duration_values:
+                        self._duration_values[path] = duration
+                    self._restamp_status()
             elif kind == "message":
                 self._app_message = command[1]
                 self._restamp_status()
@@ -332,6 +350,52 @@ class ControlCenter:
         resolved_path = os.path.realpath(media_path)
         return any(resolved_path == os.path.realpath(entry) for entry in self._playlist_files)
 
+    def _probe_playlist_durations(self) -> None:
+        while True:
+            job = self._duration_jobs.get()
+            if job is None:
+                return
+            cancel, files = job
+            for path in files:
+                if cancel.is_set():
+                    break
+                duration = probe_duration_seconds(Path(path))
+                if duration is not None and (not math.isfinite(duration) or duration < 0):
+                    log.warning("Invalid media duration for %s: %s", path, duration)
+                    duration = None
+                if not cancel.is_set():
+                    self._commands.put(("duration", cancel, path, duration))
+
+    def _schedule_playlist_durations(self, files: tuple[str, ...]) -> None:
+        if files == self._duration_files:
+            return
+        self._duration_cancel.set()
+        self._duration_cancel = threading.Event()
+        self._duration_files = files
+        self._duration_jobs.put((self._duration_cancel, tuple(dict.fromkeys(files))))
+
+    def _playlist_timeline(self, status: PlayerStatus) -> tuple[bool, float | None, float | None]:
+        entry = self._playing_entry
+        if (not entry or entry[0] != self._playlist_path or self._playlist_playback_detached
+                or status.playback_request_id != self._playlist_request_id):
+            return False, None, None
+        _, index, files, _ = entry
+        self._schedule_playlist_durations(tuple(dict.fromkeys((*files, *self._cycle_completed))))
+        if status.duration_seconds is not None and math.isfinite(status.duration_seconds) and status.duration_seconds >= 0:
+            self._duration_values[files[index]] = status.duration_seconds
+        upcoming = (self._random_remaining or []) if self._random_play else range(index + 1, len(files))
+        completed = [self._duration_values.get(path) for path in self._cycle_completed]
+        remaining = [self._duration_values.get(files[item]) for item in upcoming]
+        current = self._duration_values.get(files[index])
+        base = sum(value for value in completed if value is not None) if all(
+            value is not None for value in completed) else None
+        durations = [*completed, current, *remaining]
+        total = sum(value for value in durations if value is not None) if all(
+            value is not None for value in durations) else None
+        if base is not None and status.state == STATE_STOPPED and status.message == "finished" and current is not None:
+            base += current
+        return True, base, total
+
     def _start_random_cycle(self, files: tuple[str, ...], current_index: int | None = None) -> None:
         self._random_remaining = [index for index in range(len(files)) if index != current_index]
         random.SystemRandom().shuffle(self._random_remaining)
@@ -342,15 +406,22 @@ class ControlCenter:
         self._playlist_advance_enabled = False
         if path != self._playlist_path:
             return
+        new_cycle = False
         if self._random_play:
             if self._random_remaining is None:
                 self._start_random_cycle(files, index)
             if not self._random_remaining and self._loop_playlist:
                 self._start_random_cycle(files)
+                new_cycle = True
             next_index = self._random_remaining.pop() if self._random_remaining else None
         else:
             next_index = index + 1 if index + 1 < len(files) else (0 if self._loop_playlist else None)
+            new_cycle = index + 1 >= len(files) and next_index is not None
         if next_index is not None:
+            if new_cycle:
+                self._cycle_completed.clear()
+            else:
+                self._cycle_completed.append(files[index])
             self._playlist_action("play_entry", path, revision, next_index, automatic=True)
 
     def _open_playlist(self, path: Path) -> bool:
@@ -538,6 +609,10 @@ class ControlCenter:
                     raise ValueError(f"not an available media file: {media}")
                 self._playing_entry = (path, index, files, revision)
                 if not automatic:
+                    self._cycle_completed.clear()
+                    self._duration_cancel.set()
+                    self._duration_values.clear()
+                    self._duration_files = None
                     self._random_remaining = None
                     if self._random_play:
                         self._start_random_cycle(files, index)
@@ -685,11 +760,14 @@ class ControlCenter:
             bool(self._playlist_path) and bool(status.media_path) and status.state in (STATE_PLAYING, STATE_PAUSED)
             and not self._playlist_contains_media(status.media_path)
         )
+        visible, position_base_seconds, duration_seconds = self._playlist_timeline(status)
         status = dataclasses.replace(
             status, web_url=self._web_url, app_status=self._app_status(), playlist_path=self._playlist_path,
             playlist_name=self._playlist_name, playlist_files=self._playlist_files,
             playlist_revision=self._playlist_revision,
             playlist_playback_detached=detached,
+            playlist_timeline_visible=visible, playlist_position_base_seconds=position_base_seconds,
+            playlist_duration_seconds=duration_seconds,
             loop_song=self._loop_song, loop_playlist=self._loop_playlist, random_play=self._random_play,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )

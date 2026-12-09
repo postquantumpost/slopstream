@@ -273,6 +273,130 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_playlist_timeline_is_async_and_follows_random_play_order(self):
+        started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        paths = [self.media, self.tmp_dir / "Second.mp3", self.tmp_dir / "Third.mp3"]
+        for path in paths[1:]:
+            path.write_bytes(b"media")
+        lengths = {str(path): seconds for path, seconds in zip(paths, (10.0, 20.0, 30.0))}
+
+        def probe(path):
+            started.set()
+            if not release.wait(WAIT_SECONDS):
+                raise TimeoutError("duration probe was not released")
+            return lengths[str(path)]
+
+        with mock.patch("slopstream_control.probe_duration_seconds", side_effect=probe), \
+                mock.patch("slopstream_control.random.SystemRandom.shuffle", lambda self, values: None):
+            control, waiter = self.start_control(duration_seconds=None)
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            playlist = store.create_from_files("Mix", [str(path) for path in paths])
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            control.perform("random_play")
+            control.play_playlist_entry(str(playlist), control.status().playlist_revision, 1)
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 2 and s.playlist_timeline_visible)
+            self.assertTrue(started.wait(WAIT_SECONDS))
+            self.assertIsNone(control.status().playlist_duration_seconds)
+            self.assertEqual(control.status().playlist_position_base_seconds, 0)
+            release.set()
+            waiter.wait_for(lambda s: s.media_id == 2 and s.playlist_duration_seconds == 60)
+            control.media_finished(2)
+            waiter.wait_for(lambda s: s.media_id == 3 and s.state == "playing" and
+                            s.playlist_position_base_seconds == 20)
+            self.assertEqual(control.status().media_path, str(paths[2]))
+            self.assertEqual(control.status().playlist_duration_seconds, 60)
+            control.media_finished(3)
+            waiter.wait_for(lambda s: s.media_id == 4 and s.state == "playing" and
+                            s.playlist_position_base_seconds == 50)
+            self.assertEqual(control.status().media_path, str(paths[0]))
+            control.media_finished(4)
+            waiter.wait_for(lambda s: s.media_id == 4 and s.message == "finished" and
+                            s.playlist_position_base_seconds == 60)
+
+    def test_playlist_timeline_starts_at_selected_entry_and_wraps_with_loop(self):
+        paths = [self.media, self.tmp_dir / "Second.mp3", self.tmp_dir / "Third.mp3"]
+        for path in paths[1:]:
+            path.write_bytes(b"media")
+        lengths = {str(path): seconds for path, seconds in zip(paths, (10.0, 20.0, 30.0))}
+        with mock.patch("slopstream_control.probe_duration_seconds", side_effect=lambda path: lengths[str(path)]):
+            control, waiter = self.start_control(duration_seconds=None)
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            playlist = store.create_from_files("Mix", [str(path) for path in paths])
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            control.perform("loop_playlist")
+            control.play_playlist_entry(str(playlist), control.status().playlist_revision, 1)
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 2 and s.playlist_duration_seconds == 50)
+            control.media_finished(2)
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 3 and
+                            s.playlist_position_base_seconds == 20)
+            control.media_finished(3)
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 4 and
+                            s.playlist_position_base_seconds == 0 and s.playlist_duration_seconds == 60)
+            control.open_and_play(self.media)
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 5)
+            self.assertFalse(control.status().playlist_timeline_visible)
+
+    def test_playlist_timeline_discards_results_from_an_old_playlist(self):
+        started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        second_media = self.tmp_dir / "Second.mp3"
+        second_media.write_bytes(b"second")
+
+        def probe(path):
+            if path == self.media:
+                started.set()
+                if not release.wait(WAIT_SECONDS):
+                    raise TimeoutError("duration probe was not released")
+                return 100.0
+            return 25.0
+
+        with mock.patch("slopstream_control.probe_duration_seconds", side_effect=probe):
+            control, waiter = self.start_control(duration_seconds=None)
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            first = store.create("First", str(self.media))
+            second = store.create("Second", str(second_media))
+            control.open_playlist(first)
+            control.play_playlist(str(first))
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 2 and s.playlist_timeline_visible)
+            self.assertTrue(started.wait(WAIT_SECONDS))
+            control.open_playlist(second)
+            control.play_playlist(str(second))
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 3 and s.playlist_timeline_visible)
+            self.assertIsNone(control.status().playlist_duration_seconds)
+            release.set()
+            waiter.wait_for(lambda s: s.media_id == 3 and s.playlist_duration_seconds == 25)
+            self.assertEqual(control.status().playlist_position_base_seconds, 0)
+
+    def test_unknown_playlist_entry_duration_keeps_total_and_later_position_unknown(self):
+        second = self.tmp_dir / "Second.mp3"
+        second.write_bytes(b"second")
+        probed = threading.Event()
+
+        def probe(path):
+            if path == second:
+                probed.set()
+                return 20.0
+            return None
+
+        with mock.patch("slopstream_control.probe_duration_seconds", side_effect=probe):
+            control, waiter = self.start_control(duration_seconds=None)
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            playlist = store.create_from_files("Mix", [str(self.media), str(second)])
+            control.open_playlist(playlist)
+            control.play_playlist(str(playlist))
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 2 and s.playlist_timeline_visible)
+            self.assertTrue(probed.wait(WAIT_SECONDS))
+            control.media_finished(2)
+            waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 3)
+            self.assertIsNone(control.status().playlist_duration_seconds)
+            self.assertIsNone(control.status().playlist_position_base_seconds)
+            self.assertIsNone(control.status().to_dict()["playlist_position_seconds"])
+
     def test_seek_clamps_and_preserves_playback_state(self):
         control, waiter = self.start_control(duration_seconds=25.0)
         control.forward_10_seconds()
@@ -648,8 +772,8 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing" and s.media_id > 2)
         waiter.wait_for(lambda s: s.media_id > 2 and s.state == "stopped" and s.message == "finished")
         self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
-        self.assertEqual([s.media_path for s in waiter.history if s.state == "playing"],
-                         [str(second), str(self.media)])
+        playing = {s.media_id: s.media_path for s in waiter.history if s.state == "playing"}
+        self.assertEqual(list(playing.values()), [str(second), str(self.media)])
 
     def test_unknown_duration_browser_end_advances_only_current_playing_media(self):
         control, waiter = self.start_control(duration_seconds=None)
@@ -1421,6 +1545,41 @@ class DesktopQuitTest(TempDirTestCase):
         control.web_client_connected()  # a browser stays open, so closing the desktop alone keeps running
         desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
+
+    def test_playlist_timeline_and_local_volume_slider(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            desktop._root.update_idletasks()
+            status = dataclasses.replace(control.status(), state="paused", position_seconds=5,
+                                         playlist_timeline_visible=True, playlist_position_base_seconds=20,
+                                         playlist_duration_seconds=None)
+            desktop._render(status)
+            desktop._root.update_idletasks()
+            self.assertTrue(desktop._playlist_timeline_frame.winfo_ismapped())
+            self.assertEqual(desktop._playlist_timeline_elapsed["text"], "25")
+            self.assertEqual(desktop._playlist_timeline_duration["text"], "--:--:--")
+            self.assertEqual(len(desktop._playlist_timeline_canvas.find_all()), 3)
+            desktop._render(dataclasses.replace(status, playlist_duration_seconds=100))
+            self.assertEqual(desktop._playlist_timeline_duration["text"], "01:40")
+            self.assertEqual(len(desktop._playlist_timeline_canvas.find_all()), 5)
+            desktop._render(dataclasses.replace(status, playlist_timeline_visible=False))
+            self.assertFalse(desktop._playlist_timeline_frame.winfo_ismapped())
+
+            volume = desktop._volume_canvas
+            self.assertEqual(desktop._volume_percent, 100)
+            with mock.patch.object(control, "perform") as perform:
+                desktop._volume_drag(types.SimpleNamespace(y=volume.winfo_height() // 2))
+                self.assertAlmostEqual(desktop._volume_percent, 50, delta=1)
+                desktop._volume_drag(types.SimpleNamespace(y=-100))
+                self.assertEqual(desktop._volume_percent, 100)
+                desktop._volume_drag(types.SimpleNamespace(y=volume.winfo_height() + 100))
+                self.assertEqual(desktop._volume_percent, 0)
+                desktop._change_volume(1)
+                self.assertEqual(desktop._volume_percent, 1)
+                perform.assert_not_called()
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
 
     def test_timeline_position_duration_and_animation(self):
         control, waiter, desktop = self.make_desktop()

@@ -72,6 +72,7 @@ COLORS = {
     "button_border": "#4da6ff",
     "disabled_text": "#2d5a80",
     "timeline": "#00c853",
+    "playlist_timeline": "#008f3b",
 }
 
 STATE_NO_MEDIA = "no media"
@@ -121,6 +122,9 @@ class PlayerStatus:
     playlist_files: tuple[str, ...] = ()
     playlist_revision: str = ""
     playlist_playback_detached: bool = False
+    playlist_timeline_visible: bool = False
+    playlist_duration_seconds: float | None = None
+    playlist_position_base_seconds: float | None = None
     loop_song: bool = False
     loop_playlist: bool = False
     random_play: bool = False
@@ -178,6 +182,10 @@ class PlayerStatus:
             "playlist_status_text": (f"playing from playlist {self.playlist_name}"
                                      if self.playlist_path and not self.playlist_playback_detached
                                      else "no playlist selected"),
+            "playlist_timeline_visible": self.playlist_timeline_visible,
+            "playlist_duration_seconds": self.playlist_duration_seconds,
+            "playlist_position_seconds": (self.playlist_position_base_seconds + self.current_position_seconds()
+                                          if self.playlist_position_base_seconds is not None else None),
             "playlist_file_names": [Path(path).name for path in self.playlist_files],
             "playlist_revision": self.playlist_revision,
             "playlist_a": ({"path": self.playlist_a[0], "name": self.playlist_a[1]} if self.playlist_a else None),

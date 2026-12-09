@@ -147,7 +147,12 @@ class DesktopUI:
         self._image_area_sizes_pixels: dict[object, tuple[int, int]] = {}
         self._image_photos: dict[tuple[int, int], object] = {}  # Tk images by size, kept alive while shown
         self._image_resize_job: str | None = None
-        image_area = tk.Frame(self._tab_pages["player"], width=1, height=1)
+        player_page = self._tab_pages["player"]
+        visuals = tk.Frame(player_page)
+        visuals.grid(row=0, column=0, sticky="nsew")
+        visuals.columnconfigure(0, weight=1)
+        visuals.rowconfigure(0, weight=1)
+        image_area = tk.Frame(visuals, width=1, height=1)
         image_area.grid(row=0, column=0, sticky="nsew")
         image_area.pack_propagate(False)  # sized by the page, not by the image inside it
         image_label = tk.Label(image_area)
@@ -156,30 +161,47 @@ class DesktopUI:
         if self._image_source is not None:
             image_area.bind("<Configure>", lambda event, area=image_area: self._on_image_area_configure(area, event))
 
-        player_page = self._tab_pages["player"]
-        timeline = tk.Frame(player_page)
-        timeline.grid(row=1, column=0, sticky="ew", pady=(6, 0))
-        timeline.columnconfigure(1, weight=1)
-        self._timeline_elapsed_width = tk.Label(timeline, foreground=COLORS["background"])
-        self._timeline_elapsed_width.grid(row=0, column=0, padx=(0, 6))
-        self._timeline_elapsed = tk.Label(timeline, foreground=COLORS["timeline"], anchor="e")
-        self._timeline_elapsed.grid(row=0, column=0, sticky="e", padx=(0, 6))
-        self._timeline_canvas = tk.Canvas(
-            timeline, height=36, background=COLORS["background"], highlightthickness=0, borderwidth=0,
+        self._volume_percent = 100
+        self._volume_canvas = tk.Canvas(
+            visuals, width=52, background=COLORS["background"], highlightthickness=0, borderwidth=0, takefocus=True,
         )
-        self._timeline_canvas.grid(row=0, column=1, sticky="ew")
-        self._timeline_duration = tk.Label(timeline, foreground=COLORS["timeline"])
-        self._timeline_duration.grid(row=0, column=2, padx=(6, 0))
+        self._volume_canvas.grid(row=0, column=1, sticky="ns")
+        self._volume_canvas.bind("<Configure>", lambda _: self._draw_volume())
+        self._volume_canvas.bind("<Button-1>", self._volume_drag)
+        self._volume_canvas.bind("<B1-Motion>", self._volume_drag)
+        self._volume_canvas.bind("<Up>", lambda _: self._change_volume(1))
+        self._volume_canvas.bind("<Down>", lambda _: self._change_volume(-1))
+
+        def make_timeline(row: int, color: str) -> tuple[tk.Frame, tk.Label, tk.Label, tk.Canvas, tk.Label]:
+            frame = tk.Frame(player_page)
+            frame.grid(row=row, column=0, sticky="ew", pady=(6, 0))
+            frame.columnconfigure(1, weight=1)
+            width_label = tk.Label(frame, foreground=COLORS["background"])
+            width_label.grid(row=0, column=0, padx=(0, 6))
+            elapsed_label = tk.Label(frame, foreground=color, anchor="e")
+            elapsed_label.grid(row=0, column=0, sticky="e", padx=(0, 6))
+            canvas = tk.Canvas(frame, height=36, background=COLORS["background"], highlightthickness=0, borderwidth=0)
+            canvas.grid(row=0, column=1, sticky="ew")
+            duration_label = tk.Label(frame, foreground=color)
+            duration_label.grid(row=0, column=2, padx=(6, 0))
+            canvas.bind("<Configure>", lambda _: self._draw_timeline())
+            return frame, width_label, elapsed_label, canvas, duration_label
+
+        (self._timeline_frame, self._timeline_elapsed_width, self._timeline_elapsed,
+         self._timeline_canvas, self._timeline_duration) = make_timeline(1, COLORS["timeline"])
+        (self._playlist_timeline_frame, self._playlist_timeline_elapsed_width, self._playlist_timeline_elapsed,
+         self._playlist_timeline_canvas, self._playlist_timeline_duration) = make_timeline(
+             2, COLORS["playlist_timeline"])
+        self._playlist_timeline_frame.grid_remove()
         self._timeline_status = PlayerStatus()
         self._timeline_job: str | None = None
-        self._timeline_canvas.bind("<Configure>", lambda _: self._draw_timeline())
         self._name_label = tk.Label(player_page, font=name_font, anchor="w", justify="left")
-        self._name_label.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self._name_label.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         self._path_label = tk.Label(player_page, anchor="w", justify="left")
-        self._path_label.grid(row=3, column=0, sticky="ew")
+        self._path_label.grid(row=4, column=0, sticky="ew")
 
         controls = tk.Frame(player_page)
-        controls.grid(row=4, column=0, sticky="w", pady=(10, 0))
+        controls.grid(row=5, column=0, sticky="w", pady=(10, 0))
         for action in CONTROL_ACTIONS:
             button = tk.Button(
                 controls, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
@@ -192,16 +214,16 @@ class DesktopUI:
         self._add_to_playlist_button.pack(side=tk.LEFT, padx=(0, 6))
 
         toggles = tk.Frame(player_page)
-        toggles.grid(row=5, column=0, sticky="w", pady=(6, 0))
+        toggles.grid(row=6, column=0, sticky="w", pady=(6, 0))
         for action in TOGGLE_ACTIONS:
             button = tk.Button(toggles, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
 
         self._player_playlist_label = tk.Label(player_page, anchor="w", justify="left")
-        self._player_playlist_label.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+        self._player_playlist_label.grid(row=7, column=0, sticky="ew", pady=(10, 0))
         self._status_label = tk.Label(player_page, anchor="w", justify="left")
-        self._status_label.grid(row=7, column=0, sticky="ew", pady=(10, 0))
+        self._status_label.grid(row=8, column=0, sticky="ew", pady=(10, 0))
 
         detail_page = self._tab_pages["playlist"]
         detail_page.rowconfigure(0, weight=0)
@@ -387,28 +409,68 @@ class DesktopUI:
     def _draw_timeline(self) -> None:
         status = self._timeline_status
         position_seconds = status.current_position_seconds()
-        duration_seconds = status.duration_seconds
+        self._draw_timeline_row(self._timeline_canvas, self._timeline_elapsed, self._timeline_elapsed_width,
+                                self._timeline_duration, position_seconds, status.duration_seconds, COLORS["timeline"])
+        if status.playlist_timeline_visible:
+            self._playlist_timeline_frame.grid()
+            playlist_position_seconds = (status.playlist_position_base_seconds + position_seconds
+                                         if status.playlist_position_base_seconds is not None else None)
+            self._draw_timeline_row(
+                self._playlist_timeline_canvas, self._playlist_timeline_elapsed,
+                self._playlist_timeline_elapsed_width, self._playlist_timeline_duration,
+                playlist_position_seconds, status.playlist_duration_seconds, COLORS["playlist_timeline"],
+            )
+        else:
+            self._playlist_timeline_frame.grid_remove()
+
+    def _draw_timeline_row(self, canvas: tk.Canvas, elapsed: tk.Label, elapsed_width: tk.Label, duration: tk.Label,
+                           position_seconds: float | None, duration_seconds: float | None, color: str) -> None:
         duration_known = duration_seconds is not None and math.isfinite(duration_seconds) and duration_seconds >= 0
-        self._timeline_elapsed.configure(text=self._timeline_time(position_seconds))
+        elapsed.configure(text=self._timeline_time(position_seconds))
         duration_text = self._timeline_time(duration_seconds if duration_known else None)
-        self._timeline_duration.configure(text=duration_text)
-        self._timeline_elapsed_width.configure(text=duration_text)
-        canvas = self._timeline_canvas
+        duration.configure(text=duration_text)
+        elapsed_width.configure(text=duration_text)
         canvas.delete("all")
         left_pixels, right_pixels, y_pixels = 8, max(8, canvas.winfo_width() - 8), 13
-        color = COLORS["timeline"]
         canvas.create_line(left_pixels, y_pixels, right_pixels, y_pixels, fill=color, width=2)
         canvas.create_line(left_pixels + 10, y_pixels - 4, left_pixels, y_pixels,
                            left_pixels + 10, y_pixels + 4, fill=color, width=2)
         canvas.create_line(right_pixels - 10, y_pixels - 4, right_pixels, y_pixels,
                            right_pixels - 10, y_pixels + 4, fill=color, width=2)
-        if duration_known and duration_seconds is not None:
+        if duration_known and duration_seconds is not None and position_seconds is not None:
             fraction = min(1.0, max(0.0, position_seconds / duration_seconds)) if duration_seconds > 0 else 0
             x_pixels = left_pixels + (right_pixels - left_pixels) * fraction
             tip_pixels = y_pixels + 4
             canvas.create_line(x_pixels, 33.5, x_pixels, tip_pixels, fill=color, width=2)
             canvas.create_line(x_pixels - 3, tip_pixels + 7.5, x_pixels, tip_pixels,
                                x_pixels + 3, tip_pixels + 7.5, fill=color, width=2)
+
+    def _draw_volume(self) -> None:
+        canvas = self._volume_canvas
+        canvas.delete("all")
+        top_pixels, bottom_pixels, x_pixels = 12, max(12, canvas.winfo_height() - 12), 14
+        color = COLORS["button_border"]
+        canvas.create_line(x_pixels, top_pixels, x_pixels, bottom_pixels, fill=color, width=2)
+        canvas.create_line(x_pixels - 4, top_pixels + 10, x_pixels, top_pixels,
+                           x_pixels + 4, top_pixels + 10, fill=color, width=2)
+        canvas.create_line(x_pixels - 4, bottom_pixels - 10, x_pixels, bottom_pixels,
+                           x_pixels + 4, bottom_pixels - 10, fill=color, width=2)
+        y_pixels = bottom_pixels - (bottom_pixels - top_pixels) * self._volume_percent / 100
+        tip_pixels = x_pixels + 4
+        canvas.create_line(34.5, y_pixels, tip_pixels, y_pixels, fill=color, width=2)
+        canvas.create_line(tip_pixels + 7.5, y_pixels - 3, tip_pixels, y_pixels,
+                           tip_pixels + 7.5, y_pixels + 3, fill=color, width=2)
+
+    def _volume_drag(self, event: tk.Event) -> None:
+        self._volume_canvas.focus_set()
+        top_pixels, bottom_pixels = 12, max(13, self._volume_canvas.winfo_height() - 12)
+        self._volume_percent = round(100 * (bottom_pixels - event.y) / (bottom_pixels - top_pixels))
+        self._volume_percent = max(0, min(100, self._volume_percent))
+        self._draw_volume()
+
+    def _change_volume(self, delta_percent: int) -> None:
+        self._volume_percent = max(0, min(100, self._volume_percent + delta_percent))
+        self._draw_volume()
 
     def _tick_timeline(self) -> None:
         self._timeline_job = None

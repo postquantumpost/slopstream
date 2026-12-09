@@ -91,6 +91,13 @@ to deselect it; deselecting a playlist does not change the current playlist.
   with leading zero hours and minutes omitted. The elapsed time retains the
   spacing needed for the full duration. If the duration is unknown, it shows `--:--:--`
   and hides the position arrow until the duration is known.
+  When playing from a playlist, a darker timeline shows progress through the
+  current playback run in play order, including a shuffled order. Its duration
+  covers the selected starting entry and remaining entries; when playlist
+  looping starts a new cycle, it resets. Durations are measured in the
+  background, so the timeline shows unknown values until they can be calculated.
+  The vertical slider beside the image controls volume independently in each
+  browser, initially 100%. The desktop slider is currently display-only.
   The playlist line reflects the selected playlist. If the currently playing playlist entry is
   removed, a file outside the current playlist is played from file browse,
   or a playlist that does not contain the playing media is selected, playback
@@ -281,13 +288,16 @@ up the chain. Its fields are `state` (`no media`, `stopped`, `playing`,
 `position_seconds`, `position_monotonic_seconds`, `duration_seconds`,
 `web_url`, `app_status` (the application status line), `playlist_path`,
 `playlist_name`, `playlist_files` (ordered full paths), `playlist_revision`
-(an opaque snapshot identifier), `playlist_playback_detached`, `loop_song`,
+(an opaque snapshot identifier), `playlist_playback_detached`,
+`playlist_timeline_visible`, `playlist_position_base_seconds`,
+`playlist_duration_seconds`, `loop_song`,
 `loop_playlist`, `random_play`, `playlist_a`,
 `playlist_b` (each a `(path, name)` pair or `None`) and `playlists`. `message`
 belongs to the player; the control center stamps the application and playlist fields.
 `to_dict()` returns everything an interface renders, including the tabs and
 their messages, so every interface shows the same thing; the web interface
-sends it as JSON.
+sends it as JSON. It includes `playlist_position_seconds`, or `null` when the
+elapsed playlist position cannot be determined.
 
 **`MediaPlayerInterface`** (`slopstream_backend`) is the player interface
 shared by the generic player and every media type backend:

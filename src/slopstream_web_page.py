@@ -39,14 +39,19 @@ WEB_PAGE = """<!DOCTYPE html>
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
   #player_playlist { margin-top: 10px; overflow-wrap: anywhere; }
   /* The application image takes the space left over, pushing the lines below to the bottom. */
+  #visuals { flex: 1 1 0; min-height: 0; display: flex; }
   .image_area { flex: 1 1 0; min-height: 0; }
   .app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
-  #timeline { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--timeline); }
-  #timeline_elapsed_slot { display: grid; text-align: right; }
-  #timeline_elapsed_slot > span { grid-area: 1 / 1; }
-  #timeline_elapsed_width { visibility: hidden; }
-  #timeline svg { flex: 1 1 0; min-width: 0; height: 36px; overflow: visible;
-    stroke: var(--timeline); stroke-width: 2; fill: none; }
+  #volume { flex: 0 0 52px; height: 100%; min-height: 0; stroke: var(--button_border);
+    stroke-width: 2; fill: none; touch-action: none; cursor: pointer; }
+  .timeline { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--timeline); }
+  .timeline[hidden] { display: none; }
+  #playlist_timeline { color: var(--playlist_timeline); }
+  .timeline_elapsed_slot { display: grid; text-align: right; }
+  .timeline_elapsed_slot > span { grid-area: 1 / 1; }
+  .timeline_elapsed_width { visibility: hidden; }
+  .timeline svg { flex: 1 1 0; min-width: 0; height: 36px; overflow: visible;
+    stroke: currentColor; stroke-width: 2; fill: none; }
   /* The bottom line: the version, then the application-wide status in the space to its right. */
   #bottom_line { display: flex; gap: 16px; margin-top: 6px; }
   #version_text { flex: none; white-space: nowrap; }
@@ -78,10 +83,16 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="tab_bar"></div>
 <div id="tab_panel">
 <div class="tab_page" id="page_player" data-tab="player">
-<div class="image_area"><img class="app_image" src="/slopstream.jpeg" alt="slopstream"
+<div id="visuals"><div class="image_area"><img class="app_image" src="/slopstream.jpeg" alt="slopstream"
  onerror="this.hidden = true"></div>
-<div id="timeline" role="group" aria-label="Playback timeline">
-<span id="timeline_elapsed_slot"><span id="timeline_elapsed_width" aria-hidden="true">--:--:--</span>
+<svg id="volume" role="slider" aria-label="Volume" aria-orientation="vertical" aria-valuemin="0"
+ aria-valuemax="100" aria-valuenow="100" tabindex="0">
+<line id="volume_line"></line><path id="volume_top"></path><path id="volume_bottom"></path>
+<g id="volume_marker"><line x1="34.5" y1="0" x2="18" y2="0"></line>
+<path d="M 25.5 -3 L 18 0 L 25.5 3"></path></g></svg></div>
+<div id="timeline" class="timeline" role="group" aria-label="Playback timeline">
+<span id="timeline_elapsed_slot" class="timeline_elapsed_slot">
+<span id="timeline_elapsed_width" class="timeline_elapsed_width" aria-hidden="true">--:--:--</span>
 <span id="timeline_elapsed">00</span></span>
 <svg id="timeline_svg" aria-hidden="true">
 <line id="timeline_line"></line><path id="timeline_left"></path><path id="timeline_right"></path>
@@ -90,6 +101,15 @@ WEB_PAGE = """<!DOCTYPE html>
 </svg>
 <span id="timeline_duration">--:--:--</span>
 </div>
+<div id="playlist_timeline" class="timeline" role="group" aria-label="Playlist timeline" hidden>
+<span class="timeline_elapsed_slot"><span id="playlist_timeline_elapsed_width" class="timeline_elapsed_width"
+ aria-hidden="true">--:--:--</span><span id="playlist_timeline_elapsed">00</span></span>
+<svg id="playlist_timeline_svg" aria-hidden="true">
+<line id="playlist_timeline_line"></line><path id="playlist_timeline_left"></path>
+<path id="playlist_timeline_right"></path>
+<g id="playlist_timeline_marker"><line x1="0" y1="33.5" x2="0" y2="17"></line>
+<path d="M -3 24.5 L 0 17 L 3 24.5"></path></g></svg>
+<span id="playlist_timeline_duration">--:--:--</span></div>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
@@ -170,31 +190,39 @@ function timelineTime(seconds) {
 
 function drawTimeline() {
   if (!latest) { return; }
-  const duration = latest.duration_seconds;
-  const known = duration !== null && Number.isFinite(duration) && duration >= 0;
   const elapsed = latest.state === "playing"
     ? (performance.now() - timelineAnchorMilliseconds) / 1000 : 0;
-  const position = Math.max(0, known ? Math.min(duration, latest.position_seconds + elapsed)
-    : latest.position_seconds + elapsed);
-  byId("timeline_elapsed").textContent = timelineTime(position);
+  drawTimelineRow("timeline", latest.position_seconds + elapsed, latest.duration_seconds, "Playback");
+  byId("playlist_timeline").hidden = !latest.playlist_timeline_visible;
+  if (latest.playlist_timeline_visible) {
+    const position = latest.playlist_position_seconds === null ? null : latest.playlist_position_seconds + elapsed;
+    drawTimelineRow("playlist_timeline", position, latest.playlist_duration_seconds, "Playlist");
+  }
+}
+
+function drawTimelineRow(id, positionSeconds, duration, name) {
+  const known = duration !== null && Number.isFinite(duration) && duration >= 0;
+  const position = positionSeconds === null ? null : Math.max(0, known ? Math.min(duration, positionSeconds)
+    : positionSeconds);
+  byId(id + "_elapsed").textContent = timelineTime(position);
   const durationText = timelineTime(known ? duration : null);
-  byId("timeline_duration").textContent = durationText;
-  byId("timeline_elapsed_width").textContent = durationText;
-  byId("timeline").setAttribute("aria-label", "Playback position " + timelineTime(position)
+  byId(id + "_duration").textContent = durationText;
+  byId(id + "_elapsed_width").textContent = durationText;
+  byId(id).setAttribute("aria-label", name + " position " + timelineTime(position)
     + " of " + durationText);
-  const svg = byId("timeline_svg");
+  const svg = byId(id + "_svg");
   const width = svg.clientWidth;
   if (width <= 0) { return; }
   const left = 8, right = Math.max(left, width - 8), y = 13;
   svg.setAttribute("viewBox", `0 0 ${width} 36`);
-  const line = byId("timeline_line");
+  const line = byId(id + "_line");
   line.setAttribute("x1", left); line.setAttribute("y1", y);
   line.setAttribute("x2", right); line.setAttribute("y2", y);
-  byId("timeline_left").setAttribute("d", `M ${left + 10} ${y - 4} L ${left} ${y} L ${left + 10} ${y + 4}`);
-  byId("timeline_right").setAttribute("d", `M ${right - 10} ${y - 4} L ${right} ${y} L ${right - 10} ${y + 4}`);
-  const marker = byId("timeline_marker");
-  marker.setAttribute("visibility", known ? "visible" : "hidden");
-  if (known) {
+  byId(id + "_left").setAttribute("d", `M ${left + 10} ${y - 4} L ${left} ${y} L ${left + 10} ${y + 4}`);
+  byId(id + "_right").setAttribute("d", `M ${right - 10} ${y - 4} L ${right} ${y} L ${right - 10} ${y + 4}`);
+  const marker = byId(id + "_marker");
+  marker.setAttribute("visibility", known && position !== null ? "visible" : "hidden");
+  if (known && position !== null) {
     const fraction = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
     marker.setAttribute("transform", `translate(${left + (right - left) * fraction}, 0)`);
   }
@@ -208,7 +236,54 @@ function animateTimeline() {
   }
 }
 
-new ResizeObserver(drawTimeline).observe(byId("timeline_svg"));
+const timelineResize = new ResizeObserver(drawTimeline);
+timelineResize.observe(byId("timeline_svg"));
+timelineResize.observe(byId("playlist_timeline_svg"));
+
+const volume = byId("volume");
+let volumePercent = 100;
+function drawVolume() {
+  const height = volume.clientHeight;
+  if (height <= 0) { return; }
+  const top = 12, bottom = Math.max(12, height - 12), x = 14;
+  volume.setAttribute("viewBox", `0 0 52 ${height}`);
+  const line = byId("volume_line");
+  line.setAttribute("x1", x); line.setAttribute("y1", top);
+  line.setAttribute("x2", x); line.setAttribute("y2", bottom);
+  byId("volume_top").setAttribute("d", `M ${x - 4} ${top + 10} L ${x} ${top} L ${x + 4} ${top + 10}`);
+  byId("volume_bottom").setAttribute("d", `M ${x - 4} ${bottom - 10} L ${x} ${bottom} L ${x + 4} ${bottom - 10}`);
+  byId("volume_marker").setAttribute("transform", `translate(0, ${bottom - (bottom - top) * volumePercent / 100})`);
+  volume.setAttribute("aria-valuenow", String(volumePercent));
+}
+function setVolume(value) {
+  volumePercent = Math.max(0, Math.min(100, Math.round(value)));
+  audio.volume = volumePercent / 100;
+  drawVolume();
+}
+function volumeFromPointer(event) {
+  const bounds = volume.getBoundingClientRect();
+  const bottom = Math.max(13, bounds.height - 12);
+  setVolume(100 * (bottom - (event.clientY - bounds.top)) / (bottom - 12));
+}
+volume.addEventListener("pointerdown", (event) => {
+  if (closedMessage || event.button !== 0) { return; }
+  volume.setPointerCapture(event.pointerId);
+  volume.focus();
+  volumeFromPointer(event);
+});
+volume.addEventListener("pointermove", (event) => {
+  if (!closedMessage && volume.hasPointerCapture(event.pointerId)) { volumeFromPointer(event); }
+});
+volume.addEventListener("keydown", (event) => {
+  if (closedMessage) { return; }
+  if (event.key === "ArrowUp" || event.key === "ArrowRight") { setVolume(volumePercent + 1); }
+  else if (event.key === "ArrowDown" || event.key === "ArrowLeft") { setVolume(volumePercent - 1); }
+  else if (event.key === "Home") { setVolume(0); }
+  else if (event.key === "End") { setVolume(100); }
+  else { return; }
+  event.preventDefault();
+});
+new ResizeObserver(drawVolume).observe(volume);
 
 // The player status line inside the player tab, and the application status line at the bottom.
 function renderStatusText() {
