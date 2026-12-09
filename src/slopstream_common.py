@@ -20,7 +20,7 @@ DEFAULT_HEIGHT_PIXELS = 768
 # Player controls shown by every user interface, in display order.
 CONTROL_ACTIONS = ("play", "pause", "back_10_seconds", "forward_10_seconds", "stop")
 TOGGLE_ACTIONS = ("loop_song", "loop_playlist", "random_play")
-NAVIGATION_ACTIONS = ("restart", "prev", "next")
+NAVIGATION_ACTIONS = ("prev", "restart", "next")
 PLAYLIST_SLOT_ADD_ACTIONS = ("add_to_playlist_a", "add_to_playlist_b")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.

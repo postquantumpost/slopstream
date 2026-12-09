@@ -25,16 +25,14 @@ WEB_PAGE = """<!DOCTYPE html>
   .tab_message { margin-top: 8px; overflow-wrap: anywhere; }
   #media_name { font-size: 1.4em; font-weight: bold; margin-top: 8px; overflow-wrap: anywhere; }
   #media_path { overflow-wrap: anywhere; }
+  .player_button_row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; margin-top: 6px; }
   #controls { margin-top: 10px; }
-  #player_controls { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
-  #playback_toggles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  #add_playlist { margin-top: 10px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
   button:hover:enabled { background: var(--button_hover_background); }
   button:disabled, button.active:disabled { color: var(--disabled_text); border-color: var(--disabled_text);
     background: var(--button_background); }
-  #controls button { min-width: 6.5em; margin-right: 6px; }
+  .player_button_row button { min-width: 6.5em; }
   button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: var(--button_active_background); }
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
   #player_playlist { margin-top: 10px; overflow-wrap: anywhere; }
@@ -114,8 +112,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <span id="playlist_timeline_duration">--:--:--</span></div></div>
 <div id="media_name"></div>
 <div id="media_path"></div>
-<div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
-<div id="playback_toggles"></div>
+<div id="controls" class="player_button_row"></div>
+<div id="playback_navigation" class="player_button_row"></div>
+<div id="playlist_controls" class="player_button_row"><button id="add_playlist"></button></div>
 <div id="player_playlist"></div>
 <div id="status_text"></div>
 </div>
@@ -788,19 +787,25 @@ function render(s) {
   byId("add_playlist").textContent = s.button_labels.add_playlist;
   browseButtons();
   const controls = byId("controls");
-  renderButtons(controls, s.controls, s.button_labels, perform, 0);
+  renderButtons(controls, [
+    ...s.controls.filter(action => !["back_10_seconds", "forward_10_seconds"].includes(action)),
+    ...Object.keys(s.toggles)
+  ], s.button_labels, perform, 0);
   for (const button of controls.children) {
     button.classList.toggle("active", button.dataset.action === s.active_control);
   }
-  const toggles = byId("playback_toggles");
-  renderButtons(toggles, [...Object.keys(s.toggles), ...s.navigation_controls, ...s.playlist_slot_add_controls],
-    s.button_labels, perform, 0);
-  for (const button of toggles.children) {
+  for (const button of controls.children) {
     if (!(button.dataset.action in s.toggles)) { continue; }
     const active = s.toggles[button.dataset.action];
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   }
+  const navigation = byId("playback_navigation");
+  renderButtons(navigation, [
+    ...s.navigation_controls, "back_10_seconds", "forward_10_seconds"
+  ], s.button_labels, perform, 0);
+  renderButtons(byId("playlist_controls"), s.playlist_slot_add_controls,
+    s.button_labels, perform, 1);
   syncAudio(s);
   renderStatusText();
 }

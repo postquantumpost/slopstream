@@ -1754,7 +1754,7 @@ class WebUITest(TempDirTestCase):
                 self.assertEqual(response.status, 202)
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
-        self.assertEqual(status["navigation_controls"], ["restart", "prev", "next"])
+        self.assertEqual(status["navigation_controls"], ["prev", "restart", "next"])
 
     def test_add_to_playlist_slot_api(self):
         for action in ("add_to_playlist_a", "add_to_playlist_b"):
@@ -2383,8 +2383,14 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: s.position_seconds == 10)
             self.assertEqual(control.status().state, "stopped")
             self.assertEqual([button["text"] for button in desktop._buttons["random_play"].master.winfo_children()],
-                             ["loop song", "loop playlist", "random play", "restart", "prev", "next",
-                              "add to A playlist", "add to B playlist"])
+                             ["▶ play", "⏸ pause", "⏹ stop",
+                              "loop song", "loop playlist", "random play"])
+            self.assertEqual([button["text"] for button in desktop._buttons["next"].master.winfo_children()],
+                             ["prev", "restart", "next", "-10s", "+10s"])
+            self.assertEqual(
+                [button["text"] for button in desktop._add_to_playlist_button.master.winfo_children()],
+                ["➕ add to current playlist", "add to A playlist", "add to B playlist"],
+            )
             self.assertIn("add to current playlist", desktop._add_to_playlist_button["text"])
             desktop._buttons["add_to_playlist_a"].invoke()
             waiter.wait_for(lambda s: s.playlist_a is not None)

@@ -215,32 +215,39 @@ class DesktopUI:
 
         controls = tk.Frame(player_page)
         controls.grid(row=5, column=0, sticky="w", pady=(10, 0))
-        for action in CONTROL_ACTIONS:
+        for action in ("play", "pause", "stop", *TOGGLE_ACTIONS):
             button = tk.Button(
                 controls, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
             )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
-        self._add_to_playlist_button = tk.Button(
-            controls, text=BUTTON_LABELS["add_playlist"], command=self._control.add_to_playlist
-        )
-        self._add_to_playlist_button.pack(side=tk.LEFT, padx=(0, 6))
 
-        toggles = tk.Frame(player_page)
-        toggles.grid(row=6, column=0, sticky="w", pady=(6, 0))
-        for action in TOGGLE_ACTIONS:
-            button = tk.Button(toggles, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a))
+        navigation = tk.Frame(player_page)
+        navigation.grid(row=6, column=0, sticky="w", pady=(6, 0))
+        for action in (*NAVIGATION_ACTIONS, "back_10_seconds", "forward_10_seconds"):
+            button = tk.Button(
+                navigation, text=BUTTON_LABELS[action], width=9, command=lambda a=action: self._control.perform(a)
+            )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
-        for action in (*NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS):
-            button = tk.Button(toggles, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a))
+
+        playlist_controls = tk.Frame(player_page)
+        playlist_controls.grid(row=7, column=0, sticky="w", pady=(6, 0))
+        self._add_to_playlist_button = tk.Button(
+            playlist_controls, text=BUTTON_LABELS["add_playlist"], command=self._control.add_to_playlist
+        )
+        self._add_to_playlist_button.pack(side=tk.LEFT, padx=(0, 6))
+        for action in PLAYLIST_SLOT_ADD_ACTIONS:
+            button = tk.Button(
+                playlist_controls, text=BUTTON_LABELS[action], command=lambda a=action: self._control.perform(a)
+            )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._buttons[action] = button
 
         self._player_playlist_label = tk.Label(player_page, anchor="w", justify="left")
-        self._player_playlist_label.grid(row=7, column=0, sticky="ew", pady=(10, 0))
+        self._player_playlist_label.grid(row=8, column=0, sticky="ew", pady=(10, 0))
         self._status_label = tk.Label(player_page, anchor="w", justify="left")
-        self._status_label.grid(row=8, column=0, sticky="ew", pady=(10, 0))
+        self._status_label.grid(row=9, column=0, sticky="ew", pady=(10, 0))
 
         detail_page = self._tab_pages["playlist"]
         detail_page.rowconfigure(0, weight=0)

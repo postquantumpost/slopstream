@@ -18,9 +18,9 @@ time.
 - slideshow
 - recording
 - touchscreen friendly
-- create playlist from directory
-- no dot dot
 - scrolling text when fields are too narrow
+- search
+- recursive add
 
 ## Requirements
 
