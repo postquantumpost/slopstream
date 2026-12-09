@@ -505,6 +505,8 @@ class WebUITest(TempDirTestCase):
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.playlist_name == "new mix")
         self.assertEqual(Path(self.control.status().playlist_path).name, "u.new_mix.0.playlist.json")
+        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            self.assertEqual(json.load(response)["playlist_status_text"], "playing from playlist new mix")
 
     def test_page_status_events_and_actions(self):
         with urllib.request.urlopen(self.base_url + "/", timeout=WAIT_SECONDS) as response:
@@ -523,6 +525,7 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(status["version_text"], f"version {slopstream_version.__version__}")
         self.assertEqual(status["controls"], ["play", "pause", "stop"])
         self.assertEqual(status["playlist_file_names"], [])
+        self.assertEqual(status["playlist_status_text"], "no playlist selected")
         self.assertEqual(status["web_url"], self.web.url)
         self.assertTrue(self.web.url.endswith(f":{self.web.port}/"))
 
@@ -706,6 +709,7 @@ class DesktopQuitTest(TempDirTestCase):
         desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         try:
             desktop._render(control.status())
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "no playlist selected")
             self.assertEqual(desktop._playlist_name_label.cget("text"), "no list selected")
             self.assertEqual(desktop._playlist_list.get(0), "no playlists")
             self.assertEqual(desktop._playlist_detail_name.cget("text"), "no list selected")
@@ -725,6 +729,7 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: s.playlist_name == "unnamed")
             desktop._render(control.status())
             self.assertEqual(desktop._playlist_name_label.cget("text"), "unnamed")
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing from playlist unnamed")
             self.assertEqual(desktop._playlist_list.get(0), "unnamed")
             self.assertEqual(desktop._playlist_detail_name.cget("text"), "unnamed")
             self.assertEqual(desktop._playlist_file_list.get(0, "end"), (self.media.name,))
@@ -794,6 +799,7 @@ class DesktopQuitTest(TempDirTestCase):
             editor.event_generate("<FocusOut>")
             waiter.wait_for(lambda s: s.playlist_name == "Second renamed")
             desktop._render(control.status())
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing from playlist Second renamed")
             desktop._playlist_detail_name.event_generate("<Button-1>")
             editor = desktop._playlist_editor
             editor.delete(0, "end")
@@ -803,6 +809,7 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: s.playlist_path == str(third))
             desktop._render(control.status())
             self.assertIsNone(desktop._playlist_editor)
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing from playlist Third")
             waiter.wait_for(lambda s: "Playlist changed; rename canceled" in s.app_status)
             self.assertEqual(store.read(third)["name"], "Third")
         finally:

@@ -36,6 +36,7 @@ WEB_PAGE = """<!DOCTYPE html>
   #controls button { min-width: 6.5em; margin-right: 6px; }
   button.active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.5); background: var(--button_active_background); }
   #status_text { margin-top: 10px; overflow-wrap: anywhere; }
+  #player_playlist { margin-top: 10px; overflow-wrap: anywhere; }
   /* The application image takes the space left over, pushing the lines below to the bottom. */
   .image_area { flex: 1 1 0; min-height: 0; }
   .app_image { display: block; width: 100%; height: 100%; object-fit: scale-down; }
@@ -75,6 +76,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="media_name"></div>
 <div id="media_path"></div>
 <div id="player_controls"><div id="controls"></div><button id="add_playlist"></button></div>
+<div id="player_playlist"></div>
 <div id="status_text"></div>
 </div>
 <div class="tab_page" id="page_playlist" data-tab="playlist" hidden>
@@ -407,6 +409,7 @@ function render(s) {
   byId("app_name").textContent = s.app_name;
   byId("media_name").textContent = s.display_media_name;
   byId("media_path").textContent = s.display_media_path;
+  byId("player_playlist").textContent = s.playlist_status_text;
   byId("version_text").textContent = s.version_text;
   const webUrl = byId("web_url");
   if (webUrl.getAttribute("href") !== s.web_url) {

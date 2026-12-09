@@ -170,8 +170,10 @@ class DesktopUI:
         )
         self._add_to_playlist_button.pack(side=tk.LEFT, padx=(0, 6))
 
+        self._player_playlist_label = tk.Label(player_page, anchor="w", justify="left")
+        self._player_playlist_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         self._status_label = tk.Label(player_page, anchor="w", justify="left")
-        self._status_label.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        self._status_label.grid(row=5, column=0, sticky="ew", pady=(10, 0))
 
         detail_page = self._tab_pages["playlist"]
         detail_page.rowconfigure(0, weight=0)
@@ -294,7 +296,8 @@ class DesktopUI:
         self._app_status_label = tk.Label(bottom_line, anchor="w", justify="left")
         self._app_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(16, 0))
 
-        for label in (self._name_label, self._path_label, self._status_label, self._app_status_label):
+        for label in (self._name_label, self._path_label, self._player_playlist_label,
+                      self._status_label, self._app_status_label):
             label.bind("<Configure>", lambda event, widget=label: widget.configure(wraplength=event.width))
         self._selected_tab = ""
         self._select_tab(TABS[0])
@@ -531,6 +534,7 @@ class DesktopUI:
         view = status.to_dict()
         self._name_label.configure(text=view["display_media_name"])
         self._path_label.configure(text=view["display_media_path"])
+        self._player_playlist_label.configure(text=view["playlist_status_text"])
         self._status_label.configure(text=view["status_text"])
         self._app_status_label.configure(text=view["app_status_text"])
         playlist_name = view["playlist_name"] if status.playlist_path else "no list selected"

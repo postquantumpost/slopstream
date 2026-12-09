@@ -83,7 +83,9 @@ the selected tab; then the bottom line with the version and, in the space to
 its right, the application status line. Each interface picks its own tab.
 
 - **player**: the application image (`src/slopstream.jpeg`), media name,
-  full path, player controls and player status. **add to playlist** appends
+  full path, player controls, current playlist line and player status.
+  The playlist line reflects the selected playlist; it does not imply
+  automatic playlist playback. **add to playlist** appends
   the current media to the current playlist, creating an `unnamed` playlist
   when none is selected.
 - **playlist**: the current playlist name and a scrollable list of its media

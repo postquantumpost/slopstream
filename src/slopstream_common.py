@@ -156,6 +156,8 @@ class PlayerStatus:
             "tab_messages": {},
             "playlist_path": self.playlist_path,
             "playlist_name": self.playlist_name,
+            "playlist_status_text": (f"playing from playlist {self.playlist_name}"
+                                     if self.playlist_path else "no playlist selected"),
             "playlist_file_names": [Path(path).name for path in self.playlist_files],
             "playlist_a": ({"path": self.playlist_a[0], "name": self.playlist_a[1]} if self.playlist_a else None),
             "playlist_b": ({"path": self.playlist_b[0], "name": self.playlist_b[1]} if self.playlist_b else None),
