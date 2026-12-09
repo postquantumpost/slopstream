@@ -2948,16 +2948,14 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._browse_show(str(self.tmp_dir))
             desktop._browse_search_entry.insert(0, "find")
             desktop._browse_search_action("search")
-            self.assertEqual(desktop._browse_error_label["text"], "search")
+            self.assertEqual(desktop._browse_error_label["text"], "item found")
             self.assertEqual(
                 desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(first),
             )
             desktop._browse_search_action("search_recursive")
-            self.assertEqual(desktop._browse_error_label["text"], "search recursive")
+            self.assertEqual(desktop._browse_error_label["text"], "item found")
             desktop._browse_search_action("search_next")
-            self.assertEqual(
-                desktop._browse_error_label["text"], "search recursive search next",
-            )
+            self.assertEqual(desktop._browse_error_label["text"], "item found")
             self.assertEqual(desktop._browse_location, str(nested))
             self.assertEqual(
                 desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(second),
@@ -2975,9 +2973,7 @@ class DesktopQuitTest(TempDirTestCase):
                 desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(first),
             )
             desktop._browse_search_action("search_prev")
-            self.assertEqual(
-                desktop._browse_error_label["text"], "search recursive search prev wrap",
-            )
+            self.assertEqual(desktop._browse_error_label["text"], "item found")
             self.assertEqual(desktop._browse_location, str(nested))
             self.assertEqual(
                 desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(second),

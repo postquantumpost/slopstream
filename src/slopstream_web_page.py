@@ -804,7 +804,7 @@ async function browseSearchMove(direction) {
   browseSelected = result;
   selectListItem(list, item);
   item.scrollIntoView({block: "nearest"});
-  updateBrowseSearchStatus(browseSearchOperation);
+  byId("browse_error").textContent = "item found";
   browseButtons();
 }
 
@@ -821,7 +821,6 @@ async function startBrowseSearch(recursive) {
     browseSearchMatches = result.results;
     browseSearchIndex = -1;
     await browseSearchMove(1);
-    updateBrowseSearchStatus(recursive ? "search_recursive" : "search");
   } catch (error) {
     browseSearchMatches = [];
     browseSearchIndex = -1;

@@ -937,10 +937,7 @@ class DesktopUI:
         self._browse_search_index = target
         self._browse_list.selection_set(index)
         self._browse_list.see(index)
-        self._update_browse_search_status(
-            self._browse_search_operation or ("search" if not self._browse_search_recursive
-                                               else "search_recursive"),
-        )
+        self._browse_error_label.configure(text="item found")
         self._browse_selection_changed()
         self._update_browse_search_buttons()
 
