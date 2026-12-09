@@ -22,6 +22,9 @@ CONTROL_ACTIONS = ("play", "pause", "back_10_seconds", "forward_10_seconds", "st
 TOGGLE_ACTIONS = ("loop_song", "loop_playlist", "random_play")
 NAVIGATION_ACTIONS = ("prev", "restart", "next")
 PLAYLIST_SLOT_ADD_ACTIONS = ("add_to_playlist_a", "add_to_playlist_b")
+PLAYLIST_SLOT_CLEAR_ACTIONS = (
+    "clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot",
+)
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -50,6 +53,9 @@ BUTTON_LABELS = {
     "add_playlist": "\u2795 add to current playlist",
     "add_to_playlist_a": "add to A playlist",
     "add_to_playlist_b": "add to B playlist",
+    "clear_current_playlist_slot": "clear current playlist slot",
+    "clear_a_playlist_slot": "clear A playlist slot",
+    "clear_b_playlist_slot": "clear B playlist slot",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -171,7 +177,7 @@ class PlayerStatus:
             "playback_request_id": self.playback_request_id,
             "seek_revision": self.seek_revision,
             "media_url": self.media_url(),
-            "display_media_name": self.media_name or "(no media)",
+            "display_media_name": self.media_name or "no media selected",
             "display_media_path": self.media_path or "",
             "position_seconds": self.current_position_seconds(),
             "duration_seconds": self.duration_seconds,
@@ -181,6 +187,7 @@ class PlayerStatus:
             "controls": list(CONTROL_ACTIONS),
             "navigation_controls": list(NAVIGATION_ACTIONS),
             "playlist_slot_add_controls": list(PLAYLIST_SLOT_ADD_ACTIONS),
+            "playlist_slot_clear_controls": list(PLAYLIST_SLOT_CLEAR_ACTIONS),
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

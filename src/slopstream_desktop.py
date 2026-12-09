@@ -21,6 +21,7 @@ from slopstream_common import (
     CONTROL_ACTIONS,
     NAVIGATION_ACTIONS,
     PLAYLIST_SLOT_ADD_ACTIONS,
+    PLAYLIST_SLOT_CLEAR_ACTIONS,
     COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
     STATE_PLAYING,
@@ -154,7 +155,7 @@ class DesktopUI:
         visuals = tk.Frame(player_page)
         visuals.grid(row=0, column=0, sticky="nsew")
         visuals.columnconfigure(0, weight=1)
-        visuals.rowconfigure(0, weight=1)
+        visuals.rowconfigure(0, weight=1, minsize=52)
         image_area = tk.Frame(visuals, width=1, height=1)
         image_area.grid(row=0, column=0, sticky="nsew")
         image_area.pack_propagate(False)  # sized by the page, not by the image inside it
@@ -334,7 +335,7 @@ class DesktopUI:
         playlist_actions = tk.Frame(playlist_page)
         playlist_actions.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self._playlist_list_buttons: dict[str, object] = {}
-        for action in ("play_playlist", "remove_playlist"):
+        for action in ("play_playlist", "remove_playlist", *PLAYLIST_SLOT_CLEAR_ACTIONS):
             button = tk.Button(playlist_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
@@ -622,11 +623,24 @@ class DesktopUI:
     def _update_playlist_list_buttons(self) -> None:
         selected = self._playlist_list.curselection()
         has_selection = bool(selected and self._playlist_entries and selected[0] < len(self._playlist_entries))
-        enabled = has_selection or bool(self._control.status().playlist_path)
-        for button in self._playlist_list_buttons.values():
-            button.configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
+        status = self._control.status()
+        for action in ("play_playlist", "remove_playlist"):
+            self._playlist_list_buttons[action].configure(
+                state=self._tk.NORMAL if has_selection or bool(status.playlist_path) else self._tk.DISABLED,
+            )
+        for action, populated in (
+            ("clear_current_playlist_slot", bool(status.playlist_path)),
+            ("clear_a_playlist_slot", status.playlist_a is not None),
+            ("clear_b_playlist_slot", status.playlist_b is not None),
+        ):
+            self._playlist_list_buttons[action].configure(
+                state=self._tk.NORMAL if populated else self._tk.DISABLED,
+            )
 
     def _playlist_list_action(self, action: str) -> None:
+        if action in PLAYLIST_SLOT_CLEAR_ACTIONS:
+            self._control.perform(action)
+            return
         selected = self._playlist_list.curselection()
         path = (self._playlist_entries[selected[0]][1]
                 if selected and self._playlist_entries and selected[0] < len(self._playlist_entries)

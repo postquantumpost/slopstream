@@ -31,7 +31,7 @@ from slopstream_browse import FileBrowser
 from slopstream_config import DATA_DIR, load_config
 from slopstream_control import ControlCenter
 from slopstream_desktop import DesktopUI
-from slopstream_media import DEFAULT_MEDIA_DIR, find_default_media, resolve_media_dirs
+from slopstream_media import DEFAULT_MEDIA_DIR, resolve_media_dirs
 from slopstream_player import MediaPlayer
 from slopstream_playlist import PlaylistStore
 from slopstream_state import StateStore
@@ -141,13 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     if saved_state is not None:
         control.restore_state(saved_state)
     else:
-        first_media = find_default_media(media_dirs)
-        if first_media is not None:
-            control.open_media(first_media)
-        else:
-            searched = ", ".join(str(d) for d in media_dirs) or "no media directories"
-            control.report(f"Silence fills the room / no media files were found / in {searched}")
-            control.save_state()
+        control.report("Silence fills the room / no media selected")
+        control.save_state()
 
     web: WebUI | None = None
     if not args.no_web:

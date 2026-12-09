@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Callable, Literal
 from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
-    CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, TOGGLE_ACTIONS,
+    CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS, TOGGLE_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
@@ -246,6 +246,15 @@ class ControlCenter:
     def add_to_playlist_b(self) -> None:
         self._commands.put(("add_to_playlist", "b"))
 
+    def clear_current_playlist_slot(self) -> None:
+        self._commands.put(("clear_playlist_slot", "current"))
+
+    def clear_a_playlist_slot(self) -> None:
+        self._commands.put(("clear_playlist_slot", "a"))
+
+    def clear_b_playlist_slot(self) -> None:
+        self._commands.put(("clear_playlist_slot", "b"))
+
     def refresh_playlists(self) -> None:
         if self._playlist_store is not None:
             self._commands.put(("refresh_playlists",))
@@ -262,7 +271,9 @@ class ControlCenter:
         """Run a player control or toggle by name."""
         if action in TOGGLE_ACTIONS:
             self._commands.put(("toggle", action))
-        elif action not in (*CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS):
+        elif action not in (
+            *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS,
+        ):
             raise ValueError(f"unknown action: {action}")
         else:
             getattr(self, action)()
@@ -386,6 +397,9 @@ class ControlCenter:
             elif kind == "add_to_playlist":
                 if not self._exiting:
                     self._add_to_playlist(command[1])
+            elif kind == "clear_playlist_slot":
+                if not self._exiting:
+                    self._clear_playlist_slot(command[1])
             elif kind == "rename_playlist":
                 if not self._exiting:
                     self._rename_playlist(command[1], command[2])
@@ -726,6 +740,36 @@ class ControlCenter:
         self._playlist_error_action = ""
         self._refresh_playlists()
         return True
+
+    def _clear_playlist_slot(self, slot: str) -> None:
+        if slot == "current":
+            if not self._playlist_path:
+                return
+            cleared_path = self._playlist_path
+            self._playlist_path = self._playlist_name = self._playlist_revision = ""
+            self._playlist_files = ()
+            if self._playing_entry and self._playing_entry[0] == cleared_path:
+                self._playing_entry = None
+                self._playlist_advance_enabled = False
+                self._playlist_resume_pending = False
+                self._playlist_playback_detached = False
+                self._repeat_current_allowed = False
+                self._random_remaining = None
+                self._seek_remaining = None
+                self._player.close()
+                return
+            self._playlist_playback_detached = False
+        elif slot == "a":
+            if self._playlist_a is None:
+                return
+            self._playlist_a = None
+        elif slot == "b":
+            if self._playlist_b is None:
+                return
+            self._playlist_b = None
+        else:
+            raise ValueError(f"unknown playlist slot: {slot}")
+        self._restamp_status()
 
     def _create_playlist(self, source: Path) -> str:
         try:

@@ -139,6 +139,8 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="playlist_list" role="listbox" aria-label="Playlists"></div>
 <div id="playlist_list_actions">
 <button id="play_playlist" disabled></button><button id="remove_playlist" disabled></button>
+<button id="clear_current_playlist_slot" disabled></button>
+<button id="clear_a_playlist_slot" disabled></button><button id="clear_b_playlist_slot" disabled></button>
 </div>
 </div>
 <div class="tab_page" id="page_file_browse" data-tab="file_browse" hidden>
@@ -461,6 +463,9 @@ function selectedPlaylistPath() {
 function updatePlaylistListButtons() {
   const enabled = !!selectedPlaylistPath() && !closedMessage;
   for (const action of ["play_playlist", "remove_playlist"]) { byId(action).disabled = !enabled; }
+  byId("clear_current_playlist_slot").disabled = !latest || !latest.playlist_path || !!closedMessage;
+  byId("clear_a_playlist_slot").disabled = !latest || !latest.playlist_a || !!closedMessage;
+  byId("clear_b_playlist_slot").disabled = !latest || !latest.playlist_b || !!closedMessage;
 }
 
 function renderPlaylists(s) {
@@ -481,7 +486,7 @@ function renderPlaylists(s) {
   for (const action of ["play_entry", "remove_entry", "randomize_order", "randomize_new"]) {
     byId(action).textContent = s.button_labels[action];
   }
-  for (const action of ["play_playlist", "remove_playlist"]) {
+  for (const action of ["play_playlist", "remove_playlist", ...s.playlist_slot_clear_controls]) {
     byId(action).textContent = s.button_labels[action];
   }
   byId("randomize_order").disabled = !s.playlist_path;
@@ -570,6 +575,9 @@ for (const action of ["play_playlist", "remove_playlist"]) {
       renderStatusText();
     }
   });
+}
+for (const action of ["clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot"]) {
+  byId(action).addEventListener("click", () => perform(action));
 }
 async function playlistFileAction(action, index) {
   if (!latest || !latest.playlist_path || closedMessage) { return; }

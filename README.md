@@ -294,6 +294,9 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   actions also require an index. Stale revisions are rejected.
 - `POST /api/add_to_playlist`, `POST /api/add_to_playlist_a`,
   `POST /api/add_to_playlist_b` - add the current media to the chosen slot
+- `POST /api/clear_current_playlist_slot`, `POST /api/clear_a_playlist_slot`,
+  `POST /api/clear_b_playlist_slot` - empty a playlist slot without deleting
+  the playlist
 - `POST /api/refresh_playlists` - refresh the available playlist names
 - `GET /slopstream.jpeg` - the application image
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)
@@ -383,7 +386,7 @@ queue work, so every interface thread may call them.
 | Group | Methods |
 | --- | --- |
 | player actions | `play()`, `pause()`, `back_10_seconds()`, `forward_10_seconds()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `media_finished(media_id)`, `perform(action)` (controls and toggles by name) |
-| playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `add_to_playlist_a()`, `add_to_playlist_b()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
+| playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `add_to_playlist_a()`, `add_to_playlist_b()`, `clear_current_playlist_slot()`, `clear_a_playlist_slot()`, `clear_b_playlist_slot()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |

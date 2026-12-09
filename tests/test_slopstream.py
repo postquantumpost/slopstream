@@ -1067,6 +1067,48 @@ class ControlChainTest(TempDirTestCase):
         self.assertFalse(control.status().playlist_path)
         self.assertEqual(control.status().playlists, ())
         self.assertFalse(first.exists())
+
+    def test_clear_playlist_slots_preserves_lists_and_closes_current_playlist_media(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        first = store.create("First", str(self.media))
+        second = store.create("Second", str(self.media))
+        third = store.create("Third", str(self.media))
+        for playlist in (first, second, third):
+            control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(third)
+                        and s.playlist_a == (str(second), "Second")
+                        and s.playlist_b == (str(first), "First"))
+        control.play_playlist(str(third))
+        waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
+
+        control.clear_a_playlist_slot()
+        control.clear_b_playlist_slot()
+        waiter.wait_for(lambda s: s.playlist_a is None and s.playlist_b is None)
+        self.assertEqual(control.status().playlist_path, str(third))
+        self.assertEqual(control.status().state, "playing")
+
+        control.clear_current_playlist_slot()
+        waiter.wait_for(lambda s: not s.playlist_path and s.state == "no media"
+                        and s.media_id > 1 and not s.media_path)
+        self.assertEqual(
+            control.status().to_dict()["display_media_name"], "no media selected",
+        )
+        self.assertTrue(all(playlist.exists() for playlist in (first, second, third)))
+        self.assertEqual({path for _, path in control.status().playlists},
+                         {str(first), str(second), str(third)})
+
+    def test_clear_current_playlist_slot_keeps_unrelated_media_playing(self):
+        control, waiter = self.start_control()
+        playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create(
+            "Mix", str(self.media),
+        )
+        control.open_playlist(playlist)
+        control.clear_current_playlist_slot()
+        waiter.wait_for(lambda s: not s.playlist_path)
+        self.assertEqual(control.status().state, "stopped")
+        self.assertEqual(control.status().media_path, str(self.media))
+        self.assertTrue(playlist.exists())
         self.assertTrue(self.media.exists())
 
     def test_remove_selected_playlist_and_failed_remove_keep_other_slots(self):
@@ -1770,6 +1812,23 @@ class WebUITest(TempDirTestCase):
             self.assertEqual(store.read(Path(status[slot]["path"]))["files"], [str(self.media)])
         self.assertEqual(status["playlist_path"], "")
 
+    def test_clear_playlist_slot_api(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        first = store.create("First", str(self.media))
+        second = store.create("Second", str(self.media))
+        for playlist in (first, second):
+            self.control.open_playlist(playlist)
+        self.waiter.wait_for(lambda s: s.playlist_path == str(second) and s.playlist_a == (str(first), "First"))
+        for action in ("clear_a_playlist_slot", "clear_current_playlist_slot", "clear_b_playlist_slot"):
+            with urllib.request.urlopen(urllib.request.Request(
+                self.base_url + "/api/" + action, data=b"", method="POST",
+            ), timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: not s.playlist_path and s.playlist_a is None and s.playlist_b is None)
+        self.assertEqual(self.control.status().state, "stopped")
+        self.assertTrue(first.exists())
+        self.assertTrue(second.exists())
+
     def test_seek_and_playback_toggle_api(self):
         def action(name):
             with urllib.request.urlopen(urllib.request.Request(
@@ -2417,8 +2476,12 @@ class DesktopQuitTest(TempDirTestCase):
             index = next(i for i, entry in enumerate(desktop._playlist_entries) if entry[1] == str(playlist))
             desktop._playlist_list.selection_set(index)
             desktop._update_playlist_list_buttons()
-            self.assertTrue(all(str(button["state"]) == "normal"
-                                for button in desktop._playlist_list_buttons.values()))
+            self.assertEqual(str(desktop._playlist_list_buttons["play_playlist"]["state"]), "normal")
+            self.assertEqual(str(desktop._playlist_list_buttons["remove_playlist"]["state"]), "normal")
+            self.assertTrue(all(
+                str(desktop._playlist_list_buttons[action]["state"]) == "disabled"
+                for action in slopstream_common.PLAYLIST_SLOT_CLEAR_ACTIONS
+            ))
             desktop._playlist_list_buttons["play_playlist"].invoke()
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
@@ -2426,8 +2489,13 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._select_tab("playlists")
             desktop._playlist_list.selection_clear(0, "end")
             desktop._render(control.status())
-            self.assertTrue(all(str(button["state"]) == "normal"
-                                for button in desktop._playlist_list_buttons.values()))
+            self.assertEqual(
+                str(desktop._playlist_list_buttons["clear_current_playlist_slot"]["state"]), "normal",
+            )
+            self.assertTrue(all(
+                str(desktop._playlist_list_buttons[action]["state"]) == "disabled"
+                for action in ("clear_a_playlist_slot", "clear_b_playlist_slot")
+            ))
             desktop._playlist_list_buttons["play_playlist"].invoke()
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.media_id > 2 and s.state == "playing")
@@ -2925,12 +2993,10 @@ class ConfigTest(TempDirTestCase):
         with mock.patch.object(slopstream, "DATA_DIR", data_dir), \
              mock.patch.object(slopstream, "ControlCenter") as center, \
              mock.patch.object(slopstream, "WebUI"), \
-             mock.patch.object(slopstream.signal, "signal"), \
-             mock.patch.object(slopstream, "find_default_media") as find:
+             mock.patch.object(slopstream.signal, "signal"):
             self.assertEqual(slopstream.main(["--no-gui"]), 0)
             center.return_value.restore_state.assert_called_once_with(state)
             center.return_value.open_media.assert_not_called()
-            find.assert_not_called()
 
     def test_invalid_state_stops_startup_without_overwriting_it(self):
         data_dir = self.tmp_dir / "data"
@@ -2969,7 +3035,7 @@ class ConfigTest(TempDirTestCase):
             player = center.call_args.args[0](lambda status: None)
             self.assertEqual((player._width_pixels, player._height_pixels), (320, 240))
             resolve.assert_called_once_with([str(self.tmp_dir), str(self.tmp_dir)])
-            center.return_value.open_media.assert_called_once_with(self.media)
+            center.return_value.open_media.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
 
         with mock.patch.object(slopstream, "DATA_DIR", data_dir), \
@@ -2983,7 +3049,7 @@ class ConfigTest(TempDirTestCase):
             player = center.call_args.args[0](lambda status: None)
             self.assertEqual((player._width_pixels, player._height_pixels), (800, 600))
             resolve.assert_called_once_with([str(self.tmp_dir)])
-            center.return_value.open_media.assert_called_once_with(self.media)
+            center.return_value.open_media.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
 
     def test_concurrent_startup_creates_one_complete_config(self):
