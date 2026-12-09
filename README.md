@@ -202,7 +202,9 @@ to deselect it; deselecting a playlist does not change the current playlist.
   The search line below the browse buttons searches the current list, or all
   descendants of the current location with **search recursive**. **next** and
   **prev** move through results; **wrap** continues at the opposite end. A
-  recursive search never leaves its starting root. Search results are selected
+  recursive search never leaves its starting root; at **home**, a selected
+  directory is the search root, otherwise every home directory is searched and
+  each file is reported once. Search results are selected
   in place, navigating to their containing directory when needed.
   The playlist and playlists tabs provide the same local search, next, prev,
   and wrap controls for their visible lists, without recursive search.

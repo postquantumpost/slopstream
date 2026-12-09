@@ -119,23 +119,38 @@ class FileBrowser:
             raise ValueError("the selected directory contains no media files")
         return sorted(files, key=lambda path: (path.casefold(), path))
 
-    def search(self, location: str | None, terms: str, recursive: bool) -> list[dict[str, str | None]]:
+    def search_roots(self, location: str | None, selected: str | None = None) -> list[str]:
+        """Resolved directories a recursive search covers; at home a selected directory limits it."""
+        entries = self.list(location)
+        if location is not None:
+            roots = [Path(location)]
+        elif selected is not None:
+            entry = next((item for item in entries if item.path == selected), None)
+            if entry is None or entry.kind != "directory":
+                raise ValueError("select a directory from home")
+            roots = [Path(selected)]
+        else:
+            roots = [Path(entry.path) for entry in entries if entry.kind == "directory"]
+        return list(dict.fromkeys(str(root.resolve()) for root in roots if root.is_dir()))
+
+    def search(
+        self, location: str | None, terms: str, recursive: bool, selected: str | None = None,
+    ) -> list[dict[str, str | None]]:
         needle = terms.casefold()
         if not needle:
             raise ValueError("search terms cannot be empty")
         results: list[dict[str, str | None]] = []
-        entries = self.list(location)
         if not recursive:
-            for entry in entries:
+            for entry in self.list(location):
                 if needle in entry.name.casefold():
                     results.append({"location": location, "path": entry.path, "name": entry.name,
                                     "kind": entry.kind})
             return results
-        roots = [Path(entry.path) for entry in entries if entry.kind == "directory" and entry.name != ".."] \
-            if location is None else [Path(location)]
-        for root in roots:
-            if not root.is_dir():
-                continue
+        # Home roots overlap (a media directory inside the working directory inside home),
+        # so each file is reported once, under the first root that reaches it.
+        seen: set[Path] = set()
+        for root_text in self.search_roots(location, selected):
+            root = Path(root_text)
             for directory, directories, names in os.walk(root):
                 parent = Path(directory)
                 directories.sort(key=lambda name: (name.casefold(), name))
@@ -144,6 +159,10 @@ class FileBrowser:
                     if needle not in name.casefold():
                         continue
                     path = parent / name
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(root) or resolved in seen:
+                        continue
+                    seen.add(resolved)
                     results.append({"location": str(parent), "path": str(path), "name": name,
-                                    "kind": file_kind(path)})
+                                    "kind": file_kind(path), "root": str(root)})
         return results

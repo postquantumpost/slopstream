@@ -113,6 +113,7 @@ class DesktopUI:
         self._playlist_duration_calculating = False
         self._browse_search_results: queue.Queue = queue.Queue()
         self._browse_search_generation = 0
+        self._browse_search_roots: set[str] = set()
         interface_commands = {
             "quit": self._root.quit,  # closes only this desktop interface
             "quit_all": lambda: self._control.quit_all("desktop"),
@@ -972,6 +973,7 @@ class DesktopUI:
             self._browse_search_matches = []
             self._browse_search_index = -1
             self._browse_search_operation = ""
+            self._browse_search_roots = set()
         self._browse_list.delete(0, self._tk.END)
         for entry in entries:
             self._browse_list.insert(self._tk.END, entry.name)
@@ -1083,15 +1085,20 @@ class DesktopUI:
             location = self._browse_location
             terms = self._browse_search_entry.get()
             recursive = action == "search_recursive"
+            selected_rows = self._browse_list.curselection()
+            selected = (self._browse_entries[selected_rows[0]].path
+                        if recursive and location is None and selected_rows else None)
+            self._browse_search_roots = set()
             self._set_search_busy("file_browse", True)
 
             def search() -> None:
                 try:
-                    matches = self._browser.search(location, terms, recursive)
+                    roots = self._browser.search_roots(location, selected) if recursive else []
+                    matches = self._browser.search(location, terms, recursive, selected)
                 except (OSError, ValueError) as error:
-                    self._browse_search_results.put((generation, None, str(error)))
+                    self._browse_search_results.put((generation, None, str(error), []))
                 else:
-                    self._browse_search_results.put((generation, matches, ""))
+                    self._browse_search_results.put((generation, matches, "", roots))
                 self._wake()
 
             threading.Thread(target=search, name="BrowseSearch", daemon=True).start()
@@ -1119,6 +1126,10 @@ class DesktopUI:
             self._browse_error_label.configure(text="no items found")
             return
         result = matches[target]
+        if self._browse_search_recursive and result.get("root") not in self._browse_search_roots:
+            self._browse_list.selection_clear(0, self._tk.END)
+            self._browse_error_label.configure(text="no items found")
+            return
         location = result["location"]
         if location != self._browse_location:
             self._browse_show(location, preserve_search=True)
@@ -1127,8 +1138,8 @@ class DesktopUI:
         index = next((i for i, entry in enumerate(self._browse_entries)
                       if entry.path == result["path"]), None)
         if index is None:
-            self._browse_search_index = target
-            self._browse_search_move(direction)
+            self._browse_list.selection_clear(0, self._tk.END)
+            self._browse_error_label.configure(text="no items found")
             return
         self._browse_search_index = target
         self._browse_list.selection_set(index)
@@ -1211,7 +1222,7 @@ class DesktopUI:
             return
         while True:
             try:
-                generation, matches, error = self._browse_search_results.get_nowait()
+                generation, matches, error, roots = self._browse_search_results.get_nowait()
             except queue.Empty:
                 break
             if generation != self._browse_search_generation:
@@ -1225,6 +1236,7 @@ class DesktopUI:
                 self._update_browse_search_buttons()
             else:
                 self._browse_search_matches = matches
+                self._browse_search_roots = set(roots)
                 self._browse_search_index = -1
                 self._browse_search_move(1)
         with self._volume_lock:

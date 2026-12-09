@@ -288,22 +288,26 @@ class WebUI:
                     query = urllib.parse.parse_qs(
                         urllib.parse.urlsplit(self.path).query, keep_blank_values=True,
                     )
-                    if (set(query) - {"path", "terms", "recursive"}
-                            or any(len(query.get(name, [])) > 1 for name in ("path", "terms", "recursive"))):
+                    if (set(query) - {"path", "terms", "recursive", "selected"}
+                            or any(len(query.get(name, [])) > 1
+                                   for name in ("path", "terms", "recursive", "selected"))):
                         self._send_json(400, {"error": "invalid browse search request"})
                         return
                     location = query["path"][0] if "path" in query else None
+                    selected = query["selected"][0] if "selected" in query else None
                     terms = query.get("terms", [""])[0]
                     recursive_text = query.get("recursive", ["false"])[0]
                     if recursive_text not in ("true", "false"):
                         self._send_json(400, {"error": "recursive must be true or false"})
                         return
+                    recursive = recursive_text == "true"
                     try:
-                        results = web._browser.search(location, terms, recursive_text == "true")
+                        roots = web._browser.search_roots(location, selected) if recursive else []
+                        results = web._browser.search(location, terms, recursive, selected)
                     except (OSError, ValueError) as error:
                         self._send_json(400, {"error": f"cannot search: {error}"})
                         return
-                    self._send_json(200, {"results": results})
+                    self._send_json(200, {"roots": roots, "results": results})
                 elif self.path.startswith("/media/"):
                     self._serve_media()
                 elif self.path == f"/{APP_IMAGE_NAME}":

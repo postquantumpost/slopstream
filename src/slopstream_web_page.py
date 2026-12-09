@@ -222,6 +222,8 @@ let browseSearchIndex = -1;
 let browseSearchWrap = false;
 let browseSearchRecursive = false;
 let browseSearchOperation = "";
+let browseSearchRequest = 0;
+let browseSearchRoots = [];
 const busySearchTabs = new Set();
 let playlistListKey = null;
 let playlistFilesKey = null;
@@ -886,9 +888,11 @@ async function browseShow(location, preserveSearch = false) {
     if (!response.ok) { throw new Error(result.error || response.status); }
     if (request !== browseRequest || closedMessage) { return; }
     if (!preserveSearch) {
+      browseSearchRequest++;
       browseSearchMatches = [];
       browseSearchIndex = -1;
       browseSearchOperation = "";
+      browseSearchRoots = [];
     }
     browseLocation = result.location;
     browseSelected = null;
@@ -962,12 +966,17 @@ async function browseSearchMove(direction) {
       return;
     }
     const result = matches[target];
+    if (browseSearchRecursive && !browseSearchRoots.includes(result.root)) {
+      clearBrowseSelection();
+      byId("browse_error").textContent = "no items found";
+      return;
+    }
     if (result.location !== browseLocation) { await browseShow(result.location, true); }
     const list = byId("browse_list");
     const index = browseEntries.findIndex(entry => entry.path === result.path);
     if (index < 0) {
-      browseSearchIndex = target;
-      await browseSearchMove(direction);
+      clearBrowseSelection();
+      byId("browse_error").textContent = "no items found";
       return;
     }
     const item = list.children[index];
@@ -983,6 +992,7 @@ async function browseSearchMove(direction) {
 }
 
 async function startBrowseSearch(recursive) {
+  const request = ++browseSearchRequest;
   browseSearchRecursive = recursive;
   updateBrowseSearchStatus(recursive ? "search_recursive" : "search");
   setSearchBusy("file_browse", true);
@@ -990,13 +1000,17 @@ async function startBrowseSearch(recursive) {
   try {
     const query = new URLSearchParams({terms, recursive: String(recursive)});
     if (browseLocation !== null) { query.set("path", browseLocation); }
+    else if (recursive && browseSelected) { query.set("selected", browseSelected.path); }
     const response = await fetch("/api/browse_search?" + query);
     const result = await response.json();
     if (!response.ok) { throw new Error(result.error || response.status); }
+    if (request !== browseSearchRequest || closedMessage) { return; }
     browseSearchMatches = result.results;
+    browseSearchRoots = result.roots;
     browseSearchIndex = -1;
     await browseSearchMove(1);
   } catch (error) {
+    if (request !== browseSearchRequest || closedMessage) { return; }
     browseSearchMatches = [];
     browseSearchIndex = -1;
     clearBrowseSelection();

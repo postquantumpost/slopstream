@@ -184,6 +184,12 @@ class FileBrowseTest(TempDirTestCase):
         self.assertEqual([result["path"] for result in recursive], [str(direct), str(child)])
         self.assertNotIn(str(outside), [result["path"] for result in recursive])
         self.assertTrue(all(Path(result["path"]).is_relative_to(nested) for result in recursive))
+        escape = nested / "escape"
+        escape.symlink_to(self.tmp_dir.parent, target_is_directory=True)
+        self.assertTrue(all(
+            Path(result["path"]).resolve().is_relative_to(nested)
+            for result in browser.search(str(nested), "tmp", True)
+        ))
 
     def test_home_and_directory_entries(self):
         playlist = self.tmp_dir / "Mix.PLAYLIST.JSON"
@@ -1997,6 +2003,25 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(
             [item["path"] for item in search(nested, True)], [str(child)],
         )
+        query = urllib.parse.urlencode({
+            "path": str(nested), "terms": "find", "recursive": "true",
+        })
+        with urllib.request.urlopen(
+            self.base_url + "/api/browse_search?" + query, timeout=WAIT_SECONDS,
+        ) as response:
+            payload = json.load(response)
+        self.assertEqual(payload["roots"], [str(nested.resolve())])
+        home = str(self.tmp_dir.resolve())
+        query = urllib.parse.urlencode({"selected": home, "terms": "find", "recursive": "true"})
+        with urllib.request.urlopen(
+            self.base_url + "/api/browse_search?" + query, timeout=WAIT_SECONDS,
+        ) as response:
+            payload = json.load(response)
+        self.assertEqual(payload["roots"], [home])
+        self.assertEqual(
+            [item["path"] for item in payload["results"]],
+            [str(Path(home, local.name)), str(Path(home, "nested", child.name))],
+        )
 
     def test_seek_and_playback_toggle_api(self):
         def action(name):
@@ -2202,6 +2227,7 @@ class WebUITest(TempDirTestCase):
         self.assertIn("<audio", page)
         self.assertIn('id="copy_url"', page)
         self.assertIn('id="activity_spinner"', page)
+        self.assertIn("browseSearchRequest", page)
         self.assertIn('id="tab_panel"', page)
         self.assertIn('id="page_playlist" data-tab="playlist"', page)
         self.assertIn('id="page_playlists" data-tab="playlists"', page)
@@ -3069,6 +3095,34 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(desktop._browse_location, str(nested))
             self.assertEqual(
                 desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(second),
+            )
+            outside = self.tmp_dir.parent / "outside.mp3"
+            desktop._browse_search_matches.append({
+                "location": str(outside.parent), "path": str(outside),
+                "name": outside.name, "kind": "media", "root": str(outside.parent),
+            })
+            desktop._browse_search_index = len(desktop._browse_search_matches) - 2
+            desktop._browse_search_action("search_next")
+            self.assertNotEqual(desktop._browse_location, str(outside.parent))
+            self.assertEqual(desktop._browse_error_label["text"], "no items found")
+            # Home lists overlapping roots; a selected home directory scopes a recursive search.
+            desktop._browser._home_paths = (nested.resolve(), self.tmp_dir.resolve())
+            desktop._browse_search_action("search_wrap")
+            desktop._browse_show(None)
+            desktop._browse_list.selection_set(0)
+            desktop._browse_selection_changed()
+            desktop._browse_search_action("search_recursive")
+            wait_search()
+            self.assertEqual(desktop._browse_error_label["text"], "item found")
+            self.assertEqual(
+                desktop._browse_entries[desktop._browse_list.curselection()[0]].path, str(second),
+            )
+            desktop._browse_search_action("search_next")
+            self.assertEqual(desktop._browse_error_label["text"], "no items found")
+            self.assertEqual(desktop._browse_list.curselection(), ())
+            self.assertEqual(desktop._browse_location, str(nested))
+            self.assertEqual(
+                [item["path"] for item in desktop._browser.search(None, "find-two", True)], [str(second)],
             )
         finally:
             desktop._root.after_idle(desktop._root.quit)
