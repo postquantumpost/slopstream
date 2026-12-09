@@ -2186,6 +2186,8 @@ class WebUITest(TempDirTestCase):
         self.assertIn('id="browse_add_current"', page)
         self.assertIn('id="browse_search_terms"', page)
         self.assertIn('id="browse_search_start_recursive"', page)
+        self.assertIn('id="playlist_file_search_terms"', page)
+        self.assertIn('id="playlist_list_search_terms"', page)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
         with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
@@ -2453,6 +2455,45 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(desktop._volume_message["text"], "Desktop volume unavailable")
             desktop._volume_drag(types.SimpleNamespace(y=0))
             self.assertEqual(desktop._system_volume.set.call_count, 4)
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_playlist_tabs_support_local_search_navigation_and_wrap(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            second = self.tmp_dir / "needle-second.mp3"
+            second.write_bytes(b"second")
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            first = store.create_from_files("First", [str(self.media), str(second)])
+            target = store.create("needle playlist", str(self.media))
+            control.open_playlist(first)
+            control.refresh_playlists()
+            waiter.wait_for(lambda s: s.playlist_path == str(first)
+                            and ("needle playlist", str(target)) in s.playlists)
+            desktop._render(control.status())
+
+            file_search = desktop._playlist_searches["files"]
+            file_search["entry"].insert(0, "needle")
+            desktop._playlist_search_action("files", "search")
+            self.assertEqual(file_search["status"]["text"], "item found")
+            self.assertEqual(desktop._playlist_file_list.curselection(), (1,))
+            desktop._playlist_search_action("files", "search_next")
+            self.assertEqual(file_search["status"]["text"], "no items found")
+            self.assertEqual(desktop._playlist_file_list.curselection(), ())
+            desktop._playlist_search_action("files", "search_wrap")
+            desktop._playlist_search_action("files", "search_next")
+            self.assertEqual(file_search["status"]["text"], "item found")
+            self.assertEqual(desktop._playlist_file_list.curselection(), (1,))
+
+            playlist_search = desktop._playlist_searches["playlists"]
+            playlist_search["entry"].insert(0, "needle")
+            desktop._playlist_search_action("playlists", "search")
+            self.assertEqual(playlist_search["status"]["text"], "item found")
+            self.assertEqual(
+                desktop._playlist_entries[desktop._playlist_list.curselection()[0]][1],
+                str(target),
+            )
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

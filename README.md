@@ -204,6 +204,8 @@ to deselect it; deselecting a playlist does not change the current playlist.
   **prev** move through results; **wrap** continues at the opposite end. A
   recursive search never leaves its starting root. Search results are selected
   in place, navigating to their containing directory when needed.
+  The playlist and playlists tabs provide the same local search, next, prev,
+  and wrap controls for their visible lists, without recursive search.
 
 ### Playlist files
 

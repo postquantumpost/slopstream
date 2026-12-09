@@ -65,9 +65,12 @@ WEB_PAGE = """<!DOCTYPE html>
   .browse_entry[aria-selected="true"] { background: var(--button_active_background); }
   #browse_error { overflow-wrap: anywhere; }
   #browse_buttons, #browse_add_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  #browse_search { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #browse_search, .list_search { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   #browse_search_terms { flex: 1 1 12em; min-width: 0; color: var(--text);
     background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
+  .list_search input { flex: 1 1 12em; min-width: 0; color: var(--text);
+    background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
+  .list_search_status { flex-basis: 100%; overflow-wrap: anywhere; }
   .playlist_slot { display: flex; align-items: center; gap: 8px; }
   .playlist_slot button { min-width: 10em; }
   .playlist_slot .playlist_name { min-width: 0; padding: 0; border: 0; background: none;
@@ -131,6 +134,13 @@ WEB_PAGE = """<!DOCTYPE html>
 <button id="randomize_order" disabled></button>
 <button id="randomize_new" disabled></button>
 </div>
+<div class="list_search" id="playlist_file_search">
+<input id="playlist_file_search_terms" type="text" aria-label="Search playlist entries">
+<button id="playlist_file_search_start"></button><button id="playlist_file_search_next" disabled></button>
+<button id="playlist_file_search_prev" disabled></button>
+<button id="playlist_file_search_wrap" aria-pressed="false"></button>
+<div class="list_search_status" id="playlist_file_search_status" role="status"></div>
+</div>
 </div>
 <div class="tab_page" id="page_playlists" data-tab="playlists" hidden>
 <div class="playlist_slot"><button id="current_playlist" class="active">current playlist</button>
@@ -144,6 +154,13 @@ WEB_PAGE = """<!DOCTYPE html>
 <button id="play_playlist" disabled></button><button id="remove_playlist" disabled></button>
 <button id="clear_current_playlist_slot" disabled></button>
 <button id="clear_a_playlist_slot" disabled></button><button id="clear_b_playlist_slot" disabled></button>
+</div>
+<div class="list_search" id="playlist_list_search">
+<input id="playlist_list_search_terms" type="text" aria-label="Search playlists">
+<button id="playlist_list_search_start"></button><button id="playlist_list_search_next" disabled></button>
+<button id="playlist_list_search_prev" disabled></button>
+<button id="playlist_list_search_wrap" aria-pressed="false"></button>
+<div class="list_search_status" id="playlist_list_search_status" role="status"></div>
 </div>
 </div>
 <div class="tab_page" id="page_file_browse" data-tab="file_browse" hidden>
@@ -197,6 +214,7 @@ let browseSearchOperation = "";
 let playlistListKey = null;
 let playlistFilesKey = null;
 let playlistFileSelected = null;
+let playlistSearches = null;
 let playlistEdit = null;
 let timelineAnchorMilliseconds = 0;
 let timelineFrame = null;
@@ -478,6 +496,112 @@ function selectedPlaylistPath() {
   return selected ? selected.dataset.path : (latest ? latest.playlist_path : "");
 }
 
+function playlistSearch(name) {
+  return {
+    list: byId(name === "files" ? "playlist_file_list" : "playlist_list"),
+    input: byId(name === "files" ? "playlist_file_search_terms" : "playlist_list_search_terms"),
+    status: byId(name === "files" ? "playlist_file_search_status" : "playlist_list_search_status"),
+    start: byId(name === "files" ? "playlist_file_search_start" : "playlist_list_search_start"),
+    next: byId(name === "files" ? "playlist_file_search_next" : "playlist_list_search_next"),
+    prev: byId(name === "files" ? "playlist_file_search_prev" : "playlist_list_search_prev"),
+    wrapButton: byId(name === "files" ? "playlist_file_search_wrap" : "playlist_list_search_wrap"),
+    matches: [], index: -1, wrap: false, operation: "", name
+  };
+}
+
+function updatePlaylistSearchButtons(search) {
+  const active = !!search.matches.length && !closedMessage;
+  search.next.disabled = !active;
+  search.prev.disabled = !active;
+  search.wrapButton.classList.toggle("active", search.wrap);
+  search.wrapButton.setAttribute("aria-pressed", String(search.wrap));
+}
+
+function resetPlaylistSearch(search) {
+  search.matches = [];
+  search.index = -1;
+  search.operation = "";
+  search.status.textContent = "";
+  updatePlaylistSearchButtons(search);
+}
+
+function playlistSearchStatus(search, operation) {
+  search.operation = operation;
+  search.status.textContent = operation.replaceAll("_", " ") + (search.wrap ? " wrap" : "");
+}
+
+function movePlaylistSearch(search, direction) {
+  if (!search.matches.length) {
+    selectListItem(search.list, null);
+    search.status.textContent = "no items found";
+    updatePlaylistSearchButtons(search);
+    return;
+  }
+  let target = search.index + direction;
+  if (search.wrap) { target = (target + search.matches.length) % search.matches.length; }
+  if (target < 0 || target >= search.matches.length) {
+    selectListItem(search.list, null);
+    search.status.textContent = "no items found";
+    return;
+  }
+  const index = search.matches[target];
+  const item = search.list.children[index];
+  if (!item || item.getAttribute("role") !== "option") { return; }
+  search.index = target;
+  selectListItem(search.list, item);
+  item.scrollIntoView({block: "nearest"});
+  search.status.textContent = "item found";
+  updatePlaylistSearchButtons(search);
+  if (search.name === "files") {
+    playlistFileSelected = index;
+    byId("remove_entry").disabled = false;
+  } else {
+    updatePlaylistListButtons();
+  }
+}
+
+function playlistSearchAction(search, action) {
+  if (action === "search_wrap") {
+    search.wrap = !search.wrap;
+    updatePlaylistSearchButtons(search);
+    if (search.operation) { playlistSearchStatus(search, search.operation); }
+    return;
+  }
+  if (action === "search") {
+    const terms = search.input.value.toLocaleLowerCase();
+    search.matches = [...search.list.children].flatMap((item, index) =>
+      item.getAttribute("role") === "option" && terms && item.textContent.toLocaleLowerCase().includes(terms)
+        ? [index] : []);
+    search.index = -1;
+    playlistSearchStatus(search, "search");
+    movePlaylistSearch(search, 1);
+    return;
+  }
+  const direction = action === "search_next" ? 1 : -1;
+  playlistSearchStatus(search, action);
+  movePlaylistSearch(search, direction);
+}
+
+function setupPlaylistSearches() {
+  if (playlistSearches) { return; }
+  playlistSearches = {files: playlistSearch("files"), playlists: playlistSearch("playlists")};
+  for (const search of Object.values(playlistSearches)) {
+    if (!latest) { continue; }
+    search.start.textContent = latest.button_labels.browse_search;
+    search.next.textContent = latest.button_labels.browse_search_next;
+    search.prev.textContent = latest.button_labels.browse_search_prev;
+    search.wrapButton.textContent = latest.button_labels.browse_search_wrap;
+    search.start.addEventListener("click", () => playlistSearchAction(search, "search"));
+    search.next.addEventListener("click", () => playlistSearchAction(search, "search_next"));
+    search.prev.addEventListener("click", () => playlistSearchAction(search, "search_prev"));
+    search.wrapButton.addEventListener("click", () => playlistSearchAction(search, "search_wrap"));
+    search.input.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); playlistSearchAction(search, "search"); }
+    });
+    updatePlaylistSearchButtons(search);
+  }
+}
+
 function updatePlaylistListButtons() {
   const enabled = !!selectedPlaylistPath() && !closedMessage;
   for (const action of ["play_playlist", "remove_playlist"]) { byId(action).disabled = !enabled; }
@@ -487,6 +611,7 @@ function updatePlaylistListButtons() {
 }
 
 function renderPlaylists(s) {
+  setupPlaylistSearches();
   const current = s.playlist_path ? {path: s.playlist_path, name: s.playlist_name} : null;
   for (const [id, slot] of [["current_playlist_name", current], ["playlist_detail_name", current],
                             ["playlist_a_name", s.playlist_a], ["playlist_b_name", s.playlist_b]]) {
@@ -535,6 +660,7 @@ function renderPlaylists(s) {
       });
       files.appendChild(item);
     }
+    resetPlaylistSearch(playlistSearches.files);
   }
   byId("remove_entry").disabled = playlistFileSelected === null;
   const key = JSON.stringify(s.playlists);
@@ -572,6 +698,7 @@ function renderPlaylists(s) {
     });
     list.appendChild(item);
   }
+  resetPlaylistSearch(playlistSearches.playlists);
   updatePlaylistListButtons();
 }
 byId("current_playlist").addEventListener("click", () => perform("refresh_playlists"));

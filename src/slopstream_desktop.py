@@ -289,6 +289,8 @@ class DesktopUI:
                                command=lambda a=action: self._playlist_file_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_detail_buttons[action] = button
+        self._playlist_searches: dict[str, dict[str, object]] = {}
+        self._make_playlist_search("files", detail_page, 3, self._playlist_file_list)
 
         playlist_page = self._tab_pages["playlists"]
         playlist_page.rowconfigure(0, weight=0)
@@ -339,6 +341,7 @@ class DesktopUI:
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
+        self._make_playlist_search("playlists", playlist_page, 5, self._playlist_list, columnspan=2)
 
         browse_page = self._tab_pages["file_browse"]
         self._browse_location: str | None = None
@@ -769,6 +772,113 @@ class DesktopUI:
             else:
                 self._control.rename_playlist(Path(selected[0]), name)
 
+    def _make_playlist_search(
+        self, name: str, page: tk.Frame, row: int, listbox: tk.Listbox, columnspan: int = 1,
+    ) -> None:
+        frame = self._tk.Frame(page)
+        frame.grid(row=row, column=0, columnspan=columnspan, sticky="ew", pady=(6, 0))
+        frame.columnconfigure(0, weight=1)
+        entry = self._tk.Entry(
+            frame, background=COLORS["button_background"], foreground=COLORS["text"],
+            insertbackground=COLORS["text"],
+        )
+        entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        buttons: dict[str, tk.Button] = {}
+        for column, action in enumerate(("search", "search_next", "search_prev", "search_wrap"), start=1):
+            button = self._tk.Button(
+                frame, text=BUTTON_LABELS["browse_" + action],
+                command=lambda n=name, a=action: self._playlist_search_action(n, a),
+            )
+            button.grid(row=0, column=column, padx=(0, 6))
+            buttons[action] = button
+        status = self._tk.Label(frame, anchor="w", justify="left")
+        status.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(3, 0))
+        self._playlist_searches[name] = {
+            "entry": entry, "buttons": buttons, "status": status, "listbox": listbox,
+            "matches": [], "index": -1, "wrap": False, "operation": "",
+        }
+        entry.bind("<Return>", lambda _: self._playlist_search_action(name, "search"))
+        self._update_playlist_search_buttons(name)
+
+    def _update_playlist_search_buttons(self, name: str) -> None:
+        search = self._playlist_searches[name]
+        buttons = search["buttons"]
+        active = bool(search["matches"])
+        for action in ("search_next", "search_prev"):
+            buttons[action].configure(state=self._tk.NORMAL if active else self._tk.DISABLED)
+        wrap = bool(search["wrap"])
+        buttons["search_wrap"].configure(
+            relief=self._tk.SUNKEN if wrap else self._tk.RAISED,
+            background=COLORS["button_active_background" if wrap else "button_background"],
+        )
+
+    def _reset_playlist_search(self, name: str) -> None:
+        search = self._playlist_searches[name]
+        search["matches"] = []
+        search["index"] = -1
+        search["operation"] = ""
+        search["status"].configure(text="")
+        self._update_playlist_search_buttons(name)
+
+    def _playlist_search_action(self, name: str, action: str) -> None:
+        search = self._playlist_searches[name]
+        if action == "search_wrap":
+            search["wrap"] = not search["wrap"]
+            self._update_playlist_search_buttons(name)
+            if search["operation"]:
+                self._playlist_search_status(name, str(search["operation"]))
+            return
+        if action == "search":
+            terms = search["entry"].get().casefold()
+            matches = [index for index in range(search["listbox"].size())
+                       if terms and terms in search["listbox"].get(index).casefold()]
+            search["matches"] = matches
+            search["index"] = -1
+            search["operation"] = "search"
+            self._playlist_search_status(name, "search")
+            self._playlist_search_move(name, 1)
+            return
+        direction = 1 if action == "search_next" else -1
+        search["operation"] = action
+        self._playlist_search_status(name, action)
+        self._playlist_search_move(name, direction)
+
+    def _playlist_search_status(self, name: str, operation: str) -> None:
+        search = self._playlist_searches[name]
+        search["operation"] = operation
+        message = operation.replace("_", " ")
+        if search["wrap"]:
+            message += " wrap"
+        search["status"].configure(text=message)
+
+    def _playlist_search_move(self, name: str, direction: int) -> None:
+        search = self._playlist_searches[name]
+        matches = search["matches"]
+        listbox = search["listbox"]
+        if not matches:
+            listbox.selection_clear(0, self._tk.END)
+            search["status"].configure(text="no items found")
+            self._update_playlist_search_buttons(name)
+            return
+        target = int(search["index"]) + direction
+        if search["wrap"]:
+            target %= len(matches)
+        if not 0 <= target < len(matches):
+            listbox.selection_clear(0, self._tk.END)
+            search["status"].configure(text="no items found")
+            return
+        index = int(matches[target])
+        search["index"] = target
+        listbox.selection_clear(0, self._tk.END)
+        listbox.selection_set(index)
+        listbox.see(index)
+        search["status"].configure(text="item found")
+        self._update_playlist_search_buttons(name)
+        if name == "files":
+            self._playlist_file_selected()
+        else:
+            self._playlist_selected(None)
+
     def _browse_show(self, location: str | None, preserve_search: bool = False) -> None:
         try:
             entries = self._browser.list(location)
@@ -1054,6 +1164,7 @@ class DesktopUI:
             self._playlist_file_list.delete(0, self._tk.END)
             for name in view["playlist_file_names"]:
                 self._playlist_file_list.insert(self._tk.END, name)
+            self._reset_playlist_search("files")
         self._playlist_file_selected()
         self._playlist_detail_buttons["play_entry"].configure(
             state=self._tk.NORMAL if status.playlist_path and status.playlist_files else self._tk.DISABLED,
@@ -1070,6 +1181,7 @@ class DesktopUI:
                 self._playlist_list.insert(self._tk.END, name)
             if not entries:
                 self._playlist_list.insert(self._tk.END, "no playlists")
+            self._reset_playlist_search("playlists")
         self._update_playlist_list_buttons()
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
