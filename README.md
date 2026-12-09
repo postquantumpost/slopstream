@@ -85,7 +85,8 @@ instance is running.
 `./data/slopstream_state.json` records the current playlist and media paths
 (or `null`), loop and random toggles, media and playlist offsets in seconds,
 and the playlist entry index when playback is linked to an entry. The playlist
-offset is `null` when it cannot be calculated. State is saved when a media
+offset is `null` when it cannot be calculated. During random playback, the
+current shuffled order and position are also saved. State is saved when a media
 file opens, the current playlist changes, or an interface closes. It is also
 saved before a clean application exit resets the player.
 
@@ -94,7 +95,9 @@ start automatically. The playlist and toggles are restored, and playlist
 progress is recalculated from the current playlist. The entry index preserves
 duplicate entries; if it no longer matches, the saved playlist offset is used
 to choose among duplicates when their durations are known. Random playback
-starts a new shuffled cycle from the restored entry. If the state file is
+resumes the saved shuffled order; if it no longer matches the playlist, a new
+cycle starts with a warning. Older state files without an order also start a
+new cycle. If the state file is
 absent, the usual first-media selection applies; an invalid state file stops
 startup with an error.
 
@@ -121,6 +124,10 @@ to deselect it; deselecting a playlist does not change the current playlist.
   looping starts a new cycle, it resets. Durations are measured in the
   background, so the timeline shows unknown values until they can be calculated.
   When both timelines are shown, their arrows align and their lines have the same length.
+  Drag a timeline to preview a position and release to seek. Playlist seeking
+  moves to the corresponding entry and position in the playback run, preserving
+  playing, paused, or stopped state. It is unavailable until the total duration
+  is known; seeks to removed entries are rejected.
   The vertical slider beside the image controls volume independently in each
   browser, initially 100%. On the desktop it tracks and controls the system's
   default output, including changes made outside slopstream. A muted output
@@ -255,6 +262,10 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   message means slopstream is exiting and the browser should not reconnect
 - `POST /api/play`, `POST /api/pause`, `POST /api/back_10_seconds`,
   `POST /api/forward_10_seconds`, `POST /api/stop`
+- `POST /api/seek_media`, `POST /api/seek_playlist` - seek to
+  `position_seconds` using the current `media_id`; playlist seeks also require
+  `playback_request_id`. Stale requests and unavailable playlist durations
+  are rejected by the control layer.
 - `POST /api/loop_song`, `POST /api/loop_playlist`, `POST /api/random_play`
   toggle the shared playback modes
 - `POST /api/quit_all` - close every interface and exit

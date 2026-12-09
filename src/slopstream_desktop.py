@@ -198,6 +198,11 @@ class DesktopUI:
         (self._playlist_timeline_frame, self._playlist_timeline_elapsed_width, self._playlist_timeline_elapsed,
          self._playlist_timeline_canvas, self._playlist_timeline_duration) = make_timeline(
              2, COLORS["playlist_timeline"])
+        self._timeline_drag_state: tuple[str, float, float, int, int] | None = None
+        for canvas, kind in ((self._timeline_canvas, "media"), (self._playlist_timeline_canvas, "playlist")):
+            canvas.bind("<Button-1>", lambda event, name=kind: self._timeline_drag_start(name, event))
+            canvas.bind("<B1-Motion>", self._timeline_drag_move)
+            canvas.bind("<ButtonRelease-1>", self._timeline_drag_end)
         self._playlist_timeline_frame.grid_remove()
         self._timeline_status = PlayerStatus()
         self._timeline_job: str | None = None
@@ -420,12 +425,17 @@ class DesktopUI:
     def _draw_timeline(self) -> None:
         status = self._timeline_status
         position_seconds = status.current_position_seconds()
+        drag = self._timeline_drag_state
+        if drag and drag[0] == "media":
+            position_seconds = drag[2]
         self._draw_timeline_row(self._timeline_canvas, self._timeline_elapsed, self._timeline_elapsed_width,
                                 self._timeline_duration, position_seconds, status.duration_seconds, COLORS["timeline"])
         if status.playlist_timeline_visible:
             self._playlist_timeline_frame.grid()
             playlist_position_seconds = (status.playlist_position_base_seconds + position_seconds
                                          if status.playlist_position_base_seconds is not None else None)
+            if drag and drag[0] == "playlist":
+                playlist_position_seconds = drag[2]
             self._draw_timeline_row(
                 self._playlist_timeline_canvas, self._playlist_timeline_elapsed,
                 self._playlist_timeline_elapsed_width, self._playlist_timeline_duration,
@@ -444,6 +454,39 @@ class DesktopUI:
             self._playlist_timeline_frame.grid_remove()
             self._timeline_frame.columnconfigure(0, minsize=0)
             self._timeline_frame.columnconfigure(2, minsize=0)
+
+    def _timeline_drag_start(self, kind: str, event: tk.Event) -> None:
+        status = self._timeline_status
+        duration = status.duration_seconds if kind == "media" else status.playlist_duration_seconds
+        if (not status.media_path or duration is None or not math.isfinite(duration) or duration <= 0
+                or (kind == "playlist" and not status.playlist_timeline_visible)):
+            return
+        self._timeline_drag_state = (kind, duration, 0.0, status.media_id, status.playback_request_id)
+        self._timeline_drag_move(event)
+
+    def _timeline_drag_move(self, event: tk.Event) -> None:
+        drag = self._timeline_drag_state
+        if drag is None:
+            return
+        canvas = self._timeline_canvas if drag[0] == "media" else self._playlist_timeline_canvas
+        left, right = 8, max(8, canvas.winfo_width() - 8)
+        if right <= left:
+            return
+        fraction = max(0.0, min(1.0, (event.x - left) / (right - left)))
+        self._timeline_drag_state = (drag[0], drag[1], drag[1] * fraction, drag[3], drag[4])
+        self._draw_timeline()
+
+    def _timeline_drag_end(self, event: tk.Event) -> None:
+        if self._timeline_drag_state is None:
+            return
+        self._timeline_drag_move(event)
+        kind, _, position, media_id, request_id = self._timeline_drag_state
+        self._timeline_drag_state = None
+        if kind == "media":
+            self._control.seek_media(position, media_id)
+        else:
+            self._control.seek_playlist(position, media_id, request_id)
+        self._draw_timeline()
 
     def _draw_timeline_row(self, canvas: tk.Canvas, elapsed: tk.Label, elapsed_width: tk.Label, duration: tk.Label,
                            position_seconds: float | None, duration_seconds: float | None, color: str) -> None:

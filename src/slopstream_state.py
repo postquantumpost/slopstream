@@ -15,6 +15,12 @@ STATE_NAME = "slopstream_state.json"
 
 
 @dataclass(frozen=True)
+class SavedPlaylistEntry:
+    path: str
+    index: int | None
+
+
+@dataclass(frozen=True)
 class AppState:
     playlist_path: str | None
     media_path: str | None
@@ -24,10 +30,13 @@ class AppState:
     media_position_seconds: float
     playlist_position_seconds: float | None
     playlist_entry_index: int | None
+    random_order: list[SavedPlaylistEntry] | None = None
+    random_position: int | None = None
 
 
 def _validate_state(value: object) -> AppState:
-    if not isinstance(value, dict) or set(value) != set(AppState.__dataclass_fields__):
+    old_fields = set(AppState.__dataclass_fields__) - {"random_order", "random_position"}
+    if not isinstance(value, dict) or not old_fields.issubset(value) or set(value) - set(AppState.__dataclass_fields__):
         raise ValueError("state has missing or unexpected fields")
     for key in ("playlist_path", "media_path"):
         if value[key] is not None and (not isinstance(value[key], str) or not value[key]):
@@ -51,7 +60,28 @@ def _validate_state(value: object) -> AppState:
         raise ValueError("playlist_entry_index must be a non-negative integer or null")
     if index is not None and (value["playlist_path"] is None or value["media_path"] is None):
         raise ValueError("playlist entry requires a playlist and media")
-    return AppState(**value)
+    order = value.get("random_order")
+    position = value.get("random_position")
+    entries = None
+    if order is not None:
+        if not isinstance(order, list) or not order:
+            raise ValueError("random_order must be a non-empty list or null")
+        entries = []
+        for entry in order:
+            if (not isinstance(entry, dict) or set(entry) != {"path", "index"}
+                    or not isinstance(entry["path"], str) or not entry["path"]
+                    or (entry["index"] is not None and (type(entry["index"]) is not int or entry["index"] < 0))):
+                raise ValueError("random_order contains an invalid entry")
+            entries.append(SavedPlaylistEntry(entry["path"], entry["index"]))
+        if type(position) is not int or not 0 <= position < len(entries):
+            raise ValueError("random_position must select an entry in random_order")
+        if (not value["random_play"] or index is None or entries[position].index != index
+                or os.path.realpath(entries[position].path) != os.path.realpath(value["media_path"])
+                or any(entry.index is None for entry in entries[position + 1:])):
+            raise ValueError("random_order does not match the current playlist entry")
+    elif position is not None:
+        raise ValueError("random_position requires random_order")
+    return AppState(**{**value, "random_order": entries, "random_position": position})
 
 
 class StateStore:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import select
@@ -351,6 +352,28 @@ class WebUI:
                     else:
                         web._control.open_playlist(path)
                     self._send_json(202, {"accepted": kind})
+                    return
+                if self.path in ("/api/seek_media", "/api/seek_playlist"):
+                    try:
+                        value = json.loads(body)
+                        if not isinstance(value, dict):
+                            raise ValueError("expected a seek request")
+                        seconds = value.get("position_seconds")
+                        media_id = value.get("media_id")
+                        request_id = value.get("playback_request_id")
+                        if (type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0
+                                or type(media_id) is not int or media_id < 0
+                                or (self.path == "/api/seek_playlist" and
+                                    (type(request_id) is not int or request_id < 0))):
+                            raise ValueError("expected a finite position and current media identifiers")
+                    except (ValueError, UnicodeDecodeError, OverflowError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    if self.path == "/api/seek_media":
+                        web._control.seek_media(seconds, media_id)
+                    else:
+                        web._control.seek_playlist(seconds, media_id, request_id)
+                    self._send_json(202, {"accepted": self.path.removeprefix("/api/")})
                     return
                 if self.path == "/api/rename_playlist":
                     try:

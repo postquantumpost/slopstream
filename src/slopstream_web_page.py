@@ -53,7 +53,7 @@ WEB_PAGE = """<!DOCTYPE html>
   .timeline_elapsed_slot > span { grid-area: 1 / 1; }
   .timeline_elapsed_width { visibility: hidden; }
   .timeline svg { width: 100%; min-width: 0; height: 36px; overflow: visible;
-    stroke: currentColor; stroke-width: 2; fill: none; }
+    stroke: currentColor; stroke-width: 2; fill: none; touch-action: none; cursor: pointer; }
   /* The bottom line: the version, then the application-wide status in the space to its right. */
   #bottom_line { display: flex; gap: 16px; margin-top: 6px; }
   #version_text { flex: none; white-space: nowrap; }
@@ -96,7 +96,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <span id="timeline_elapsed_slot" class="timeline_elapsed_slot">
 <span id="timeline_elapsed_width" class="timeline_elapsed_width" aria-hidden="true">--:--:--</span>
 <span id="timeline_elapsed">00</span></span>
-<svg id="timeline_svg" aria-hidden="true">
+<svg id="timeline_svg" role="slider" aria-label="Media position" aria-valuemin="0" tabindex="0">
 <line id="timeline_line"></line><path id="timeline_left"></path><path id="timeline_right"></path>
 <g id="timeline_marker"><line x1="0" y1="33.5" x2="0" y2="17"></line>
 <path d="M -3 24.5 L 0 17 L 3 24.5"></path></g>
@@ -106,7 +106,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="playlist_timeline" class="timeline" role="group" aria-label="Playlist timeline" hidden>
 <span class="timeline_elapsed_slot"><span id="playlist_timeline_elapsed_width" class="timeline_elapsed_width"
  aria-hidden="true">--:--:--</span><span id="playlist_timeline_elapsed">00</span></span>
-<svg id="playlist_timeline_svg" aria-hidden="true">
+<svg id="playlist_timeline_svg" role="slider" aria-label="Playlist position" aria-valuemin="0" tabindex="0">
 <line id="playlist_timeline_line"></line><path id="playlist_timeline_left"></path>
 <path id="playlist_timeline_right"></path>
 <g id="playlist_timeline_marker"><line x1="0" y1="33.5" x2="0" y2="17"></line>
@@ -163,6 +163,7 @@ const audio = byId("player");
 const shownButtons = new Map();  // container id -> comma separated actions shown in it
 let latest = null;
 let loadedMediaUrl = "";
+let audioSeekRevision = null;
 let audioBlocked = false;  // the browser refused to start audio without a user gesture
 let closedMessage = "";  // set once this web interface is closed
 let localAppMessage = "";  // this browser's own news for the application status line
@@ -179,6 +180,7 @@ let playlistFileSelected = null;
 let playlistEdit = null;
 let timelineAnchorMilliseconds = 0;
 let timelineFrame = null;
+let timelineDrag = null;
 
 function timelineTime(seconds) {
   if (seconds === null || !Number.isFinite(seconds)) { return "--:--:--"; }
@@ -196,10 +198,16 @@ function drawTimeline() {
   if (!latest) { return; }
   const elapsed = latest.state === "playing"
     ? (performance.now() - timelineAnchorMilliseconds) / 1000 : 0;
-  drawTimelineRow("timeline", latest.position_seconds + elapsed, latest.duration_seconds, "Playback");
+  const mediaPosition = timelineDrag && timelineDrag.id === "timeline"
+    ? timelineDrag.position : latest.position_seconds + elapsed;
+  drawTimelineRow("timeline", mediaPosition, latest.duration_seconds, "Playback");
   byId("playlist_timeline").hidden = !latest.playlist_timeline_visible;
   if (latest.playlist_timeline_visible) {
-    const position = latest.playlist_position_seconds === null ? null : latest.playlist_position_seconds + elapsed;
+    let position = latest.playlist_position_seconds === null ? null : latest.playlist_position_seconds + elapsed;
+    if (timelineDrag && timelineDrag.id === "playlist_timeline") { position = timelineDrag.position; }
+    else if (position !== null && timelineDrag && timelineDrag.id === "timeline") {
+      position = latest.playlist_position_seconds - latest.position_seconds + mediaPosition;
+    }
     drawTimelineRow("playlist_timeline", position, latest.playlist_duration_seconds, "Playlist");
   }
 }
@@ -215,6 +223,10 @@ function drawTimelineRow(id, positionSeconds, duration, name) {
   byId(id).setAttribute("aria-label", name + " position " + timelineTime(position)
     + " of " + durationText);
   const svg = byId(id + "_svg");
+  svg.setAttribute("aria-disabled", String(!known || duration <= 0 || !latest.media_path || !!closedMessage));
+  svg.setAttribute("aria-valuemax", String(known ? duration : 0));
+  svg.setAttribute("aria-valuenow", String(position === null ? 0 : position));
+  svg.setAttribute("aria-valuetext", timelineTime(position) + " of " + durationText);
   const width = svg.clientWidth;
   if (width <= 0) { return; }
   const left = 8, right = Math.max(left, width - 8), y = 13;
@@ -243,6 +255,80 @@ function animateTimeline() {
 const timelineResize = new ResizeObserver(drawTimeline);
 timelineResize.observe(byId("timeline_svg"));
 timelineResize.observe(byId("playlist_timeline_svg"));
+
+function timelinePointerPosition(event, drag) {
+  const bounds = byId(drag.id + "_svg").getBoundingClientRect();
+  const right = Math.max(8, bounds.width - 8);
+  if (right <= 8) { return drag.position; }
+  return drag.duration * Math.max(0, Math.min(1, (event.clientX - bounds.left - 8) / (right - 8)));
+}
+
+async function sendTimelineSeek(drag) {
+  try {
+    const response = await fetch(drag.id === "timeline" ? "/api/seek_media" : "/api/seek_playlist", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({position_seconds: drag.position, media_id: drag.mediaId,
+        playback_request_id: drag.requestId})
+    });
+    if (!response.ok) {
+      const body = await response.json();
+      throw new Error(body.error || response.status);
+    }
+  } catch (error) {
+    localAppMessage = "Timeline seek failed: " + error;
+    renderStatusText();
+  }
+}
+
+for (const id of ["timeline", "playlist_timeline"]) {
+  const svg = byId(id + "_svg");
+  const begin = () => {
+    if (!latest || closedMessage || !latest.media_path) { return null; }
+    const duration = id === "timeline" ? latest.duration_seconds : latest.playlist_duration_seconds;
+    if (!Number.isFinite(duration) || duration <= 0 || (id !== "timeline" && !latest.playlist_timeline_visible)) {
+      return null;
+    }
+    return {id, duration, position: 0, mediaId: latest.media_id, requestId: latest.playback_request_id};
+  };
+  svg.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || timelineDrag) { return; }
+    const drag = begin();
+    if (!drag) { return; }
+    timelineDrag = drag;
+    svg.setPointerCapture(event.pointerId);
+    svg.focus();
+    drag.position = timelinePointerPosition(event, drag);
+    drawTimeline();
+    event.preventDefault();
+  });
+  svg.addEventListener("pointermove", (event) => {
+    if (!timelineDrag || timelineDrag.id !== id || !svg.hasPointerCapture(event.pointerId)) { return; }
+    timelineDrag.position = timelinePointerPosition(event, timelineDrag);
+    drawTimeline();
+  });
+  svg.addEventListener("pointerup", (event) => {
+    if (!timelineDrag || timelineDrag.id !== id || !svg.hasPointerCapture(event.pointerId)) { return; }
+    const drag = timelineDrag;
+    drag.position = timelinePointerPosition(event, drag);
+    timelineDrag = null;
+    sendTimelineSeek(drag);
+    drawTimeline();
+  });
+  svg.addEventListener("pointercancel", () => { timelineDrag = null; drawTimeline(); });
+  svg.addEventListener("keydown", (event) => {
+    const drag = begin();
+    if (!drag) { return; }
+    const position = id === "timeline" ? latest.position_seconds : latest.playlist_position_seconds;
+    if (position === null) { return; }
+    if (event.key === "Home") { drag.position = 0; }
+    else if (event.key === "End") { drag.position = drag.duration; }
+    else if (event.key === "ArrowLeft" || event.key === "ArrowDown") { drag.position = Math.max(0, position - 10); }
+    else if (event.key === "ArrowRight" || event.key === "ArrowUp") { drag.position = Math.min(drag.duration, position + 10); }
+    else { return; }
+    event.preventDefault();
+    sendTimelineSeek(drag);
+  });
+}
 
 const volume = byId("volume");
 let volumePercent = 100;
@@ -719,7 +805,8 @@ function render(s) {
 
 // The server owns the playback clock; this browser's audio follows it.
 function syncAudio(s) {
-  if (s.media_url !== loadedMediaUrl) {
+  const mediaChanged = s.media_url !== loadedMediaUrl;
+  if (mediaChanged) {
     loadedMediaUrl = s.media_url;
     audio.pause();
     if (s.media_url) {
@@ -730,10 +817,11 @@ function syncAudio(s) {
     }
   }
   if (!s.media_url) { return; }
-  if ((audio.ended && s.state === "playing")
+  if (mediaChanged || audioSeekRevision !== s.seek_revision || (audio.ended && s.state === "playing")
       || Math.abs(audio.currentTime - s.position_seconds) > SYNC_TOLERANCE_SECONDS) {
     audio.currentTime = s.position_seconds;
   }
+  audioSeekRevision = s.seek_revision;
   if (s.state !== "playing") {
     audioBlocked = false;
     if (!audio.paused) { audio.pause(); }

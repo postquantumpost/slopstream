@@ -83,8 +83,9 @@ class ControlCenter:
         self._loop_playlist = False
         self._random_play = False
         self._random_remaining: list[int] | None = None
+        self._seek_remaining: list[int] | None = None
         self._repeat_current_allowed = True
-        self._cycle_completed: list[str] = []
+        self._cycle_completed: list[tuple[str, int | None]] = []
         self._duration_values: dict[str, float | None] = {}
         self._duration_files: tuple[str, ...] | None = None
         self._duration_cancel = threading.Event()
@@ -179,6 +180,12 @@ class ControlCenter:
     def forward_10_seconds(self) -> None:
         self._commands.put(("player", "seek_relative_seconds", (10.0,)))
 
+    def seek_media(self, position_seconds: float, media_id: int) -> None:
+        self._commands.put(("seek_media", position_seconds, media_id))
+
+    def seek_playlist(self, position_seconds: float, media_id: int, request_id: int) -> None:
+        self._commands.put(("seek_playlist", position_seconds, media_id, request_id))
+
     def open_media(self, path: Path) -> None:
         self._commands.put(("player", "open", (Path(path),)))
 
@@ -267,6 +274,7 @@ class ControlCenter:
                         self._restore_entry_pending = None
                         self._playing_entry = None
                         self._random_remaining = None
+                        self._seek_remaining = None
                         self._repeat_current_allowed = True
                         self._playlist_advance_enabled = False
                         self._playlist_resume_pending = False
@@ -306,6 +314,7 @@ class ControlCenter:
                     action = command[1]
                     setattr(self, "_" + action, not getattr(self, "_" + action))
                     if action == "random_play":
+                        self._seek_remaining = None
                         self._random_remaining = None
                         if self._random_play and self._playing_entry:
                             self._start_random_cycle(self._playing_entry[2], self._playing_entry[1])
@@ -321,8 +330,17 @@ class ControlCenter:
                 self._restore_state(command[1])
             elif kind == "restore_complete":
                 self._restoring = False
+            elif kind == "seek_complete":
+                if command[1] == self._playlist_request_id:
+                    self._save_state()
             elif kind == "save_state":
                 self._save_state()
+            elif kind == "seek_media":
+                if not self._exiting:
+                    self._seek_media(command[1], command[2])
+            elif kind == "seek_playlist":
+                if not self._exiting:
+                    self._seek_playlist(command[1], command[2], command[3])
             elif kind == "message":
                 self._app_message = command[1]
                 self._restamp_status()
@@ -376,7 +394,7 @@ class ControlCenter:
     def _save_state(self) -> None:
         if self._state_store is None or self._restoring or self._exiting:
             return
-        from slopstream_state import AppState
+        from slopstream_state import AppState, SavedPlaylistEntry
 
         status = self._player.status()
         visible, base_seconds, _ = self._playlist_timeline(status)
@@ -388,9 +406,17 @@ class ControlCenter:
         if pending and pending.playlist_path == self._playlist_path and pending.media_path == status.media_path:
             entry_index = pending.playlist_entry_index
             playlist_position = pending.playlist_position_seconds
+        random_order = None
+        random_position = None
+        if self._random_play and visible and entry and self._random_remaining is not None:
+            order = self._playlist_run()
+            random_order = [SavedPlaylistEntry(path, index) for path, index in order]
+            random_position = len(self._cycle_completed)
+        if pending and pending.playlist_path == self._playlist_path and pending.media_path == status.media_path:
+            random_order, random_position = pending.random_order, pending.random_position
         state = AppState(
             self._playlist_path or None, status.media_path or None, self._loop_song, self._loop_playlist,
-            self._random_play, position_seconds, playlist_position, entry_index,
+            self._random_play, position_seconds, playlist_position, entry_index, random_order, random_position,
         )
         try:
             self._state_store.save(state)
@@ -415,9 +441,9 @@ class ControlCenter:
             matches = [i for i, path in enumerate(self._playlist_files)
                        if os.path.realpath(path) == os.path.realpath(state.media_path)]
             if index is not None and index in matches:
-                self._set_restored_entry(index)
+                self._set_restored_entry(index, state)
             elif index is not None and len(matches) == 1:
-                self._set_restored_entry(matches[0])
+                self._set_restored_entry(matches[0], state)
             elif index is not None and len(matches) > 1 and state.playlist_position_seconds is not None:
                 self._restore_entry_pending = state
                 self._schedule_playlist_durations(self._playlist_files)
@@ -433,7 +459,7 @@ class ControlCenter:
             self._restoring = False
             self._restamp_status()
 
-    def _set_restored_entry(self, index: int) -> None:
+    def _set_restored_entry(self, index: int, state: AppState | None = None) -> None:
         files = self._playlist_files
         self._playing_entry = (self._playlist_path, index, files, self._playlist_revision)
         self._playlist_request_id = self._next_playlist_request_id
@@ -441,9 +467,21 @@ class ControlCenter:
         self._playlist_advance_enabled = False
         self._playlist_resume_pending = False
         self._playlist_playback_detached = False
-        self._cycle_completed = [] if self._random_play else list(files[:index])
+        self._cycle_completed = [] if self._random_play else [(path, i) for i, path in enumerate(files[:index])]
         if self._random_play:
-            self._start_random_cycle(files, index)
+            order = state.random_order if state else None
+            position = state.random_position if state else None
+            if (order is not None and position is not None and order[position].index == index
+                    and all(item.index is None or
+                            (item.index < len(files) and files[item.index] == item.path) for item in order)):
+                self._cycle_completed = [(item.path, item.index) for item in order[:position]]
+                self._random_remaining = [item.index for item in reversed(order[position + 1:])
+                                          if item.index is not None]
+            else:
+                if order is not None:
+                    self._app_message = "Saved random order no longer matches the playlist; starting a new cycle"
+                    log.warning("%s", self._app_message)
+                self._start_random_cycle(files, index)
 
     def _resolve_restored_entry(self) -> None:
         state = self._restore_entry_pending
@@ -463,7 +501,7 @@ class ControlCenter:
         target = state.playlist_position_seconds - state.media_position_seconds
         durations = {path: value for path, value in self._duration_values.items() if value is not None}
         index = min(matches, key=lambda i: abs(sum(durations[path] for path in files[:i]) - target))
-        self._set_restored_entry(index)
+        self._set_restored_entry(index, state)
         self._playlist_advance_enabled = self._player.status().state == STATE_PLAYING
         self._player.associate_playlist(self._playlist_request_id)
 
@@ -497,12 +535,12 @@ class ControlCenter:
                 or status.playback_request_id != self._playlist_request_id):
             return False, None, None
         _, index, files, _ = entry
-        self._schedule_playlist_durations(tuple(dict.fromkeys((*files, *self._cycle_completed))))
+        self._schedule_playlist_durations(tuple(dict.fromkeys((*files, *(path for path, _ in self._cycle_completed)))))
         if status.duration_seconds is not None and math.isfinite(status.duration_seconds) and status.duration_seconds >= 0:
             self._duration_values[files[index]] = status.duration_seconds
-        upcoming = (self._random_remaining or []) if self._random_play else range(index + 1, len(files))
-        completed = [self._duration_values.get(path) for path in self._cycle_completed]
-        remaining = [self._duration_values.get(files[item]) for item in upcoming]
+        upcoming = self._playlist_run()[len(self._cycle_completed) + 1:]
+        completed = [self._duration_values.get(path) for path, _ in self._cycle_completed]
+        remaining = [self._duration_values.get(path) for path, _ in upcoming]
         current = self._duration_values.get(files[index])
         base = sum(value for value in completed if value is not None) if all(
             value is not None for value in completed) else None
@@ -512,6 +550,84 @@ class ControlCenter:
         if base is not None and status.state == STATE_STOPPED and status.message == "finished" and current is not None:
             base += current
         return True, base, total
+
+    def _playlist_run(self) -> list[tuple[str, int | None]]:
+        assert self._playing_entry is not None
+        _, index, files, _ = self._playing_entry
+        if self._random_play:
+            remaining = reversed(self._random_remaining or [])
+        elif self._seek_remaining is not None:
+            remaining = reversed(self._seek_remaining)
+        else:
+            remaining = iter(range(index + 1, len(files)))
+        return [*self._cycle_completed, (files[index], index), *((files[i], i) for i in remaining)]
+
+    def _seek_error(self, message: str) -> None:
+        log.warning("Timeline seek failed: %s", message)
+        self._app_message = f"Timeline seek failed: {message}"
+        self._restamp_status()
+
+    def _seek_media(self, position_seconds: float, media_id: int) -> None:
+        status = self._player.status()
+        if (not math.isfinite(position_seconds) or position_seconds < 0 or status.media_id != media_id
+                or not status.media_path or status.duration_seconds is None
+                or not math.isfinite(status.duration_seconds) or status.duration_seconds < 0):
+            self._seek_error("media or duration changed; try again")
+            return
+        self._player.seek_current_media(media_id, min(position_seconds, status.duration_seconds))
+
+    def _seek_playlist(self, position_seconds: float, media_id: int, request_id: int) -> None:
+        status = self._player.status()
+        visible, _, total = self._playlist_timeline(status)
+        if (not math.isfinite(position_seconds) or position_seconds < 0 or not visible or total is None
+                or status.media_id != media_id or status.playback_request_id != request_id):
+            self._seek_error("playlist or duration changed; try again")
+            return
+        run = self._playlist_run()
+        target = min(position_seconds, total)
+        elapsed = 0.0
+        target_run_index = len(run) - 1
+        for i, (path, _) in enumerate(run):
+            duration = self._duration_values[path]
+            assert duration is not None
+            if target < elapsed + duration or i == len(run) - 1:
+                target_run_index = i
+                break
+            elapsed += duration
+        path, target_index = run[target_run_index]
+        if target_index is None:
+            self._seek_error("that entry was removed from the playlist")
+            return
+        assert self._playing_entry is not None
+        playlist_path, current_index, files, revision = self._playing_entry
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            self._playlist_store.read_checked(Path(playlist_path), revision)
+            if file_kind(Path(path)) != "media":
+                raise ValueError(f"not an available media file: {path}")
+        except (OSError, ValueError) as error:
+            self._seek_error(str(error))
+            return
+        offset = max(0.0, target - elapsed)
+        if target_run_index == len(self._cycle_completed) and target_index == current_index:
+            self._player.seek_current_media(media_id, offset)
+            return
+        self._cycle_completed = run[:target_run_index]
+        remaining = [index for _, index in reversed(run[target_run_index + 1:]) if index is not None]
+        if self._random_play:
+            self._random_remaining = remaining
+        else:
+            self._seek_remaining = remaining
+        self._playing_entry = (playlist_path, target_index, files, revision)
+        self._playlist_request_id = self._next_playlist_request_id
+        self._next_playlist_request_id += 1
+        request = self._playlist_request_id
+        self._playlist_advance_enabled = status.state == STATE_PLAYING
+        self._playlist_resume_pending = False
+        self._repeat_current_allowed = True
+        self._player.open_at_position(Path(path), request, offset,
+                                      lambda: self._commands.put(("seek_complete", request)), status.state)
 
     def _start_random_cycle(self, files: tuple[str, ...], current_index: int | None = None) -> None:
         self._random_remaining = [index for index in range(len(files)) if index != current_index]
@@ -532,13 +648,20 @@ class ControlCenter:
                 new_cycle = True
             next_index = self._random_remaining.pop() if self._random_remaining else None
         else:
-            next_index = index + 1 if index + 1 < len(files) else (0 if self._loop_playlist else None)
-            new_cycle = index + 1 >= len(files) and next_index is not None
+            if self._seek_remaining is not None:
+                next_index = self._seek_remaining.pop() if self._seek_remaining else None
+                if next_index is None and self._loop_playlist:
+                    self._seek_remaining = None
+                    next_index = 0
+                    new_cycle = True
+            else:
+                next_index = index + 1 if index + 1 < len(files) else (0 if self._loop_playlist else None)
+                new_cycle = index + 1 >= len(files) and next_index is not None
         if next_index is not None:
             if new_cycle:
                 self._cycle_completed.clear()
             else:
-                self._cycle_completed.append(files[index])
+                self._cycle_completed.append((files[index], index))
             self._playlist_action("play_entry", path, revision, next_index, automatic=True)
 
     def _open_playlist(self, path: Path) -> bool:
@@ -631,6 +754,7 @@ class ControlCenter:
                 self._playlist_resume_pending = False
                 self._repeat_current_allowed = False
                 self._random_remaining = None
+                self._seek_remaining = None
             self._playlists = tuple(entry for entry in self._playlists if entry[1] != path)
         except (OSError, ValueError) as error:
             self._playlist_error(error, "remove_playlist")
@@ -694,6 +818,8 @@ class ControlCenter:
                         if self._random_remaining is not None:
                             self._random_remaining.append(len(old_files))
                             random.SystemRandom().shuffle(self._random_remaining)
+                        if self._seek_remaining is not None:
+                            self._seek_remaining.insert(0, len(old_files))
                     else:
                         self._playing_entry = None
                         self._playlist_playback_detached = True
@@ -732,6 +858,7 @@ class ControlCenter:
                     self._duration_values.clear()
                     self._duration_files = None
                     self._random_remaining = None
+                    self._seek_remaining = None
                     if self._random_play:
                         self._start_random_cycle(files, index)
                 self._playlist_playback_detached = False
@@ -751,9 +878,17 @@ class ControlCenter:
                         self._playlist_playback_detached = True
                     else:
                         self._playing_entry = (path, old_index - (index < old_index), files, new_revision)
+                        self._cycle_completed = [
+                            (media, None if item is None or item == index else item - (index < item))
+                            for media, item in self._cycle_completed
+                        ]
                         if self._random_remaining is not None:
                             self._random_remaining = [
                                 item - (index < item) for item in self._random_remaining if item != index
+                            ]
+                        if self._seek_remaining is not None:
+                            self._seek_remaining = [
+                                item - (index < item) for item in self._seek_remaining if item != index
                             ]
                 self._playlist_files = files
                 self._playlist_revision = new_revision
@@ -764,8 +899,14 @@ class ControlCenter:
                 if self._playing_entry and self._playing_entry[0] == path:
                     if self._playing_entry[3] == revision:
                         self._playing_entry = (path, order.index(self._playing_entry[1]), files, new_revision)
+                        self._cycle_completed = [
+                            (media, order.index(item) if item is not None else None)
+                            for media, item in self._cycle_completed
+                        ]
                         if self._random_remaining is not None:
                             self._random_remaining = [order.index(item) for item in self._random_remaining]
+                        if self._seek_remaining is not None:
+                            self._seek_remaining = [order.index(item) for item in self._seek_remaining]
                     else:
                         self._playing_entry = None
                         self._playlist_playback_detached = True

@@ -111,6 +111,7 @@ class PlayerStatus:
     media_path: str = ""
     media_id: int = 0  # changes every time a media file is opened
     playback_request_id: int = 0  # identifies a playlist playback request
+    seek_revision: int = 0
     message: str = ""
     position_seconds: float = 0.0  # seconds into the media at position_monotonic_seconds
     position_monotonic_seconds: float = 0.0  # time.monotonic() seconds when position_seconds was measured
@@ -160,6 +161,8 @@ class PlayerStatus:
             "media_name": self.media_name,
             "media_path": self.media_path,
             "media_id": self.media_id,
+            "playback_request_id": self.playback_request_id,
+            "seek_revision": self.seek_revision,
             "media_url": self.media_url(),
             "display_media_name": self.media_name or "(no media)",
             "display_media_path": self.media_path or "",

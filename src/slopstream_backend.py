@@ -71,6 +71,10 @@ class MediaPlayerInterface(abc.ABC):
         """Move the playback position by offset_seconds."""
 
     @abc.abstractmethod
+    def seek_seconds(self, position_seconds: float) -> None:
+        """Move to an absolute position in the current media."""
+
+    @abc.abstractmethod
     def record(self, output_path: Path) -> None:
         """Record into output_path."""
 
@@ -193,7 +197,10 @@ class MediaBackend(MediaPlayerInterface):
         self._report()
 
     def seek_relative_seconds(self, offset_seconds: float) -> None:
-        position_seconds = max(0.0, self.position_seconds() + offset_seconds)
+        self.seek_seconds(self.position_seconds() + offset_seconds)
+
+    def seek_seconds(self, position_seconds: float) -> None:
+        position_seconds = max(0.0, position_seconds)
         if self._duration_seconds is not None:
             position_seconds = min(position_seconds, self._duration_seconds)
         self._stop_desktop()
@@ -205,6 +212,11 @@ class MediaBackend(MediaPlayerInterface):
             return
         message = self._start_desktop() if self._state == STATE_PLAYING and self._desktop_output else ""
         self._report(message)
+
+    def restore_paused(self) -> None:
+        if self._state == STATE_STOPPED:
+            self._state = STATE_PAUSED
+            self._report()
 
     def record(self, output_path: Path) -> None:
         raise UnsupportedActionError(f"recording is not supported for {self.kind} yet")

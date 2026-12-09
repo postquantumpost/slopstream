@@ -19,6 +19,7 @@ from slopstream_common import (
     DEFAULT_HEIGHT_PIXELS,
     DEFAULT_WIDTH_PIXELS,
     STATE_NO_MEDIA,
+    STATE_PAUSED,
     STATE_PLAYING,
     STATE_STOPPED,
     PlayerStatus,
@@ -77,9 +78,10 @@ class MediaPlayer(MediaPlayerInterface):
         self._commands.put(("open_and_play", (Path(path), request_id)))
 
     def open_at_position(
-        self, path: Path, request_id: int, position_seconds: float, on_complete: Callable[[], None]
+        self, path: Path, request_id: int, position_seconds: float, on_complete: Callable[[], None],
+        playback_state: str = STATE_STOPPED,
     ) -> None:
-        self._commands.put(("open_at_position", (Path(path), request_id, position_seconds, on_complete)))
+        self._commands.put(("open_at_position", (Path(path), request_id, position_seconds, on_complete, playback_state)))
 
     def associate_playlist(self, request_id: int) -> None:
         self._commands.put(("associate_playlist", (request_id,)))
@@ -98,6 +100,12 @@ class MediaPlayer(MediaPlayerInterface):
 
     def seek_relative_seconds(self, offset_seconds: float) -> None:
         self._commands.put(("seek_relative_seconds", (offset_seconds,)))
+
+    def seek_seconds(self, position_seconds: float) -> None:
+        self._commands.put(("seek_seconds", (position_seconds,)))
+
+    def seek_current_media(self, media_id: int, position_seconds: float) -> None:
+        self._commands.put(("seek_current_media", (media_id, position_seconds)))
 
     def record(self, output_path: Path) -> None:
         self._commands.put(("record", (Path(output_path),)))
@@ -145,15 +153,24 @@ class MediaPlayer(MediaPlayerInterface):
             if self._backend is not None:
                 self._backend.play()
         elif name == "open_at_position":
-            path, request_id, position_seconds, on_complete = args
+            path, request_id, position_seconds, on_complete, playback_state = args
             try:
                 self._open_backend(path, request_id)
                 if self._backend is not None and position_seconds:
-                    self._backend.seek_relative_seconds(position_seconds)
+                    self._mark_seek()
+                    self._backend.seek_seconds(position_seconds)
+                if self._backend is not None and playback_state == STATE_PLAYING:
+                    self._backend.play()
+                elif self._backend is not None and playback_state == STATE_PAUSED:
+                    self._backend.restore_paused()
             finally:
                 on_complete()
         elif name == "associate_playlist":
             self._publish(playback_request_id=args[0])
+        elif name == "seek_current_media":
+            if self._backend is not None and self.status().media_id == args[0]:
+                self._mark_seek()
+                self._backend.seek_seconds(args[1])
         elif name == "set_desktop_output":
             self._desktop_output = args[0]
             if self._backend is not None:
@@ -166,6 +183,8 @@ class MediaPlayer(MediaPlayerInterface):
         elif self._backend is None:
             self._publish(message=f"can not {name}: no media is open")
         else:
+            if name in ("seek_seconds", "seek_relative_seconds"):
+                self._mark_seek()
             getattr(self._backend, name)(*args)
             if name == "close":
                 self._backend = None
@@ -173,6 +192,10 @@ class MediaPlayer(MediaPlayerInterface):
                     state=STATE_NO_MEDIA, media_name="", media_path="", message="",
                     position_seconds=0.0, duration_seconds=None,
                 )
+
+    def _mark_seek(self) -> None:
+        with self._lock:
+            self._status = dataclasses.replace(self._status, seek_revision=self._status.seek_revision + 1)
 
     def _open_backend(self, path: Path, playback_request_id: int = 0) -> None:
         if self._backend is not None:
