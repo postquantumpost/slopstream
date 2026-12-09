@@ -246,6 +246,33 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_browsed_media_only_shows_playlist_when_it_is_a_member(self):
+        control, waiter = self.start_control()
+        other = self.tmp_dir / "Other.mp3"
+        other.write_bytes(b"other")
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        files = [str(self.tmp_dir / "missing.mp3"), str(self.media)]
+        playlist = store.create_from_files("Mix", files)
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+
+        control.open_and_play(other)
+        waiter.wait_for(lambda s: s.media_path == str(other) and s.state == "playing")
+        status = control.status()
+        self.assertEqual(status.playlist_path, str(playlist))
+        self.assertEqual(status.playlist_files, tuple(files))
+        self.assertEqual(status.to_dict()["playlist_status_text"], "no playlist selected")
+
+        control.open_and_play(self.media)
+        waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+
+        alias = self.tmp_dir / "alias.mp3"
+        alias.symlink_to(self.media)
+        control.open_and_play(alias)
+        waiter.wait_for(lambda s: s.media_path == str(alias) and s.state == "playing")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+
     def test_play_and_remove_duplicate_playlist_entries(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -706,6 +733,8 @@ class WebUITest(TempDirTestCase):
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(self.media)
                              and s.playlist_path == str(playlist))
+        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            self.assertEqual(json.load(response)["playlist_status_text"], "no playlist selected")
         request = urllib.request.Request(self.base_url + "/api/add_to_playlist", data=b"", method="POST")
         with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
@@ -824,6 +853,9 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._browse_action("media")
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")
+            desktop._render(control.status())
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "no playlist selected")
+            self.assertEqual(control.status().playlist_path, str(playlist))
             desktop._select_tab("file_browse")
             desktop._browse_action("home")
             self.assertIsNone(desktop._browse_location)

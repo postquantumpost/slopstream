@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import queue
 import threading
 import time
@@ -207,6 +208,11 @@ class ControlCenter:
                     if method in ("open", "open_and_play"):
                         self._playing_entry = None
                         self._playlist_playback_detached = False
+                        if method == "open_and_play" and self._playlist_path:
+                            media_path = os.path.realpath(args[0])
+                            self._playlist_playback_detached = not any(
+                                media_path == os.path.realpath(entry) for entry in self._playlist_files
+                            )
                     getattr(self._player, method)(*args)
             elif kind == "status":
                 self._set_status(command[1])

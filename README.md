@@ -86,7 +86,9 @@ its right, the application status line. Each interface picks its own tab.
   full path, player controls, current playlist line and player status.
   The playlist line reflects the selected playlist; it does not imply
   automatic playlist playback. If the currently playing playlist entry is
-  removed, playback continues and the line says "no playlist selected".
+  removed, or a file outside the current playlist is played from file browse,
+  playback continues and the line says "no playlist selected". The current
+  playlist remains selected in the playlist tabs.
   **add to playlist** appends
   the current media to the current playlist, creating an `unnamed` playlist
   when none is selected.
