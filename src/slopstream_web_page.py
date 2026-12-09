@@ -793,8 +793,9 @@ function render(s) {
     button.classList.toggle("active", button.dataset.action === s.active_control);
   }
   const toggles = byId("playback_toggles");
-  renderButtons(toggles, Object.keys(s.toggles), s.button_labels, perform, 0);
+  renderButtons(toggles, [...Object.keys(s.toggles), ...s.navigation_controls], s.button_labels, perform, 0);
   for (const button of toggles.children) {
+    if (!(button.dataset.action in s.toggles)) { continue; }
     const active = s.toggles[button.dataset.action];
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));

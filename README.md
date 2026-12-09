@@ -142,6 +142,12 @@ to deselect it; deselecting a playlist does not change the current playlist.
   **-10s** and **+10s** move the playback position by ten seconds, clamped
   to the start and, when its duration is known, the end. Seeking preserves
   playback or pause; reaching the end while playing finishes the item.
+  **restart** returns to the beginning of the current media. **prev** and
+  **next** move to the beginning of the previous or next available entry in
+  the current playback run, including its shuffled order. They do not wrap
+  at either end, even when playlist looping is enabled. These controls
+  preserve playing, paused, or stopped state; prev and next require an
+  active playlist entry and work even when durations are unknown.
   **loop song**, **loop playlist**, and **random play** are shared on/off
   toggles. Loop song repeats the current media and takes precedence over
   playlist playback. Loop playlist repeats the playlist from the first entry.
@@ -261,7 +267,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 - `GET /api/events` - status changes as Server-Sent Events; an `event: close`
   message means slopstream is exiting and the browser should not reconnect
 - `POST /api/play`, `POST /api/pause`, `POST /api/back_10_seconds`,
-  `POST /api/forward_10_seconds`, `POST /api/stop`
+  `POST /api/forward_10_seconds`, `POST /api/stop`, `POST /api/restart`,
+  `POST /api/prev`, `POST /api/next`
 - `POST /api/seek_media`, `POST /api/seek_playlist` - seek to
   `position_seconds` using the current `media_id`; playlist seeks also require
   `playback_request_id`. Stale requests and unavailable playlist durations

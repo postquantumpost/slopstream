@@ -20,6 +20,7 @@ DEFAULT_HEIGHT_PIXELS = 768
 # Player controls shown by every user interface, in display order.
 CONTROL_ACTIONS = ("play", "pause", "back_10_seconds", "forward_10_seconds", "stop")
 TOGGLE_ACTIONS = ("loop_song", "loop_playlist", "random_play")
+NAVIGATION_ACTIONS = ("restart", "prev", "next")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -33,6 +34,9 @@ BUTTON_LABELS = {
     "loop_song": "loop song",
     "loop_playlist": "loop playlist",
     "random_play": "random play",
+    "restart": "restart",
+    "prev": "prev",
+    "next": "next",
     "quit": "\u2715 quit",
     "quit_all": "\u23fb quit all",
     "copy_url": "\u29c9 copy",  # copies the web interface address to the clipboards
@@ -172,6 +176,7 @@ class PlayerStatus:
             "web_url": self.web_url,
             "status_text": self.status_text(),
             "controls": list(CONTROL_ACTIONS),
+            "navigation_controls": list(NAVIGATION_ACTIONS),
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

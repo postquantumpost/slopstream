@@ -559,6 +559,89 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_restart_and_navigation_follow_random_run_without_known_durations(self):
+        paths = [self.media, self.tmp_dir / "second.mp3", self.tmp_dir / "third.mp3"]
+        for path in paths[1:]:
+            path.write_bytes(b"media")
+        with mock.patch("slopstream_control.probe_duration_seconds", return_value=None), \
+                mock.patch("slopstream_control.random.SystemRandom.shuffle", lambda self, values: None):
+            control, waiter = self.start_control(duration_seconds=None)
+            playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create_from_files(
+                "Mix", [str(path) for path in paths]
+            )
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            control.perform("random_play")
+            control.perform("loop_playlist")
+            control.play_playlist(str(playlist))
+            waiter.wait_for(lambda s: s.state == "playing" and s.playlist_timeline_visible)
+            first = control.status()
+            self.assertIsNone(first.playlist_duration_seconds)
+            control.perform("prev")
+            control.report("checked first boundary")
+            waiter.wait_for(lambda s: "checked first boundary" in s.app_status)
+            self.assertEqual(control.status().media_id, first.media_id)
+            control.perform("next")
+            waiter.wait_for(lambda s: s.media_path == str(paths[2]) and s.state == "playing")
+            control.pause()
+            waiter.wait_for(lambda s: s.media_path == str(paths[2]) and s.state == "paused")
+            control.forward_10_seconds()
+            waiter.wait_for(lambda s: s.media_path == str(paths[2]) and s.position_seconds >= 10)
+            control.perform("restart")
+            waiter.wait_for(lambda s: s.media_path == str(paths[2]) and s.state == "paused"
+                            and s.position_seconds == 0 and s.seek_revision > 1)
+            control.perform("prev")
+            waiter.wait_for(lambda s: s.media_path == str(paths[0]) and s.state == "paused"
+                            and s.media_id > first.media_id)
+            control.perform("next")
+            waiter.wait_for(lambda s: s.media_path == str(paths[2]) and s.state == "paused" and s.media_id > 3)
+            control.stop()
+            waiter.wait_for(lambda s: s.media_path == str(paths[2]) and s.state == "stopped" and s.media_id > 3)
+            control.perform("next")
+            waiter.wait_for(lambda s: s.media_path == str(paths[1]) and s.state == "stopped")
+            last = control.status()
+            control.perform("next")
+            control.report("checked last boundary")
+            waiter.wait_for(lambda s: "checked last boundary" in s.app_status)
+            self.assertEqual(control.status().media_id, last.media_id)
+
+    def test_navigation_without_playlist_reports_unavailable(self):
+        control, waiter = self.start_control()
+        control.forward_10_seconds()
+        waiter.wait_for(lambda s: s.position_seconds == 10)
+        control.perform("restart")
+        waiter.wait_for(lambda s: s.position_seconds == 0 and s.seek_revision > 1)
+        control.perform("next")
+        waiter.wait_for(lambda s: "Playlist navigation failed: no active playlist entry" in s.app_status)
+
+    def test_navigation_distinguishes_duplicates_and_skips_removed_history(self):
+        last = self.tmp_dir / "last.mp3"
+        last.write_bytes(b"last")
+        control, waiter = self.start_control()
+        playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create_from_files(
+            "Mix", [str(self.media), str(self.media), str(last)]
+        )
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play_playlist(str(playlist))
+        waiter.wait_for(lambda s: s.state == "playing" and s.playlist_timeline_visible)
+        first_id = control.status().media_id
+        control.perform("next")
+        waiter.wait_for(lambda s: s.media_path == str(self.media) and s.media_id > first_id
+                        and s.playlist_timeline_visible)
+        current = control.status()
+        control.remove_playlist_entry(str(playlist), current.playlist_revision, 0)
+        waiter.wait_for(lambda s: s.playlist_files == (str(self.media), str(last)))
+        control.perform("prev")
+        control.report("removed history checked")
+        waiter.wait_for(lambda s: "removed history checked" in s.app_status)
+        self.assertEqual(control.status().media_id, current.media_id)
+        control.perform("next")
+        waiter.wait_for(lambda s: s.media_path == str(last) and s.state == "playing")
+        control.perform("prev")
+        waiter.wait_for(lambda s: s.media_path == str(self.media) and s.media_id > current.media_id
+                        and s.state == "playing")
+
     def test_absolute_timeline_seek_preserves_state_and_follows_run_order(self):
         paths = [self.media, self.tmp_dir / "second.mp3", self.tmp_dir / "third.mp3"]
         for path in paths[1:]:
@@ -1596,6 +1679,15 @@ class WebUITest(TempDirTestCase):
             self.assertEqual(error.exception.code, 400)
             error.exception.close()
 
+    def test_navigation_api(self):
+        for action in ("restart", "prev", "next"):
+            with urllib.request.urlopen(urllib.request.Request(
+                    self.base_url + "/api/" + action, data=b"", method="POST"), timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            status = json.load(response)
+        self.assertEqual(status["navigation_controls"], ["restart", "prev", "next"])
+
     def test_seek_and_playback_toggle_api(self):
         def action(name):
             with urllib.request.urlopen(urllib.request.Request(
@@ -2208,6 +2300,10 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._buttons["forward_10_seconds"].invoke()
             waiter.wait_for(lambda s: s.position_seconds == 10)
             self.assertEqual(control.status().state, "stopped")
+            self.assertEqual([button["text"] for button in desktop._buttons["random_play"].master.winfo_children()],
+                             ["loop song", "loop playlist", "random play", "restart", "prev", "next"])
+            desktop._buttons["restart"].invoke()
+            waiter.wait_for(lambda s: s.position_seconds == 0 and s.seek_revision > 1)
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

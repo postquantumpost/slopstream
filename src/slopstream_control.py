@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Callable
 from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
-    CONTROL_ACTIONS, TOGGLE_ACTIONS, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED, PlayerStatus, StatusListener, log,
+    CONTROL_ACTIONS, NAVIGATION_ACTIONS, TOGGLE_ACTIONS, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
+    PlayerStatus, StatusListener, log,
 )
 from slopstream_player import MediaPlayer
 
@@ -180,6 +181,15 @@ class ControlCenter:
     def forward_10_seconds(self) -> None:
         self._commands.put(("player", "seek_relative_seconds", (10.0,)))
 
+    def restart(self) -> None:
+        self._commands.put(("player", "seek_seconds", (0.0,)))
+
+    def prev(self) -> None:
+        self._commands.put(("navigate", -1))
+
+    def next(self) -> None:
+        self._commands.put(("navigate", 1))
+
     def seek_media(self, position_seconds: float, media_id: int) -> None:
         self._commands.put(("seek_media", position_seconds, media_id))
 
@@ -245,7 +255,7 @@ class ControlCenter:
         """Run a player control or toggle by name."""
         if action in TOGGLE_ACTIONS:
             self._commands.put(("toggle", action))
-        elif action not in CONTROL_ACTIONS:
+        elif action not in (*CONTROL_ACTIONS, *NAVIGATION_ACTIONS):
             raise ValueError(f"unknown action: {action}")
         else:
             getattr(self, action)()
@@ -341,6 +351,9 @@ class ControlCenter:
             elif kind == "seek_playlist":
                 if not self._exiting:
                     self._seek_playlist(command[1], command[2], command[3])
+            elif kind == "navigate":
+                if not self._exiting:
+                    self._navigate_playlist(command[1])
             elif kind == "message":
                 self._app_message = command[1]
                 self._restamp_status()
@@ -594,9 +607,32 @@ class ControlCenter:
                 target_run_index = i
                 break
             elapsed += duration
+        self._move_to_run_entry(run, target_run_index, max(0.0, target - elapsed), status, "Timeline seek")
+
+    def _navigate_playlist(self, direction: int) -> None:
+        status = self._player.status()
+        if not self._playlist_timeline(status)[0]:
+            self._navigation_error("Playlist navigation", "no active playlist entry")
+            return
+        run = self._playlist_run()
+        target = len(self._cycle_completed) + direction
+        while 0 <= target < len(run) and run[target][1] is None:
+            target += direction
+        if 0 <= target < len(run):
+            self._move_to_run_entry(run, target, 0.0, status, "Playlist navigation")
+
+    def _navigation_error(self, action: str, message: str) -> None:
+        log.warning("%s failed: %s", action, message)
+        self._app_message = f"{action} failed: {message}"
+        self._restamp_status()
+
+    def _move_to_run_entry(
+        self, run: list[tuple[str, int | None]], target_run_index: int, offset: float,
+        status: PlayerStatus, action: str,
+    ) -> None:
         path, target_index = run[target_run_index]
         if target_index is None:
-            self._seek_error("that entry was removed from the playlist")
+            self._navigation_error(action, "that entry was removed from the playlist")
             return
         assert self._playing_entry is not None
         playlist_path, current_index, files, revision = self._playing_entry
@@ -607,11 +643,10 @@ class ControlCenter:
             if file_kind(Path(path)) != "media":
                 raise ValueError(f"not an available media file: {path}")
         except (OSError, ValueError) as error:
-            self._seek_error(str(error))
+            self._navigation_error(action, str(error))
             return
-        offset = max(0.0, target - elapsed)
         if target_run_index == len(self._cycle_completed) and target_index == current_index:
-            self._player.seek_current_media(media_id, offset)
+            self._player.seek_current_media(status.media_id, offset)
             return
         self._cycle_completed = run[:target_run_index]
         remaining = [index for _, index in reversed(run[target_run_index + 1:]) if index is not None]
