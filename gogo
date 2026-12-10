@@ -2,9 +2,21 @@
 #set -x
 set -v
 
-.venv/Scripts/python.exe ./slopstream.py --help
+linuxlike=.venv/bin/python
+windowslike=.venv/Scripts/python.exe
+defaultlike=python
+if [ -f "${linuxlike}" ];then
+    use_python="${linuxlike}"
+elif [ -f "${windowslike}" ];then
+    use_python="${windowslike}"
+else
+    use_python="${defaultlike}"
+fi
+echo using "${use_python}"
+
+"${use_python}" ./slopstream.py --help
 #./slopstream.py --no-gui
 #.venv/bin/python ./slopstream.py --no-web
 #.venv/bin/python ./slopstream.py --no-web &
-.venv/Scripts/python.exe ./slopstream.py --no-web &
+"${use_python}" ./slopstream.py --no-web &
 #.venv/bin/python ./slopstream.py &

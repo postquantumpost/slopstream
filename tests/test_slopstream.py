@@ -328,6 +328,26 @@ class StatePersistenceTest(TempDirTestCase):
         self.addCleanup(control.shutdown)
         return control, waiter
 
+    def test_selected_playlist_is_not_playing_without_selected_media(self):
+        data_dir = self.tmp_dir / "app_data"
+        data_dir.mkdir()
+        playlist = slopstream_playlist.PlaylistStore(data_dir).create("Mix", str(self.media))
+        control, waiter = self.make_control(self.RecordingStore(data_dir))
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+
+        view = control.status().to_dict()
+        self.assertEqual(view["display_media_name"], "no media selected")
+        self.assertFalse(view["playlist_playback_active"])
+        self.assertEqual(view["playlist_status_text"], "no playlist selected")
+        self.assertEqual(view["playlist_path"], str(playlist))
+
+        control.open_media(self.media)
+        waiter.wait_for(lambda s: s.state == "stopped" and s.media_path == str(self.media))
+        view = control.status().to_dict()
+        self.assertTrue(view["playlist_playback_active"])
+        self.assertEqual(view["playlist_status_text"], "playing from playlist Mix")
+
     def test_saves_and_restores_duplicate_playlist_entry_and_position(self):
         store = self.RecordingStore(self.tmp_dir / "app_data")
         store.path.parent.mkdir()

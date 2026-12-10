@@ -165,7 +165,9 @@ to deselect it; deselecting a playlist does not change the current playlist.
   shows zero; moving the slider unmutes it. The slider ranges from 0% to 100%,
   so higher system levels are displayed at 100%. If system volume is unavailable,
   the desktop slider is disabled and displays an error.
-  The playlist line reflects the selected playlist. If the currently playing playlist entry is
+  The playlist line reflects the selected playlist when media is selected. If no media is
+  selected, it says "no playlist selected" even if a playlist remains selected in the
+  playlist tabs. If the currently playing playlist entry is
   removed, a file outside the current playlist is played from file browse,
   or a playlist that does not contain the playing media is selected, playback
   continues and the line says "no playlist selected". The current playlist

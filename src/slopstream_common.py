@@ -174,6 +174,7 @@ class PlayerStatus:
 
     def to_dict(self) -> dict:
         """Everything a user interface needs to render, so all interfaces look the same."""
+        playlist_playback_active = bool(self.media_path and self.playlist_path and not self.playlist_playback_detached)
         return {
             "app_name": APP_NAME,
             "version": __version__,
@@ -206,11 +207,11 @@ class PlayerStatus:
             "tab_messages": {},
             "playlist_path": self.playlist_path,
             "playlist_name": self.playlist_name,
-            "playlist_playback_active": bool(self.playlist_path and not self.playlist_playback_detached),
+            "playlist_playback_active": playlist_playback_active,
             "playlist_previous_available": self.playlist_previous_available,
             "playlist_next_available": self.playlist_next_available,
             "playlist_status_text": (f"playing from playlist {self.playlist_name}"
-                                     if self.playlist_path and not self.playlist_playback_detached
+                                     if playlist_playback_active
                                      else "no playlist selected"),
             "playlist_timeline_visible": self.playlist_timeline_visible,
             "playlist_duration_seconds": self.playlist_duration_seconds,
