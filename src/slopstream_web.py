@@ -71,39 +71,40 @@ def parse_byte_range(header: str, size_bytes: int) -> tuple[int, int] | None:
 class _EventClient:
     """Pending status messages for one browser event stream.
 
-    A pipe signals new messages so the handler thread can wait for either a
-    message or the browser closing the connection, without polling.
+    A connected socket pair signals new messages so the handler thread can wait
+    for either a message or the browser closing the connection, without polling.
+    Sockets rather than a pipe, because select() only accepts sockets on Windows.
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()  # guards _pending and the pipe descriptors
+        self._lock = threading.Lock()  # guards _pending and the socket pair
         self._pending: collections.deque = collections.deque(maxlen=SSE_CLIENT_QUEUE_SIZE)
-        read_fd, write_fd = os.pipe()
-        os.set_blocking(read_fd, False)
-        os.set_blocking(write_fd, False)
-        self._read_fd: int | None = read_fd
-        self._write_fd: int | None = write_fd
+        read_socket, write_socket = socket.socketpair()
+        read_socket.setblocking(False)
+        write_socket.setblocking(False)
+        self._read_socket: socket.socket | None = read_socket
+        self._write_socket: socket.socket | None = write_socket
 
     def fileno(self) -> int:
-        assert self._read_fd is not None
-        return self._read_fd
+        assert self._read_socket is not None
+        return self._read_socket.fileno()
 
     def push(self, item: str | None) -> None:
         """Queue a payload; None ends the stream. Drops the oldest payload when full."""
         with self._lock:
-            if self._write_fd is None:
+            if self._write_socket is None:
                 return
             self._pending.append(item)
             try:
-                os.write(self._write_fd, b"!")
+                self._write_socket.send(b"!")
             except BlockingIOError:
-                pass  # the pipe is full, so a wakeup is already pending
+                pass  # the socket buffer is full, so a wakeup is already pending
 
     def take(self) -> list[str | None]:
         with self._lock:
-            if self._read_fd is not None:
+            if self._read_socket is not None:
                 try:
-                    while os.read(self._read_fd, 4096):
+                    while self._read_socket.recv(4096):
                         pass
                 except BlockingIOError:
                     pass
@@ -113,10 +114,10 @@ class _EventClient:
 
     def close(self) -> None:
         with self._lock:
-            for fd in (self._read_fd, self._write_fd):
-                if fd is not None:
-                    os.close(fd)
-            self._read_fd = self._write_fd = None
+            for wake_socket in (self._read_socket, self._write_socket):
+                if wake_socket is not None:
+                    wake_socket.close()
+            self._read_socket = self._write_socket = None
 
 
 class _WebServer(ThreadingHTTPServer):

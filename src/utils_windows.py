@@ -1,0 +1,146 @@
+"""Windows specific helpers: file locks, process pause stubs, and the Tk wake socket.
+
+Import this module through utils_os, which selects the implementation
+matching the running operating system.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import msvcrt
+import signal
+import socket
+import subprocess
+import threading
+from typing import IO, Callable
+
+# Windows has no SIGSTOP/SIGCONT; a paused player process is stopped and
+# restarted at the clock position on resume instead.
+PROCESS_SUSPEND_SUPPORTED = False
+
+_LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+class _OVERLAPPED(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_void_p),
+        ("InternalHigh", ctypes.c_void_p),
+        ("Offset", ctypes.wintypes.DWORD),
+        ("OffsetHigh", ctypes.wintypes.DWORD),
+        ("hEvent", ctypes.wintypes.HANDLE),
+    ]
+
+
+_kernel32.LockFileEx.argtypes = [
+    ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD, ctypes.wintypes.DWORD,
+    ctypes.wintypes.DWORD, ctypes.wintypes.DWORD, ctypes.POINTER(_OVERLAPPED),
+]
+_kernel32.LockFileEx.restype = ctypes.wintypes.BOOL
+_kernel32.UnlockFileEx.argtypes = [
+    ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD,
+    ctypes.wintypes.DWORD, ctypes.wintypes.DWORD, ctypes.POINTER(_OVERLAPPED),
+]
+_kernel32.UnlockFileEx.restype = ctypes.wintypes.BOOL
+
+
+def lock_file(file: IO) -> None:
+    """Take an exclusive interprocess lock on an open file; blocks until granted.
+
+    LockFileEx blocks without polling, unlike msvcrt.locking which retries
+    once a second and gives up after ten tries.
+    """
+    handle = msvcrt.get_osfhandle(file.fileno())
+    overlapped = _OVERLAPPED()  # zeroed: lock one byte at offset 0
+    if not _kernel32.LockFileEx(handle, _LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ctypes.byref(overlapped)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def unlock_file(file: IO) -> None:
+    """Release the lock taken by lock_file."""
+    handle = msvcrt.get_osfhandle(file.fileno())
+    overlapped = _OVERLAPPED()
+    if not _kernel32.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(overlapped)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def suspend_process(process: subprocess.Popen) -> None:
+    """Never called: PROCESS_SUSPEND_SUPPORTED is False on Windows."""
+    raise RuntimeError("process suspension is not supported on Windows")
+
+
+def resume_process(process: subprocess.Popen) -> None:
+    """Never called: PROCESS_SUSPEND_SUPPORTED is False on Windows."""
+    raise RuntimeError("process suspension is not supported on Windows")
+
+
+class TkWaker:
+    """Wakes the Tk event loop from any thread through a loopback socket pair.
+
+    Windows Tk has no createfilehandler, but Tcl itself can watch a socket
+    channel with fileevent. Tcl holds the receiving end; wake() sends one byte
+    on the Python end, which is a plain non-blocking socket write, so no Tk or
+    Tcl call is ever made from another thread (such calls block forever once
+    the Tk event loop has exited). install_signal_wakeup makes arriving
+    signals send to the socket as well, so Ctrl+C wakes Tk too.
+    """
+
+    def __init__(self, root: object, tk_module: object, on_wake: Callable[[], None]) -> None:
+        self._root = root
+        self._on_wake = on_wake
+        self._lock = threading.Lock()  # guards _send_socket
+        self._previous_wakeup_fd: int | None = None
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            # Tcl connects its own channel to the listener; Tk then watches it.
+            self._channel = str(root.tk.call("socket", "127.0.0.1", str(port)))
+            send_socket, _address = listener.accept()
+        send_socket.setblocking(False)
+        self._send_socket: socket.socket | None = send_socket
+        root.tk.call("fconfigure", self._channel, "-blocking", "0", "-translation", "binary")
+        self._command = root.register(self._handle_readable)
+        root.tk.call("fileevent", self._channel, "readable", self._command)
+
+    def wake(self) -> None:
+        """Ask the Tk thread to run the wake callback; safe from any thread, never blocks."""
+        with self._lock:
+            if self._send_socket is None:
+                return
+            try:
+                self._send_socket.send(b"!")
+            except (BlockingIOError, OSError):
+                pass  # buffer full means a wakeup is already pending; closed means Tk is gone
+
+    def install_signal_wakeup(self) -> None:
+        """Make arriving signals wake Tk; call on the main thread."""
+        assert self._send_socket is not None
+        self._previous_wakeup_fd = signal.set_wakeup_fd(
+            self._send_socket.fileno(), warn_on_full_buffer=False
+        )
+
+    def restore_signal_wakeup(self) -> None:
+        if self._previous_wakeup_fd is not None:
+            signal.set_wakeup_fd(self._previous_wakeup_fd)
+            self._previous_wakeup_fd = None
+
+    def close(self) -> None:
+        """Release the sockets; call on the Tk thread before the root is destroyed."""
+        with self._lock:
+            send_socket = self._send_socket
+            self._send_socket = None
+        try:
+            self._root.tk.call("fileevent", self._channel, "readable", "")
+            self._root.tk.call("close", self._channel)
+            self._root.deletecommand(self._command)
+        except Exception:
+            pass  # the Tk interpreter is already shutting down
+        if send_socket is not None:
+            send_socket.close()
+
+    def _handle_readable(self) -> None:
+        self._root.tk.call("read", self._channel)  # drain every pending wake byte
+        self._on_wake()

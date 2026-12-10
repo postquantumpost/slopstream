@@ -25,17 +25,48 @@ time.
 ## Requirements
 
 - Python 3.10 or newer with tkinter (desktop interface)
-- POSIX `fcntl` file locking for configuration access
 - `ffplay` and `ffprobe` (FFmpeg) on `PATH`
-- `pactl` and a PulseAudio-compatible server (PulseAudio or PipeWire) for
-  the desktop system-volume control
+- Desktop system-volume control:
+  - Linux: `pactl` and a PulseAudio-compatible server (PulseAudio or PipeWire)
+  - Windows: `pycaw` (`pip install pycaw`), which talks to Core Audio
 - Pillow (`pip install Pillow`) to show the application image in the desktop
   interface; without it the desktop interface runs without the image
+
+## Windows and Linux differences
+
+slopstream runs on both Linux and Windows and logs the detected operating
+system at startup. The portable interface to every operating system specific
+mechanism is `src/utils_os.py`, which selects `src/utils_linux.py` or
+`src/utils_windows.py` at import time. The differences:
+
+| Mechanism | Linux | Windows |
+| --- | --- | --- |
+| Configuration and playlist file locks | POSIX `fcntl.flock` | `LockFileEx` (blocking, through ctypes) |
+| Pausing the desktop `ffplay` process | frozen in place with `SIGSTOP`, resumed with `SIGCONT` | stopped, then restarted from the clock position on resume (a short gap while ffplay restarts) |
+| Waking the Tk event loop from other threads | a pipe watched with `createfilehandler` | a loopback socket pair watched with Tcl `fileevent` (`createfilehandler` does not exist in Windows Tk) |
+| Signals waking the Tk event loop | signals write to the wake pipe | signals write to the wake socket |
+| Desktop system volume | `pactl` subprocess, `pactl subscribe` for change events | Core Audio through `pycaw`, `IAudioEndpointVolumeCallback` for change events |
+| Exit signals | `SIGINT`, `SIGTERM` | `SIGINT` (Ctrl+C), `SIGBREAK` (Ctrl+Break); `SIGTERM` is accepted but Windows never delivers it |
+| Playlist file permissions | preserved on rewrite with `os.fchmod` | not preserved (Windows has no `fchmod`); files keep default permissions |
+
+Windows notes:
+
+- If the default audio output device changes while slopstream runs, the
+  desktop volume control keeps following the device that was the default when
+  the desktop window opened.
+- `pycaw` is only needed on Windows and only for the desktop volume control;
+  without it, the volume shows as unavailable and everything else works.
 
 ## Running
 
 ```bash
 ./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS] [--no-gui] [--no-web]
+```
+
+On Windows run it with the interpreter, for example:
+
+```
+.venv\Scripts\python.exe slopstream.py [options as above]
 ```
 
 - Media directories: `./media/` if present, followed by configured directories
@@ -342,8 +373,14 @@ application. The source is in `src/`, one module per thread or job:
 | `slopstream_playlist.py` | locked playlist creation, reading and updates |
 | `slopstream_control.py` | `ControlCenter` thread |
 | `slopstream_desktop.py` | `DesktopUI` (Tk, main thread) |
+| `slopstream_volume.py` | desktop system-volume control, selects the module for the running OS |
+| `slopstream_volume_linux.py` | PulseAudio (`pactl`) volume control |
+| `slopstream_volume_windows.py` | Core Audio (`pycaw`) volume control |
 | `slopstream_web.py` | `WebUI` thread: HTTP server, event streams, media, web address |
 | `slopstream_web_page.py` | the web page (HTML, CSS, JavaScript) |
+| `utils_os.py` | OS detection, selects the platform helper module below |
+| `utils_linux.py` | Linux file locks, process pause, Tk wake pipe |
+| `utils_windows.py` | Windows file locks, Tk wake socket |
 
 ### Object interfaces
 
@@ -440,3 +477,12 @@ slopstream --version
 ```bash
 timeout 120 python3 -m unittest discover -s tests -v
 ```
+
+On Windows:
+
+```
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+On Windows some tests skip themselves: the Linux `pactl` volume tests, and the
+symlink tests unless symlink creation is allowed (Developer Mode).

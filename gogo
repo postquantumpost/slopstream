@@ -2,8 +2,9 @@
 #set -x
 set -v
 
-./slopstream.py --help
+.venv/Scripts/python.exe ./slopstream.py --help
 #./slopstream.py --no-gui
 #.venv/bin/python ./slopstream.py --no-web
-.venv/bin/python ./slopstream.py --no-web &
+#.venv/bin/python ./slopstream.py --no-web &
+.venv/Scripts/python.exe ./slopstream.py --no-web &
 #.venv/bin/python ./slopstream.py &

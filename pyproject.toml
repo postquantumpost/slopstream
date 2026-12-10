@@ -11,7 +11,8 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 # Pillow shows the application image in the desktop interface.
-dependencies = ["Pillow"]
+# pycaw controls the desktop volume on Windows through Core Audio.
+dependencies = ["Pillow", "pycaw; sys_platform == 'win32'"]
 
 [project.scripts]
 slopstream = "slopstream:main"
@@ -32,8 +33,13 @@ py-modules = [
     "slopstream_state",
     "slopstream_version",
     "slopstream_volume",
+    "slopstream_volume_linux",
+    "slopstream_volume_windows",
     "slopstream_web",
     "slopstream_web_page",
+    "utils_linux",
+    "utils_os",
+    "utils_windows",
 ]
 
 # The application image; find_app_image() in slopstream_common.py looks for it here once installed.

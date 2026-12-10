@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import math
-import os
 import queue
-import signal
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +34,7 @@ from slopstream_common import (
 from slopstream_control import ControlCenter
 from slopstream_version import __version__
 from slopstream_volume import DesktopVolume
+from utils_os import TkWaker
 
 IMAGE_RESIZE_DELAY_MILLISECONDS = 100  # milliseconds a window size must hold before the image is rescaled
 TIMELINE_UPDATE_MILLISECONDS = 100
@@ -47,8 +46,9 @@ class DesktopUI:
     """Local Tk desktop interface. Must be created and run on one thread (the main thread).
 
     While it runs, media audio and video play on the local desktop.
-    Status changes arrive on the control thread; they wake Tk through a pipe that Tk
-    watches with a file handler, so no Tk call is ever made from another thread.
+    Status changes arrive on the control thread; they wake Tk through the
+    platform TkWaker (a pipe on Linux, a Tk virtual event on Windows), so no
+    Tk widget call is ever made from another thread.
     """
 
     def __init__(
@@ -79,13 +79,7 @@ class DesktopUI:
         ):
             self._root.option_add(option, color)
 
-        self._wake_lock = threading.Lock()  # guards _wake_write
-        wake_read, wake_write = os.pipe()
-        os.set_blocking(wake_read, False)
-        os.set_blocking(wake_write, False)
-        self._wake_read: int | None = wake_read
-        self._wake_write: int | None = wake_write
-        self._root.tk.createfilehandler(wake_read, tk.READABLE, self._on_wake)
+        self._waker = TkWaker(self._root, tk, self._on_wake)
 
         base_font = tkfont.nametofont("TkDefaultFont")
         title_font = base_font.copy()
@@ -1169,25 +1163,18 @@ class DesktopUI:
     def run(self) -> None:
         """Run the Tk event loop until the window closes; call on the main thread."""
         # Tk blocks in C while waiting for events, so Python signal handlers would not
-        # run until the next Tk event. Signals also write to the wake pipe to wake Tk.
-        previous_wakeup_fd = signal.set_wakeup_fd(self._wake_write, warn_on_full_buffer=False)
+        # run until the next Tk event. Signals also wake Tk through the waker.
+        self._waker.install_signal_wakeup()
         self._control.desktop_opened()
         try:
             self._render(self._control.status())
             self._root.mainloop()
         finally:
-            signal.set_wakeup_fd(previous_wakeup_fd)
+            self._waker.restore_signal_wakeup()
             self._system_volume.close()
             self._control.remove_listener(self._on_status)
             self._control.desktop_closed()
-            with self._wake_lock:
-                wake_read, wake_write = self._wake_read, self._wake_write
-                self._wake_read = self._wake_write = None
-            if wake_read is not None:
-                self._root.tk.deletefilehandler(wake_read)
-                os.close(wake_read)
-            if wake_write is not None:
-                os.close(wake_write)
+            self._waker.close()
             if self._image_resize_job is not None:
                 self._root.after_cancel(self._image_resize_job)
                 self._image_resize_job = None
@@ -1203,20 +1190,9 @@ class DesktopUI:
         self._wake()
 
     def _wake(self) -> None:
-        with self._wake_lock:
-            if self._wake_write is None:
-                return
-            try:
-                os.write(self._wake_write, b"!")
-            except BlockingIOError:
-                pass  # the pipe is full, so a wakeup is already pending
+        self._waker.wake()
 
-    def _on_wake(self, fd: int, mask: int) -> None:
-        try:
-            while os.read(fd, 4096):
-                pass
-        except BlockingIOError:
-            pass
+    def _on_wake(self) -> None:
         if self._quit_requested.is_set():
             self._root.quit()
             return

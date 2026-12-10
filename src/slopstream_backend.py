@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import abc
 import dataclasses
-import signal
 import subprocess
 import threading
 import time
@@ -23,8 +22,9 @@ from slopstream_common import (
     log,
 )
 from slopstream_media import VIDEO_EXTENSIONS
+from utils_os import PROCESS_SUSPEND_SUPPORTED, resume_process, suspend_process
 
-STOP_TIMEOUT_SECONDS = 2.0  # seconds to wait for a player process to exit after SIGTERM
+STOP_TIMEOUT_SECONDS = 2.0  # seconds to wait for a player process to exit after terminate()
 PROBE_TIMEOUT_SECONDS = 10.0  # seconds to wait for ffprobe to report a media duration
 
 
@@ -104,7 +104,8 @@ class MediaBackend(MediaPlayerInterface):
     """Media type specific player base. Every method runs on the player thread.
 
     The backend owns the playback clock. While desktop output is enabled an ffplay
-    process plays from the clock position; pausing uses SIGSTOP/SIGCONT on it.
+    process plays from the clock position; pausing freezes it with SIGSTOP/SIGCONT
+    on Linux, and stops it to restart from the clock position on Windows.
     A watcher thread waits for ffplay and posts its exit back to the player thread.
     """
 
@@ -171,7 +172,7 @@ class MediaBackend(MediaPlayerInterface):
             return
         message = ""
         if self._process is not None and self._process_paused:
-            self._process.send_signal(signal.SIGCONT)
+            resume_process(self._process)
             self._process_paused = False
         elif self._desktop_output:
             message = self._start_desktop()
@@ -185,8 +186,11 @@ class MediaBackend(MediaPlayerInterface):
         self._position_seconds = self.position_seconds()
         self._started_monotonic_seconds = None
         if self._process is not None and not self._process_paused:
-            self._process.send_signal(signal.SIGSTOP)
-            self._process_paused = True
+            if PROCESS_SUSPEND_SUPPORTED:
+                suspend_process(self._process)
+                self._process_paused = True
+            else:
+                self._stop_desktop()  # play() restarts ffplay from the clock position
         self._state = STATE_PAUSED
         self._report()
 
@@ -273,7 +277,7 @@ class MediaBackend(MediaPlayerInterface):
         try:
             process.terminate()
             if paused:
-                process.send_signal(signal.SIGCONT)  # a stopped process can not act on SIGTERM
+                resume_process(process)  # a stopped process can not act on SIGTERM
         except ProcessLookupError:
             pass
         if watcher is not None:

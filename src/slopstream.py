@@ -37,6 +37,7 @@ from slopstream_playlist import PlaylistStore
 from slopstream_state import StateStore
 from slopstream_version import __version__
 from slopstream_web import WebUI
+from utils_os import os_description
 
 
 def parse_geometry(text: str) -> tuple[int, int]:
@@ -107,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(threadName)s %(levelname)s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    log.info("Operating system: %s", os_description())
     try:
         config = load_config(DATA_DIR)
     except (OSError, ValueError) as error:
@@ -173,7 +175,9 @@ def main(argv: list[str] | None = None) -> int:
         ).start()
 
     signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)  # on Windows SIGTERM is accepted but never delivered
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, handle_signal)  # Windows Ctrl+Break
 
     try:
         if desktop is not None:

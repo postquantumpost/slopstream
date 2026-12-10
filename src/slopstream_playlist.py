@@ -62,7 +62,8 @@ class PlaylistStore:
                 mode="w", encoding="utf-8", dir=path.parent, prefix=".playlist-", delete=False
             ) as file:
                 temporary_path = Path(file.name)
-                if path.exists():
+                if path.exists() and hasattr(os, "fchmod"):
+                    # Windows has no fchmod; the replacement keeps default permissions there.
                     os.fchmod(file.fileno(), stat.S_IMODE(path.stat().st_mode))
                 json.dump(data, file, ensure_ascii=False, indent=2)
                 file.write("\n")

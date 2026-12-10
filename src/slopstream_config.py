@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import math
 import os
@@ -15,6 +14,7 @@ from typing import Generator
 
 from slopstream_common import DEFAULT_HEIGHT_PIXELS, DEFAULT_PORT, DEFAULT_WIDTH_PIXELS
 from slopstream_control import NO_INTERFACE_TIMEOUT_SECONDS
+from utils_os import lock_file, unlock_file
 
 DATA_DIR = Path("data")
 CONFIG_NAME = "slopstream_config.json"
@@ -33,11 +33,11 @@ class AppConfig:
 def locked_file(path: Path) -> Generator[None, None, None]:
     """Lock a stable sidecar; all cooperating readers and writers must use it."""
     with path.with_name(path.name + ".lock").open("a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        lock_file(lock)
         try:
             yield
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            unlock_file(lock)
 
 
 def _validate_config(value: object) -> AppConfig:

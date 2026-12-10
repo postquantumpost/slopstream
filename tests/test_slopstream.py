@@ -36,10 +36,29 @@ import slopstream_playlist  # noqa: E402
 import slopstream_state  # noqa: E402
 import slopstream_version  # noqa: E402
 import slopstream_volume  # noqa: E402
+import slopstream_volume_linux  # noqa: E402
 import slopstream_web  # noqa: E402
 
 WAIT_SECONDS = 5.0  # seconds to wait for a status change before failing
 SHORT_TIMEOUT_SECONDS = 0.3  # seconds; stands in for the one minute no-interface timeout
+
+
+def _can_create_symlinks():
+    """Windows only allows symlink creation with Developer Mode or extra privileges."""
+    if os.name != "nt":
+        return True
+    probe_root = PROJECT_DIR / "tmp"
+    probe_root.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="symlink-probe-", dir=probe_root) as probe_dir:
+        try:
+            (Path(probe_dir) / "link").symlink_to(Path(probe_dir))
+        except OSError:
+            return False
+    return True
+
+
+SYMLINKS_AVAILABLE = _can_create_symlinks()
+SYMLINK_SKIP_REASON = "needs symlink privilege (on Windows enable Developer Mode)"
 
 
 def make_backend_class(duration_seconds, player_executable="ffplay"):
@@ -166,6 +185,7 @@ class FileBrowseTest(TempDirTestCase):
         with self.assertRaises(ValueError):
             browser.playlist_files(str(self.tmp_dir), str(playlist), False)
 
+    @unittest.skipUnless(SYMLINKS_AVAILABLE, SYMLINK_SKIP_REASON)
     def test_search_local_and_recursive_results_stay_inside_starting_root(self):
         nested = self.tmp_dir / "nested"
         nested.mkdir()
@@ -217,6 +237,7 @@ class FileBrowseTest(TempDirTestCase):
         with self.assertRaises(ValueError):
             browser.require_file(str(self.tmp_dir / "notes.txt"), "media")
 
+    @unittest.skipUnless(SYMLINKS_AVAILABLE, SYMLINK_SKIP_REASON)
     def test_parent_checks_real_paths_and_all_media_roots(self):
         first = self.tmp_dir / "first"
         second = self.tmp_dir / "second"
@@ -540,7 +561,8 @@ class PlaylistStoreTest(TempDirTestCase):
         self.assertFalse(path.exists())
         self.assertEqual(value, {"name": "Changed name", "files": [str(self.media)], "extra": 7})
         self.assertEqual(store.read(renamed), value)
-        self.assertEqual(renamed.stat().st_mode & 0o777, 0o640)
+        if os.name == "posix":  # Windows has no POSIX permission bits to preserve
+            self.assertEqual(renamed.stat().st_mode & 0o777, 0o640)
         same_path, _ = store.rename(renamed, "Changed-name")
         self.assertEqual(same_path, renamed)
         internal = self.tmp_dir / "i.original.0.playlist.json"
@@ -564,7 +586,8 @@ class PlaylistStoreTest(TempDirTestCase):
         self.assertEqual(store.read(first), {
             "name": "My First Playlist", "files": [str(self.media), "later"], "extra": {"saved": True},
         })
-        self.assertEqual(first.stat().st_mode & 0o777, 0o640)
+        if os.name == "posix":  # Windows has no POSIX permission bits to preserve
+            self.assertEqual(first.stat().st_mode & 0o777, 0o640)
 
     def test_concurrent_process_creation_and_updates(self):
         code = (
@@ -1266,6 +1289,7 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(control.status().playlist_path, str(second))
         self.assertEqual(control.status().playlist_a, (str(first), "First"))
 
+    @unittest.skipUnless(SYMLINKS_AVAILABLE, SYMLINK_SKIP_REASON)
     def test_selecting_playlist_reflects_current_playing_media(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -1432,6 +1456,7 @@ class ControlChainTest(TempDirTestCase):
             waiter.wait_for(lambda s: "stale finish checked" in s.app_status)
             open_next.assert_not_called()
 
+    @unittest.skipUnless(SYMLINKS_AVAILABLE, SYMLINK_SKIP_REASON)
     def test_browsed_media_only_shows_playlist_when_it_is_a_member(self):
         control, waiter = self.start_control()
         other = self.tmp_dir / "Other.mp3"
@@ -1794,8 +1819,13 @@ class ControlChainTest(TempDirTestCase):
         self.assertGreater(launch_positions_seconds[0], 0.0, "desktop audio joins at the clock position")
 
         control.desktop_closed()
+        # Count before resuming: starting the missing "true" player adds an extra
+        # playing report on Windows, so an absolute count would not be portable.
+        playing_count_before_resume = [h.state for h in waiter.history].count("playing")
         control.play()
-        waiter.wait_for(lambda s: [h.state for h in waiter.history].count("playing") == 2)
+        waiter.wait_for(
+            lambda s: [h.state for h in waiter.history].count("playing") > playing_count_before_resume
+        )
         self.assertEqual(len(launch_positions_seconds), 1, "desktop closed, so the speakers stay silent")
 
 
@@ -2352,6 +2382,7 @@ class WebUITest(TempDirTestCase):
         self.assertIn("event: close", lines)
 
 
+@unittest.skipIf(os.name == "nt", "tests the Linux pactl implementation, which needs POSIX pipes")
 class DesktopVolumeTest(unittest.TestCase):
     def test_tracks_default_output_events_and_sets_volume_without_losing_balance(self):
         read_fd, write_fd = os.pipe()
@@ -2397,9 +2428,9 @@ class DesktopVolumeTest(unittest.TestCase):
             with condition:
                 self.assertTrue(condition.wait_for(lambda: any(predicate(item) for item in updates), WAIT_SECONDS))
 
-        with mock.patch("slopstream_volume.subprocess.Popen", return_value=process), \
-                mock.patch("slopstream_volume.subprocess.run", side_effect=command):
-            volume = slopstream_volume.DesktopVolume(notify)
+        with mock.patch("slopstream_volume_linux.subprocess.Popen", return_value=process), \
+                mock.patch("slopstream_volume_linux.subprocess.run", side_effect=command):
+            volume = slopstream_volume_linux.DesktopVolume(notify)
             volume.start()
             try:
                 wait_for(lambda item: item == (50, "", 0))
@@ -2438,8 +2469,8 @@ class DesktopVolumeTest(unittest.TestCase):
             updates.append(args)
             notified.set()
 
-        with mock.patch("slopstream_volume.subprocess.Popen", side_effect=FileNotFoundError("pactl")):
-            volume = slopstream_volume.DesktopVolume(notify)
+        with mock.patch("slopstream_volume_linux.subprocess.Popen", side_effect=FileNotFoundError("pactl")):
+            volume = slopstream_volume_linux.DesktopVolume(notify)
             volume.start()
             self.assertTrue(notified.wait(WAIT_SECONDS))
             volume.close()
