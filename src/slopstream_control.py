@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from slopstream_playlist import PlaylistStore
     from slopstream_state import AppState, StateStore
 
-NO_INTERFACE_TIMEOUT_SECONDS = 60.0  # seconds without any interface before stopping and exiting
+NO_INTERFACE_TIMEOUT_SECONDS = 15.0  # seconds without any interface before stopping and exiting
 
 
 PlayerFactory = Callable[[StatusListener], MediaPlayer]

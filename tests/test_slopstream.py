@@ -564,8 +564,56 @@ class PlaylistStoreTest(TempDirTestCase):
         playlist = store.create("Mix", str(self.media))
         store.remove(playlist)
         self.assertFalse(playlist.exists())
+        self.assertFalse(playlist.with_name(playlist.name + ".lock").exists())
         self.assertTrue(self.media.exists())
         self.assertEqual(store.list(), [])
+
+    def test_read_racing_with_remove_does_not_recreate_lock(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir)
+        playlist = store.create("Mix", str(self.media))
+        resolved, resume = threading.Event(), threading.Event()
+        original_resolve = Path.resolve
+        main_thread = threading.current_thread()
+
+        def resolve(path, *args, **kwargs):
+            result = original_resolve(path, *args, **kwargs)
+            if path == playlist and threading.current_thread() is not main_thread:
+                resolved.set()
+                if not resume.wait(WAIT_SECONDS):
+                    raise TimeoutError("reader was not resumed")
+            return result
+
+        with mock.patch.object(Path, "resolve", resolve), ThreadPoolExecutor(max_workers=1) as executor:
+            reader = executor.submit(store.read, playlist)
+            try:
+                self.assertTrue(resolved.wait(WAIT_SECONDS))
+                store.remove(playlist)
+            finally:
+                resume.set()
+            with self.assertRaises(FileNotFoundError):
+                reader.result(timeout=WAIT_SECONDS)
+        self.assertFalse(playlist.with_name(playlist.name + ".lock").exists())
+
+    def test_failed_remove_preserves_playlist_and_lock(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir)
+        playlist = store.create("Mix", str(self.media))
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("access denied")):
+            with self.assertRaises(PermissionError):
+                store.remove(playlist)
+        self.assertTrue(playlist.exists())
+        self.assertTrue(playlist.with_name(playlist.name + ".lock").exists())
+        self.assertEqual(store.read(playlist)["files"], [str(self.media)])
+
+    def test_failed_rename_removes_destination_lock(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir)
+        playlist = store.create("Mix", str(self.media))
+        destination = playlist.with_name("u.Renamed.0.playlist.json")
+        with mock.patch.object(store, "_write_unlocked", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                store.rename(playlist, "Renamed")
+        self.assertFalse(destination.exists())
+        self.assertFalse(destination.with_name(destination.name + ".lock").exists())
+        self.assertEqual(store.read(playlist)["name"], "Mix")
 
     def test_rename_preserves_data_and_resolves_collisions(self):
         store = slopstream_playlist.PlaylistStore(self.tmp_dir)
@@ -579,6 +627,7 @@ class PlaylistStoreTest(TempDirTestCase):
         renamed, value = store.rename(path, "Changed name")
         self.assertEqual(renamed.name, "u.Changed_name.1.playlist.json")
         self.assertFalse(path.exists())
+        self.assertFalse(path.with_name(path.name + ".lock").exists())
         self.assertEqual(value, {"name": "Changed name", "files": [str(self.media)], "extra": 7})
         self.assertEqual(store.read(renamed), value)
         if os.name == "posix":  # Windows has no POSIX permission bits to preserve

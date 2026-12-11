@@ -272,8 +272,11 @@ Each UTF-8 JSON playlist is an object containing a `name` and an ordered
 Object key order is not significant. Files are appended in the order added;
 other object fields are preserved. Playlist reads and updates use a per-file
 advisory sidecar lock (`<playlist filename>.lock`) and atomic replacement;
-creation and deletion also use a `playlists.lock` in the playlist's directory.
-Other programs modifying playlists must use the same locks.
+all playlist access takes the directory's `playlists.lock` before opening a
+per-file lock. Deletion and renaming remove obsolete per-file locks after
+closing them, while still holding the directory lock. The shared `playlists.lock`
+remains in place. Other programs accessing playlists must use the same locking
+order.
 
 The web server has no authentication and listens on all network interfaces.
 Anyone able to access it can browse directories readable by the slopstream
