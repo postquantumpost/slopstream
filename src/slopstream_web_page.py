@@ -15,12 +15,15 @@ WEB_PAGE = """<!DOCTYPE html>
   body { display: flex; flex-direction: column; box-sizing: border-box; padding: 8px 12px; }
   #header { display: flex; align-items: center; gap: 6px; }
   #app_name { font-size: 2em; font-weight: bold; }
-  #activity_spinner { width: 38px; height: 38px; margin-right: auto; color: var(--timeline); }
+  #activity_spinner { flex: none; width: 38px; height: 38px; color: var(--timeline); }
   #activity_spinner[hidden] { display: none; }
   #activity_spinner path { fill: none; stroke: currentColor; stroke-width: 2; }
   #activity_spinner .spinner_rotation { transform-origin: 0 0; animation: spin 8s linear infinite; }
   @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
-  #web_url { overflow-wrap: anywhere; }
+  #interface_controls { display: flex; flex: 0 1 auto; min-width: 0; align-items: center;
+    justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+  #interface_controls button { flex: none; }
+  #web_url { min-width: 0; overflow-wrap: anywhere; text-align: right; }
   #tab_bar { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
   /* The outlined panel holds the selected tab's page and takes the space left over. */
   #tab_panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; padding: 8px;
@@ -96,8 +99,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5"></path>
 <path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5" transform="rotate(120)"></path>
 <path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5" transform="rotate(240)"></path>
-</g></svg><a id="web_url" target="_blank" rel="noopener"></a>
-<button id="copy_url" hidden></button></div>
+</g></svg>
+<div id="interface_controls"><a id="web_url" target="_blank" rel="noopener"></a>
+<button id="copy_url" hidden></button></div></div>
 <div id="tab_bar"></div>
 <div id="tab_panel">
 <div class="tab_page" id="page_player" data-tab="player">
@@ -1120,7 +1124,7 @@ function render(s) {
   const copyUrl = byId("copy_url");
   copyUrl.hidden = !s.web_url;
   if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
-  renderButtons(byId("header"), s.interface_controls, s.button_labels, interfaceAction, 3);
+  renderButtons(byId("interface_controls"), s.interface_controls, s.button_labels, interfaceAction, 2);
   renderTabs(s);
   renderPlaylists(s);
   byId("add_playlist").textContent = s.button_labels.add_playlist;

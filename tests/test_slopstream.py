@@ -2277,6 +2277,12 @@ class WebUITest(TempDirTestCase):
         self.assertIn("<audio", page)
         self.assertIn('id="copy_url"', page)
         self.assertIn('id="activity_spinner"', page)
+        self.assertIn('<div id="interface_controls"><a id="web_url"', page)
+        self.assertIn(
+            'renderButtons(byId("interface_controls"), s.interface_controls, '
+            "s.button_labels, interfaceAction, 2);",
+            page,
+        )
         self.assertIn("browseSearchRequest", page)
         self.assertIn('id="tab_panel"', page)
         self.assertIn('id="page_playlist" data-tab="playlist"', page)

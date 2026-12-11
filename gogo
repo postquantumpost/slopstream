@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 #set -x
-set -v
 
 linuxlike=.venv/bin/python
 windowslike=.venv/Scripts/python.exe
@@ -14,9 +13,11 @@ else
 fi
 echo using "${use_python}"
 
+set -v
+
 "${use_python}" ./slopstream.py --help
 #./slopstream.py --no-gui
 #.venv/bin/python ./slopstream.py --no-web
 #.venv/bin/python ./slopstream.py --no-web &
-"${use_python}" ./slopstream.py --no-web &
-#.venv/bin/python ./slopstream.py &
+#"${use_python}" ./slopstream.py --no-web &
+"${use_python}" ./slopstream.py &
