@@ -71,6 +71,10 @@ On Windows run it with the interpreter, for example:
 .venv\Scripts\python.exe slopstream.py [options as above]
 ```
 
+After updating an existing checkout, refresh its dependencies with
+`.venv\Scripts\python.exe -m pip install -e .`; newer versions may require
+packages that were not present in the original environment.
+
 - Media directories: `./media/` if present, followed by configured directories
   and every `--mediadir DIR` (may be repeated). Duplicate paths are skipped.
   The first media file of the first media directory is opened stopped.
@@ -600,5 +604,6 @@ On Windows:
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-On Windows some tests skip themselves: the Linux `pactl` volume tests, and the
-symlink tests unless symlink creation is allowed (Developer Mode).
+On Windows the desktop tests run without `DISPLAY`. The Linux `pactl` volume
+tests skip themselves, as do the symlink tests unless symlink creation is
+allowed (Developer Mode).

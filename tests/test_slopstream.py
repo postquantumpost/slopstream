@@ -3112,7 +3112,7 @@ class DesktopVolumeTest(unittest.TestCase):
         self.assertIn("pactl", updates[0][1])
 
 
-@unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display for the desktop UI")
+@unittest.skipUnless(os.name == "nt" or os.environ.get("DISPLAY"), "needs a display for the desktop UI")
 class DesktopQuitTest(TempDirTestCase):
     def tearDown(self):
         # Reclaim destroyed Tk interpreters on their owning thread between tests.
@@ -3431,6 +3431,7 @@ class DesktopQuitTest(TempDirTestCase):
     def test_player_spinner_follows_playlist_duration_calculation(self):
         control, waiter, desktop = self.make_desktop()
         try:
+            desktop._root.update()
             desktop._render(dataclasses.replace(control.status(), playlist_duration_calculating=True))
             self.assertIsNotNone(desktop._spinner_job)
             desktop._root.update_idletasks()
