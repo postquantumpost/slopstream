@@ -31,6 +31,8 @@ time.
   - Windows: `pycaw` (`pip install pycaw`), which talks to Core Audio
 - Pillow (`pip install Pillow`) to show the application image in the desktop
   interface; without it the desktop interface runs without the image
+- `cryptography>=42` and `psutil` for HTTPS certificate generation and network
+  address discovery (installed automatically by `pip install .`)
 
 ## Windows and Linux differences
 
@@ -72,7 +74,8 @@ On Windows run it with the interpreter, for example:
 - Media directories: `./media/` if present, followed by configured directories
   and every `--mediadir DIR` (may be repeated). Duplicate paths are skipped.
   The first media file of the first media directory is opened stopped.
-- Web interface: `http://<host>:61616/` on all network interfaces (`--port` to change).
+- Web interface: `https://<host>:61616/` on all network interfaces (`--port` to change).
+  Plain HTTP is not served and does not redirect.
 - Desktop interface: 1024x768 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
   `--no-web` runs desktop only, and both together just exit.
@@ -81,6 +84,50 @@ On Windows run it with the interpreter, for example:
   no interface returns within one minute by default, the player stops and slopstream
   exits. With `--no-web` nothing can return, so closing the desktop window
   stops the player and exits at once.
+
+### HTTPS certificates
+
+When the web interface starts, slopstream creates a single self-signed certificate
+in `./data/slopstream_cert.pem` and its private key in
+`./data/slopstream_key.pem` if they are missing. The same certificate serves every
+interface. Its Subject Alternative Names cover all configured IPv4 and IPv6
+interface addresses (including link-local addresses), IPv4 and IPv6 loopback,
+`localhost`, the system hostname, its fully qualified name, and discoverable
+hostname aliases. IPv6 scope identifiers are not part of certificate IP names.
+Arbitrary DNS aliases not discoverable from the host are not automatically covered.
+
+The certificate lasts 365 days. On subsequent startup it is reused unless
+expired, not yet valid, or missing a current address or hostname. Renewal keeps
+the existing private key. An absent certificate is recreated; a missing private
+key requires a new identity. Malformed or mismatched existing files stop startup
+with an error instead of being silently replaced. A shared
+`./data/slopstream_tls.lock` coordinates concurrent instances; do not delete it
+while an instance is running. On POSIX, newly generated private keys have
+owner-only permissions; on Windows, protect the data directory with its usual
+user-only filesystem permissions. Keep the private key secret.
+
+Self-signing does not establish browser trust. Accept the certificate explicitly
+or install the public certificate in the client trust store after verifying it
+through a trusted channel. Certificate renewal may require trusting it again.
+Do not distribute the private key. The optional certificate subject fields form
+this haiku:
+
+```
+Quiet keys take root
+Moonlight guards the flowing stream
+New dawn seals the song
+```
+
+The certificate uses a browser-compatible ECDSA signature. TLS 1.3 is preferred,
+with TLS 1.2 ECDHE cipher suites retained for compatibility; both use ephemeral
+key exchange. OpenSSL's default key-exchange groups are preserved, including
+hybrid lattice-based `X25519MLKEM768` on capable runtimes (normally OpenSSL 3.5+)
+when the client also supports it. This depends on the OpenSSL used by Python's
+`ssl` module, not the version bundled with `cryptography`.
+Classical operation is supported without a
+fallback warning. This is post-quantum-capable key exchange, not post-quantum
+certificate authentication: the certificate has one conventional signature,
+not experimental multiple or composite signatures.
 
 ### Configuration
 
@@ -381,7 +428,8 @@ application. The source is in `src/`, one module per thread or job:
 | `slopstream_volume.py` | desktop system-volume control, selects the module for the running OS |
 | `slopstream_volume_linux.py` | PulseAudio (`pactl`) volume control |
 | `slopstream_volume_windows.py` | Core Audio (`pycaw`) volume control |
-| `slopstream_web.py` | `WebUI` thread: HTTP server, event streams, media, web address |
+| `slopstream_tls.py` | one self-signed multi-address certificate and HTTPS context |
+| `slopstream_web.py` | `WebUI` thread: HTTPS server, event streams, media, web address |
 | `slopstream_web_page.py` | the web page (HTML, CSS, JavaScript) |
 | `utils_os.py` | OS detection, selects the platform helper module below |
 | `utils_linux.py` | Linux file locks, process pause, Tk wake pipe |
@@ -458,10 +506,11 @@ must be created and run on the main thread. `run()` shows the window until it
 closes (quit, window close, or exit); `request_quit()` closes it from any
 thread.
 
-**`WebUI(control, port)`** (`slopstream_web`) serves the web interface on all
-network interfaces. `start()` begins serving, `shutdown()` closes every
-browser event stream and stops, `port` is the port in use and `url` is the
-address shown on every interface.
+**`WebUI(control, port, *, data_dir=DATA_DIR)`** (`slopstream_web`) serves the web
+interface over HTTPS on all network interfaces, using the identity stored in
+`data_dir`. `start()` begins serving, `shutdown()` closes every browser event
+stream and stops, `port` is the port in use and `url` is the address shown on
+every interface.
 
 ## Version and packaging
 

@@ -3,7 +3,7 @@
 
 Thread layout, one module each:
     1. DesktopUI      (slopstream_desktop) - local Tk desktop interface, on the main thread.
-    2. WebUI          (slopstream_web)     - HTTP server for the web interface (all network interfaces).
+    2. WebUI          (slopstream_web)     - HTTPS server for the web interface (all network interfaces).
     3. ControlCenter  (slopstream_control) - command and control; every user interface action is a method.
     4. MediaPlayer    (slopstream_player)  - generic media player; delegates to a media type
                                              specific backend (slopstream_backend).
@@ -80,7 +80,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--port", type=parse_port,
-        help=f"web interface TCP port (config default {DEFAULT_PORT})",
+        help=f"HTTPS web interface TCP port (config default {DEFAULT_PORT})",
     )
     parser.add_argument(
         "--size", type=parse_geometry,
@@ -149,9 +149,9 @@ def main(argv: list[str] | None = None) -> int:
     web: WebUI | None = None
     if not args.no_web:
         try:
-            web = WebUI(control, port, browser=browser)
-        except OSError as error:
-            log.error("Port %d is taken / another listener waits there / choose a new --port (%s)", port, error)
+            web = WebUI(control, port, browser=browser, data_dir=DATA_DIR)
+        except (OSError, ValueError) as error:
+            log.error("The web cannot start / check its keys and listening port / port %d: %s", port, error)
             control.shutdown()
             return 1
         web.start()

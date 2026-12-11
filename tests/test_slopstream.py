@@ -2,10 +2,12 @@
 """Unit tests for slopstream."""
 
 import dataclasses
+import ipaddress
 import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -17,8 +19,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR / "src"))
@@ -34,6 +40,7 @@ import slopstream_media  # noqa: E402
 import slopstream_player  # noqa: E402
 import slopstream_playlist  # noqa: E402
 import slopstream_state  # noqa: E402
+import slopstream_tls  # noqa: E402
 import slopstream_version  # noqa: E402
 import slopstream_volume  # noqa: E402
 import slopstream_volume_linux  # noqa: E402
@@ -1953,20 +1960,169 @@ class ByteRangeTest(unittest.TestCase):
             parse("bytes=100-", 100)
 
 
+class TLSCertificateTest(TempDirTestCase):
+    def test_discovers_all_interface_addresses_and_hostnames(self):
+        interface_addresses = {
+            "first": [
+                types.SimpleNamespace(family=socket.AF_INET, address="192.0.2.10"),
+                types.SimpleNamespace(family=socket.AF_INET6, address="2001:db8::10"),
+            ],
+            "second": [
+                types.SimpleNamespace(family=socket.AF_INET, address="198.51.100.20"),
+                types.SimpleNamespace(family=socket.AF_INET6, address="fe80::20%second"),
+            ],
+        }
+        with mock.patch.object(slopstream_tls.psutil, "net_if_addrs", return_value=interface_addresses), \
+             mock.patch.object(slopstream_tls.socket, "gethostname", return_value="player"), \
+             mock.patch.object(slopstream_tls.socket, "getfqdn", return_value="player.example"), \
+             mock.patch.object(slopstream_tls.socket, "gethostbyname_ex", return_value=(
+                 "player.example", ["music.example"], ["192.0.2.10"],
+             )):
+            self.assertEqual(slopstream_tls.certificate_identities(), {
+                *[x509.IPAddress(ipaddress.ip_address(address)) for address in (
+                    "127.0.0.1", "::1", "192.0.2.10", "2001:db8::10", "198.51.100.20", "fe80::20",
+                )],
+                *[x509.DNSName(name) for name in ("localhost", "player", "player.example", "music.example")],
+            })
+
+    def test_certificate_reuse_and_new_address_renewal_preserve_key(self):
+        identities = {x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))}
+        with mock.patch.object(slopstream_tls, "certificate_identities", side_effect=lambda: set(identities)):
+            certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+            certificate_bytes, key_bytes = certificate_path.read_bytes(), key_path.read_bytes()
+            slopstream_tls.ensure_certificate(self.tmp_dir)
+            self.assertEqual(certificate_path.read_bytes(), certificate_bytes)
+            identities.add(x509.IPAddress(ipaddress.ip_address("2001:db8::42")))
+            slopstream_tls.ensure_certificate(self.tmp_dir)
+        certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
+        certificate.verify_directly_issued_by(certificate)
+        self.assertEqual(set(certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value),
+                         identities)
+        self.assertNotEqual(certificate_path.read_bytes(), certificate_bytes)
+        self.assertEqual(key_path.read_bytes(), key_bytes)
+        if os.name == "posix":
+            self.assertEqual(key_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.tmp_dir.glob(".tls-*")), [])
+
+    def test_expired_certificate_is_renewed_with_existing_key(self):
+        with mock.patch.object(slopstream_tls, "datetime") as clock:
+            clock.now.return_value = datetime.now(timezone.utc) - timedelta(days=366)
+            certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+        key_bytes = key_path.read_bytes()
+        slopstream_tls.ensure_certificate(self.tmp_dir)
+        certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
+        self.assertGreater(certificate.not_valid_after_utc, datetime.now(timezone.utc))
+        self.assertEqual(key_path.read_bytes(), key_bytes)
+
+    def test_missing_certificate_is_recreated_but_corrupt_certificate_is_rejected(self):
+        certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+        key_bytes = key_path.read_bytes()
+        certificate_path.unlink()
+        slopstream_tls.ensure_certificate(self.tmp_dir)
+        self.assertEqual(key_path.read_bytes(), key_bytes)
+        certificate_path.write_bytes(b"invalid certificate")
+        with self.assertRaises(ValueError):
+            slopstream_tls.ensure_certificate(self.tmp_dir)
+        self.assertEqual(certificate_path.read_bytes(), b"invalid certificate")
+
+    def test_mismatched_private_key_is_rejected_without_overwriting_certificate(self):
+        certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+        certificate_bytes = certificate_path.read_bytes()
+        _, other_key_path = slopstream_tls.ensure_certificate(self.tmp_dir / "other")
+        key_path.write_bytes(other_key_path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            slopstream_tls.ensure_certificate(self.tmp_dir)
+        self.assertEqual(certificate_path.read_bytes(), certificate_bytes)
+
+    def test_encrypted_private_key_is_rejected_without_prompting(self):
+        _, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+        key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+        key_path.write_bytes(key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"test-only-password"),
+        ))
+        with self.assertRaisesRegex(ValueError, "must not require a password"):
+            slopstream_tls.ensure_certificate(self.tmp_dir)
+
+    def test_concurrent_startup_uses_one_certificate(self):
+        code = (
+            "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+            "from slopstream_tls import create_server_context; "
+            "create_server_context(Path(sys.argv[2]))"
+        )
+        processes = [subprocess.Popen(
+            [sys.executable, "-c", code, str(PROJECT_DIR / "src"), str(self.tmp_dir)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) for _ in range(4)]
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=WAIT_SECONDS)
+            self.assertEqual(process.returncode, 0, (stdout, stderr))
+        certificate_path = self.tmp_dir / slopstream_tls.CERTIFICATE_NAME
+        certificate_bytes = certificate_path.read_bytes()
+        slopstream_tls.create_server_context(self.tmp_dir)
+        self.assertEqual(certificate_path.read_bytes(), certificate_bytes)
+
+
 class WebUITest(TempDirTestCase):
     def setUp(self):
         super().setUp()
         self.control, self.waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
-        self.web = slopstream_web.WebUI(self.control, port=0)
+        data_dir = self.tmp_dir / "app_data"
+        self.web = slopstream_web.WebUI(self.control, port=0, data_dir=data_dir)
+        self.tls_context = ssl.create_default_context(cafile=str(data_dir / slopstream_tls.CERTIFICATE_NAME))
+        self.urlopen = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=self.tls_context),
+        ).open
         self.web.start()
         self.addCleanup(self.web.shutdown)
         self.waiter.wait_for(lambda s: s.web_url == self.web.url)
-        self.base_url = f"http://127.0.0.1:{self.web.port}"
+        self.base_url = f"https://127.0.0.1:{self.web.port}"
 
     def read_event(self, events):
         line = events.readline().decode("utf-8")
         events.readline()  # blank line that ends the event
         return json.loads(line.removeprefix("data: "))
+
+    def test_one_certificate_verifies_ipv4_ipv6_and_localhost(self):
+        hosts = ["127.0.0.1", "localhost"]
+        if socket.has_dualstack_ipv6():
+            hosts.append("::1")
+        certificates = []
+        for host in hosts:
+            with self.subTest(host=host), socket.create_connection(
+                (host, self.web.port), timeout=WAIT_SECONDS,
+            ) as connection:
+                with self.tls_context.wrap_socket(connection, server_hostname=host) as secured:
+                    certificates.append(secured.getpeercert(binary_form=True))
+        self.assertTrue(all(certificate == certificates[0] for certificate in certificates))
+
+    def test_classical_tls_uses_ephemeral_exchange(self):
+        self.tls_context.maximum_version = ssl.TLSVersion.TLSv1_2
+        with socket.create_connection(("127.0.0.1", self.web.port), timeout=WAIT_SECONDS) as connection:
+            with self.tls_context.wrap_socket(connection, server_hostname="127.0.0.1") as secured:
+                self.assertEqual(secured.version(), "TLSv1.2")
+                self.assertTrue(secured.cipher()[0].startswith("ECDHE-"))
+        if ssl.HAS_TLSv1_3:
+            self.tls_context.maximum_version = ssl.TLSVersion.TLSv1_3
+            with socket.create_connection(("127.0.0.1", self.web.port), timeout=WAIT_SECONDS) as connection:
+                with self.tls_context.wrap_socket(connection, server_hostname="127.0.0.1") as secured:
+                    self.assertEqual(secured.version(), "TLSv1.3")
+
+    def test_untrusted_certificate_is_rejected(self):
+        with self.assertRaises(urllib.error.URLError) as error:
+            urllib.request.urlopen(self.base_url, timeout=WAIT_SECONDS)
+        self.assertIsInstance(error.exception.reason, ssl.SSLCertVerificationError)
+
+    def test_plain_http_is_not_served_and_stalled_handshake_does_not_block_https(self):
+        with socket.create_connection(("127.0.0.1", self.web.port), timeout=WAIT_SECONDS) as connection:
+            with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 200)
+            connection.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            try:
+                reply = connection.recv(4096)
+            except ConnectionResetError:
+                reply = b""
+            self.assertFalse(reply.startswith(b"HTTP/"))
 
     @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web spinner behavior")
     def test_spinner_toggles_svg_hidden_attribute(self):
@@ -2018,7 +2174,7 @@ expectHidden(true);
 
     def test_timeline_seek_api_validates_inputs_and_seeks_media(self):
         def request(path, data):
-            return urllib.request.urlopen(urllib.request.Request(
+            return self.urlopen(urllib.request.Request(
                 self.base_url + path, data=json.dumps(data).encode(), method="POST",
                 headers={"Content-Type": "application/json"},
             ), timeout=WAIT_SECONDS)
@@ -2037,20 +2193,20 @@ expectHidden(true);
 
     def test_navigation_api(self):
         for action in ("restart", "prev", "next"):
-            with urllib.request.urlopen(urllib.request.Request(
+            with self.urlopen(urllib.request.Request(
                     self.base_url + "/api/" + action, data=b"", method="POST"), timeout=WAIT_SECONDS) as response:
                 self.assertEqual(response.status, 202)
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["navigation_controls"], ["prev", "restart", "next"])
 
     def test_add_to_playlist_slot_api(self):
         for action in ("add_to_playlist_a", "add_to_playlist_b"):
-            with urllib.request.urlopen(urllib.request.Request(
+            with self.urlopen(urllib.request.Request(
                     self.base_url + "/api/" + action, data=b"", method="POST"), timeout=WAIT_SECONDS) as response:
                 self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.playlist_a is not None and s.playlist_b is not None)
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["playlist_slot_add_controls"], ["add_to_playlist_a", "add_to_playlist_b"])
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -2066,7 +2222,7 @@ expectHidden(true);
             self.control.open_playlist(playlist)
         self.waiter.wait_for(lambda s: s.playlist_path == str(second) and s.playlist_a == (str(first), "First"))
         for action in ("clear_a_playlist_slot", "clear_current_playlist_slot", "clear_b_playlist_slot"):
-            with urllib.request.urlopen(urllib.request.Request(
+            with self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + action, data=b"", method="POST",
             ), timeout=WAIT_SECONDS) as response:
                 self.assertEqual(response.status, 202)
@@ -2095,7 +2251,7 @@ expectHidden(true);
                 }).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+            with self.urlopen(request, timeout=WAIT_SECONDS) as response:
                 self.assertEqual(response.status, 202)
 
         add("current", None, False)
@@ -2119,7 +2275,7 @@ expectHidden(true);
             headers={"Content-Type": "application/json"}, method="POST",
         )
         with self.assertRaises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(invalid, timeout=WAIT_SECONDS)
+            self.urlopen(invalid, timeout=WAIT_SECONDS)
         self.assertEqual(error.exception.code, 400)
         error.exception.close()
 
@@ -2136,7 +2292,7 @@ expectHidden(true);
             query = urllib.parse.urlencode({
                 "path": str(path), "terms": "find", "recursive": str(recursive).lower(),
             })
-            with urllib.request.urlopen(
+            with self.urlopen(
                 self.base_url + "/api/browse_search?" + query, timeout=WAIT_SECONDS,
             ) as response:
                 return json.load(response)["results"]
@@ -2153,14 +2309,14 @@ expectHidden(true);
         query = urllib.parse.urlencode({
             "path": str(nested), "terms": "find", "recursive": "true",
         })
-        with urllib.request.urlopen(
+        with self.urlopen(
             self.base_url + "/api/browse_search?" + query, timeout=WAIT_SECONDS,
         ) as response:
             payload = json.load(response)
         self.assertEqual(payload["roots"], [str(nested.resolve())])
         home = str(self.tmp_dir.resolve())
         query = urllib.parse.urlencode({"selected": home, "terms": "find", "recursive": "true"})
-        with urllib.request.urlopen(
+        with self.urlopen(
             self.base_url + "/api/browse_search?" + query, timeout=WAIT_SECONDS,
         ) as response:
             payload = json.load(response)
@@ -2172,7 +2328,7 @@ expectHidden(true);
 
     def test_seek_and_playback_toggle_api(self):
         def action(name):
-            with urllib.request.urlopen(urllib.request.Request(
+            with self.urlopen(urllib.request.Request(
                     self.base_url + "/api/" + name, data=b"", method="POST"), timeout=WAIT_SECONDS) as response:
                 self.assertEqual(response.status, 202)
 
@@ -2180,7 +2336,7 @@ expectHidden(true);
             action(name)
         action("forward_10_seconds")
         self.waiter.wait_for(lambda s: s.loop_song and s.loop_playlist and s.random_play and s.position_seconds == 10)
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["toggles"], {"loop_song": True, "loop_playlist": True, "random_play": True})
         self.assertEqual(status["position_seconds"], 10)
@@ -2195,7 +2351,7 @@ expectHidden(true);
         self.waiter.wait_for(lambda s: ("Mix", str(playlist)) in s.playlists)
 
         def action(name, path):
-            return urllib.request.urlopen(urllib.request.Request(
+            return self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + name, data=json.dumps({"path": path}).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             ), timeout=WAIT_SECONDS)
@@ -2221,10 +2377,10 @@ expectHidden(true);
             self.base_url + "/api/open_playlist", data=json.dumps({"path": str(playlist)}).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+        with self.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.playlist_path == str(playlist))
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["playlist_path"], str(playlist))
         self.assertEqual(status["playlist_status_text"], "no playlist selected")
@@ -2245,7 +2401,7 @@ expectHidden(true);
                 data=json.dumps({"location": location, "selected": selected}).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            return urllib.request.urlopen(request, timeout=WAIT_SECONDS)
+            return self.urlopen(request, timeout=WAIT_SECONDS)
 
         expected = [str(self.media)]
         for location, selected, files in (
@@ -2279,7 +2435,7 @@ expectHidden(true);
             return create(name, files)
 
         def request():
-            return urllib.request.urlopen(urllib.request.Request(
+            return self.urlopen(urllib.request.Request(
                 self.base_url + "/api/create_playlist",
                 data=json.dumps({"location": str(self.tmp_dir), "selected": str(self.media)}).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
@@ -2310,7 +2466,7 @@ expectHidden(true);
                 self.base_url + "/api/media_finished", data=json.dumps({"media_id": media_id}).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            return urllib.request.urlopen(request, timeout=WAIT_SECONDS)
+            return self.urlopen(request, timeout=WAIT_SECONDS)
 
         with self.assertRaises(urllib.error.HTTPError) as error:
             finish(True)
@@ -2327,7 +2483,7 @@ expectHidden(true);
 
         def action(name, index):
             payload = {"path": str(playlist), "revision": revision, "index": index}
-            return urllib.request.urlopen(urllib.request.Request(
+            return self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + name, data=json.dumps(payload).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             ), timeout=WAIT_SECONDS)
@@ -2358,17 +2514,17 @@ expectHidden(true);
             )
 
         with self.assertRaises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(request(" "), timeout=WAIT_SECONDS)
+            self.urlopen(request(" "), timeout=WAIT_SECONDS)
         self.assertEqual(error.exception.code, 400)
-        with urllib.request.urlopen(request("new mix"), timeout=WAIT_SECONDS) as response:
+        with self.urlopen(request("new mix"), timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.playlist_name == "new mix")
         self.assertEqual(Path(self.control.status().playlist_path).name, "u.new_mix.0.playlist.json")
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             self.assertEqual(json.load(response)["playlist_status_text"], "playing from playlist new mix")
 
     def test_page_status_events_and_actions(self):
-        with urllib.request.urlopen(self.base_url + "/", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/", timeout=WAIT_SECONDS) as response:
             page = response.read().decode("utf-8")
         self.assertIn("slopstream", page)
         self.assertIn("<audio", page)
@@ -2393,7 +2549,7 @@ expectHidden(true);
         self.assertIn('id="playlist_list_search_terms"', page)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["display_media_name"], "My Song")
         self.assertEqual(status["version_text"], f"version {slopstream_version.__version__}")
@@ -2403,12 +2559,12 @@ expectHidden(true);
         self.assertEqual(status["web_url"], self.web.url)
         self.assertTrue(self.web.url.endswith(f":{self.web.port}/"))
 
-        events = urllib.request.urlopen(self.base_url + "/api/events", timeout=WAIT_SECONDS)
+        events = self.urlopen(self.base_url + "/api/events", timeout=WAIT_SECONDS)
         pushed = [self.read_event(events)]
         self.assertEqual(pushed[0]["state"], "stopped")
 
         request = urllib.request.Request(self.base_url + "/api/play", method="POST")
-        with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+        with self.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
         while pushed[-1]["state"] != "playing":
             pushed.append(self.read_event(events))
@@ -2422,7 +2578,7 @@ expectHidden(true);
 
         bad = urllib.request.Request(self.base_url + "/api/explode", method="POST")
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(bad, timeout=WAIT_SECONDS)
+            self.urlopen(bad, timeout=WAIT_SECONDS)
         self.assertEqual(caught.exception.code, 404)
         caught.exception.close()
 
@@ -2430,7 +2586,7 @@ expectHidden(true);
         playlist = self.tmp_dir / "mix.playlist.json"
         playlist.write_text('{"name": "mix", "files": []}', encoding="utf-8")
         location = urllib.parse.urlencode({"path": str(self.tmp_dir)})
-        with urllib.request.urlopen(self.base_url + "/api/browse?" + location, timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/browse?" + location, timeout=WAIT_SECONDS) as response:
             listing = json.load(response)
         self.assertEqual(listing["location"], str(self.tmp_dir))
         kinds = {entry["name"]: entry["kind"] for entry in listing["entries"]}
@@ -2442,7 +2598,7 @@ expectHidden(true);
                 self.base_url + "/api/open_" + action, data=json.dumps({"path": str(path)}).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            return urllib.request.urlopen(request, timeout=WAIT_SECONDS)
+            return self.urlopen(request, timeout=WAIT_SECONDS)
 
         with open_file("playlist", playlist) as response:
             self.assertEqual(response.status, 202)
@@ -2451,50 +2607,50 @@ expectHidden(true);
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(self.media)
                              and s.playlist_path == str(playlist))
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             self.assertEqual(json.load(response)["playlist_status_text"], "no playlist selected")
         request = urllib.request.Request(self.base_url + "/api/add_to_playlist", data=b"", method="POST")
-        with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+        with self.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.playlist_files == (str(self.media),))
-        with urllib.request.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             self.assertEqual(json.load(response)["playlist_file_names"], [self.media.name])
         with self.assertRaises(urllib.error.HTTPError) as error:
             open_file("media", playlist)
         self.assertEqual(error.exception.code, 400)
         with self.assertRaises(urllib.error.HTTPError):
-            urllib.request.urlopen(self.base_url + "/api/browse?path=relative", timeout=WAIT_SECONDS)
+            self.urlopen(self.base_url + "/api/browse?path=relative", timeout=WAIT_SECONDS)
 
     def test_media_served_with_ranges(self):
         media_url = self.base_url + self.control.status().media_url()
-        with urllib.request.urlopen(media_url, timeout=WAIT_SECONDS) as response:
+        with self.urlopen(media_url, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Content-Type"], "audio/mpeg")
             self.assertEqual(response.read(), self.media.read_bytes())
 
         ranged = urllib.request.Request(media_url, headers={"Range": "bytes=10-19"})
-        with urllib.request.urlopen(ranged, timeout=WAIT_SECONDS) as response:
+        with self.urlopen(ranged, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 206)
             self.assertEqual(response.headers["Content-Range"], f"bytes 10-19/{self.media.stat().st_size}")
             self.assertEqual(response.read(), self.media.read_bytes()[10:20])
 
-        with urllib.request.urlopen(self.base_url + "/slopstream.jpeg", timeout=WAIT_SECONDS) as response:
+        with self.urlopen(self.base_url + "/slopstream.jpeg", timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.headers["Content-Type"], "image/jpeg")
             self.assertEqual(response.read(), slopstream_common.find_app_image().read_bytes())
 
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(self.base_url + "/media/999/other.mp3", timeout=WAIT_SECONDS)
+            self.urlopen(self.base_url + "/media/999/other.mp3", timeout=WAIT_SECONDS)
         self.assertEqual(caught.exception.code, 404)
         caught.exception.close()
 
     def test_quit_all_closes_every_browser_and_exits(self):
-        events = urllib.request.urlopen(self.base_url + "/api/events", timeout=WAIT_SECONDS)
+        events = self.urlopen(self.base_url + "/api/events", timeout=WAIT_SECONDS)
         first = self.read_event(events)
         self.assertEqual(first["interface_controls"], ["quit", "quit_all"])
         self.assertIn("quit", first["button_labels"]["quit"])
 
         request = urllib.request.Request(self.base_url + "/api/quit_all", method="POST")
-        with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+        with self.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
         self.assertTrue(self.control._exit_event.wait(WAIT_SECONDS))
 
@@ -3474,8 +3630,8 @@ class DesktopQuitTest(TempDirTestCase):
 
 class WebUrlTest(unittest.TestCase):
     def test_format(self):
-        self.assertEqual(slopstream_web.make_web_url("192.168.1.5", 61616), "http://192.168.1.5:61616/")
-        self.assertEqual(slopstream_web.make_web_url("2001:db8::5", 61616), "http://[2001:db8::5]:61616/")
+        self.assertEqual(slopstream_web.make_web_url("192.168.1.5", 61616), "https://192.168.1.5:61616/")
+        self.assertEqual(slopstream_web.make_web_url("2001:db8::5", 61616), "https://[2001:db8::5]:61616/")
 
     def test_prefers_external_ipv4_then_ipv6(self):
         probed = {socket.AF_INET: "127.0.0.1", socket.AF_INET6: "2001:db8::5"}  # no external IPv4
@@ -3511,6 +3667,13 @@ class MainTest(unittest.TestCase):
 
 
 class ConfigTest(TempDirTestCase):
+    def test_invalid_tls_identity_stops_startup_cleanly(self):
+        with mock.patch.object(slopstream, "DATA_DIR", self.tmp_dir / "data"), \
+             mock.patch.object(slopstream, "ControlCenter") as center, \
+             mock.patch.object(slopstream, "WebUI", side_effect=ValueError("invalid TLS identity")):
+            self.assertEqual(slopstream.main(["--no-gui"]), 1)
+            center.return_value.shutdown.assert_called_once_with()
+
     def test_startup_uses_saved_empty_state_instead_of_default_media(self):
         data_dir = self.tmp_dir / "data"
         state = slopstream_state.AppState(None, None, False, True, False, 0, None, None)
@@ -3550,7 +3713,7 @@ class ConfigTest(TempDirTestCase):
              mock.patch.object(slopstream.signal, "signal"), \
              mock.patch.object(slopstream, "resolve_media_dirs", return_value=[self.tmp_dir]) as resolve:
             web.return_value.port = 7777
-            web.return_value.url = "http://example/"
+            web.return_value.url = "https://example/"
             self.assertEqual(slopstream.main([
                 "--no-gui", "--port", "7777", "--size", "320x240",
                 "--reconnect-timeout", "0", "--mediadir", str(self.tmp_dir),

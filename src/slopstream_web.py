@@ -1,4 +1,4 @@
-"""The WebUI thread: HTTP server, status event streams and media for browsers."""
+"""The WebUI thread: HTTPS server, status event streams and media for browsers."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import mimetypes
 import os
 import select
 import socket
+import ssl
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +31,8 @@ from slopstream_common import (
     log,
 )
 from slopstream_control import ControlCenter
+from slopstream_config import DATA_DIR
+from slopstream_tls import create_server_context
 from slopstream_version import __version__
 from slopstream_web_page import WEB_PAGE
 
@@ -38,6 +41,7 @@ SSE_CLIENT_QUEUE_SIZE = 32  # pending status messages per web client before drop
 MEDIA_CHUNK_BYTES = 64 * 1024  # bytes per write when sending a media file to a browser
 CLOSE_TIMEOUT_SECONDS = 2.0  # seconds to wait for event streams to deliver their close event
 CREATE_PLAYLIST_TIMEOUT_SECONDS = 30.0  # seconds to wait for a playlist creation result
+TLS_HANDSHAKE_TIMEOUT_SECONDS = 5.0  # seconds allowed for a new client's TLS handshake
 
 
 def parse_byte_range(header: str, size_bytes: int) -> tuple[int, int] | None:
@@ -123,14 +127,26 @@ class _EventClient:
 class _WebServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple, handler: type, family: int) -> None:
+    def __init__(self, address: tuple, handler: type, family: int, context: ssl.SSLContext) -> None:
         self.address_family = family
+        self._tls_context = context
         super().__init__(address, handler)
 
     def server_bind(self) -> None:
         if self.address_family == socket.AF_INET6:
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
+
+    def process_request_thread(self, request: socket.socket, client_address: tuple) -> None:
+        try:
+            request.settimeout(TLS_HANDSHAKE_TIMEOUT_SECONDS)
+            secured_request = self._tls_context.wrap_socket(request, server_side=True)
+        except OSError as error:
+            log.debug("TLS handshake from %s ended: %s", client_address, error)
+            request.close()
+            return
+        secured_request.settimeout(None)
+        super().process_request_thread(secured_request, client_address)
 
 
 def _is_external(address: str) -> bool:
@@ -171,7 +187,7 @@ def external_ip_address(families: tuple[int, ...] = (socket.AF_INET, socket.AF_I
 
 def make_web_url(address: str, port: int) -> str:
     host = f"[{address}]" if ":" in address else address
-    return f"http://{host}:{port}/"
+    return f"https://{host}:{port}/"
 
 
 class WebUI:
@@ -183,7 +199,10 @@ class WebUI:
     from /media/<media id>/<file name>, following the player clock.
     """
 
-    def __init__(self, control: ControlCenter, port: int = DEFAULT_PORT, browser: FileBrowser | None = None) -> None:
+    def __init__(
+        self, control: ControlCenter, port: int = DEFAULT_PORT, browser: FileBrowser | None = None,
+        *, data_dir: Path = DATA_DIR,
+    ) -> None:
         self._control = control
         self._browser = browser if browser is not None else FileBrowser([])
         self._clients_lock = threading.Lock()  # guards _clients and _closing
@@ -191,11 +210,12 @@ class WebUI:
         self._clients: set[_EventClient] = set()
         self._closing = False
         handler = self._make_handler()
+        context = create_server_context(data_dir)
         if socket.has_dualstack_ipv6():
-            self._server = _WebServer(("::", port), handler, socket.AF_INET6)
+            self._server = _WebServer(("::", port), handler, socket.AF_INET6, context)
             families = (socket.AF_INET, socket.AF_INET6)
         else:
-            self._server = _WebServer(("0.0.0.0", port), handler, socket.AF_INET)
+            self._server = _WebServer(("0.0.0.0", port), handler, socket.AF_INET, context)
             families = (socket.AF_INET,)
         self.url = make_web_url(external_ip_address(families), self.port)
         self._thread = threading.Thread(target=self._server.serve_forever, name="WebUI")
@@ -555,7 +575,7 @@ class WebUI:
                                 break
                             self.wfile.write(chunk)
                             remaining_bytes -= len(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
                         pass  # browsers drop media requests whenever they seek
 
             def _serve_events(self) -> None:
@@ -573,8 +593,16 @@ class WebUI:
                         # Wake for a status message or the browser going away; the
                         # timeout only paces keepalives that expose dead connections.
                         readable, _, _ = select.select([client, self.connection], [], [], SSE_KEEPALIVE_SECONDS)
-                        if self.connection in readable and not self.connection.recv(4096):
-                            break  # the browser closed the stream
+                        if self.connection in readable:
+                            # TLS control records can be readable without application data.
+                            self.connection.setblocking(False)
+                            try:
+                                if not self.connection.recv(4096):
+                                    break
+                            except (ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                                pass
+                            finally:
+                                self.connection.setblocking(True)
                         if client in readable:
                             items = client.take()
                             if None in items:
