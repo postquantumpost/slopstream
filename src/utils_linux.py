@@ -7,6 +7,7 @@ matching the running operating system.
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -15,6 +16,19 @@ from typing import IO, Callable
 
 # SIGSTOP freezes a player process in place, so pause does not need a restart.
 PROCESS_SUSPEND_SUPPORTED = True
+
+
+def neighbor_mac(address: str) -> str | None:
+    """Look up a directly connected IPv4 or IPv6 neighbor."""
+    result = subprocess.run(
+        ["ip", "-j", "neighbour", "show", "to", address],
+        capture_output=True, text=True, check=True, timeout=3,
+    )
+    entries = json.loads(result.stdout)
+    matches = {entry["lladdr"].lower() for entry in entries
+               if entry.get("dst", "").split("%", 1)[0] == address and entry.get("lladdr")
+               and not set(entry.get("state", [])) & {"FAILED", "INCOMPLETE"}}
+    return matches.pop() if len(matches) == 1 else None
 
 
 def lock_file(file: IO) -> None:
@@ -47,7 +61,7 @@ class TkWaker:
 
     def __init__(self, root: object, tk_module: object, on_wake: Callable[[], None]) -> None:
         self._root = root
-        self._on_wake = on_wake
+        self._on_wake: Callable[[], None] | None = on_wake
         self._lock = threading.Lock()  # guards the pipe descriptors
         read_fd, write_fd = os.pipe()
         os.set_blocking(read_fd, False)
@@ -86,6 +100,7 @@ class TkWaker:
             os.close(read_fd)
         if write_fd is not None:
             os.close(write_fd)
+        self._on_wake = None
 
     def _handle_readable(self, fd: int, mask: int) -> None:
         try:
@@ -93,4 +108,5 @@ class TkWaker:
                 pass
         except BlockingIOError:
             pass
-        self._on_wake()
+        if self._on_wake is not None:
+            self._on_wake()

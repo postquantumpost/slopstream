@@ -72,12 +72,13 @@ BUTTON_LABELS = {
 COPIED_FEEDBACK_MILLISECONDS = 1500
 
 # Tabs shown by every user interface, in display order. Each interface picks its own tab.
-TABS = ("player", "playlist", "playlists", "file_browse")
+TABS = ("player", "playlist", "playlists", "file_browse", "auth")
 TAB_LABELS = {
     "player": "player",
     "playlist": "playlist",
     "playlists": "playlists",
     "file_browse": "file browse",
+    "auth": "auth",
 }
 # Dark mode colors shared by every user interface: blue text on a black background.
 COLORS = {

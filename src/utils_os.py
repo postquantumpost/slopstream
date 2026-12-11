@@ -23,6 +23,7 @@ else:
     import utils_linux as _platform
 
 PROCESS_SUSPEND_SUPPORTED = _platform.PROCESS_SUSPEND_SUPPORTED
+neighbor_mac = _platform.neighbor_mac
 lock_file = _platform.lock_file
 unlock_file = _platform.unlock_file
 suspend_process = _platform.suspend_process

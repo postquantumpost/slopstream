@@ -90,6 +90,14 @@ WEB_PAGE = """<!DOCTYPE html>
   #playlist_list, #playlist_file_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
     border: 1px solid var(--button_border); }
   #playlist_file_actions, #playlist_list_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #page_auth { overflow: auto; gap: 6px; }
+  #auth_first_line { display: flex; gap: 6px; align-items: center; }
+  #auth_password { flex: 1; min-width: 0; color: var(--text); background: var(--button_background);
+    border: 1px solid var(--button_border); font: inherit; }
+  .auth_group { display: flex; flex: 1 1 4em; min-height: 4em; flex-direction: column; gap: 3px; }
+  .auth_group select { flex: 1; min-height: 2em; color: var(--text); background: var(--background);
+    border: 1px solid var(--button_border); font: inherit; }
+  .auth_group button { align-self: flex-start; }
 </style>
 </head>
 <body>
@@ -196,6 +204,18 @@ WEB_PAGE = """<!DOCTYPE html>
 <button id="browse_search_next" disabled></button><button id="browse_search_prev" disabled></button>
 <button id="browse_search_wrap" aria-pressed="false"></button>
 </div>
+</div>
+<div class="tab_page" id="page_auth" data-tab="auth" hidden>
+<div id="auth_first_line"><label for="auth_password">password</label>
+<input id="auth_password" type="text" autocomplete="off">
+<button id="auth_enforcing" aria-pressed="false">enforcing</button></div>
+<div class="auth_group"><label for="auth_local">local MAC addresses</label>
+<select id="auth_local" size="3" disabled></select></div>
+<div class="auth_group"><label for="auth_allowed">allowed MAC addresses</label>
+<select id="auth_allowed" size="3"></select><button id="auth_remove" disabled>remove</button></div>
+<div class="auth_group"><label for="auth_active">active MAC addresses</label>
+<select id="auth_active" size="3"></select><button id="auth_add" disabled>add</button></div>
+<div id="auth_unknown"></div><div id="auth_error" role="status"></div>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -1126,6 +1146,7 @@ function render(s) {
   if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
   renderButtons(byId("interface_controls"), s.interface_controls, s.button_labels, interfaceAction, 2);
   renderTabs(s);
+  renderAuth(s.auth);
   renderPlaylists(s);
   byId("add_playlist").textContent = s.button_labels.add_playlist;
   browseButtons();
@@ -1159,6 +1180,55 @@ function render(s) {
   syncAudio(s);
   renderStatusText();
 }
+
+function renderAuth(auth) {
+  if (!auth) { return; }
+  const password = byId("auth_password");
+  if (document.activeElement !== password) { password.value = auth.password; }
+  const enforcing = byId("auth_enforcing");
+  enforcing.classList.toggle("active", auth.enforcing);
+  enforcing.setAttribute("aria-pressed", String(auth.enforcing));
+  for (const [id, values] of [["auth_local", auth.local_macs], ["auth_allowed", auth.allowed_macs],
+                              ["auth_active", auth.active_macs]]) {
+    const list = byId(id);
+    const selection = list.value;
+    if (JSON.stringify(Array.from(list.options, option => option.value)) !== JSON.stringify(values)) {
+      list.replaceChildren(...values.map(value => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        return option;
+      }));
+      list.value = selection;
+    }
+  }
+  byId("auth_remove").disabled = !byId("auth_allowed").value;
+  byId("auth_add").disabled = !byId("auth_active").value;
+  byId("auth_unknown").textContent = auth.unknown_ips.length
+    ? "active clients with unknown MAC: " + auth.unknown_ips.join(", ") : "";
+}
+
+async function updateAuth(value) {
+  try {
+    const response = await fetch("/api/auth", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(value)
+    });
+    const result = await response.json();
+    if (!response.ok) { throw new Error(result.error || response.status); }
+    byId("auth_error").textContent = "";
+  } catch (error) {
+    byId("auth_error").textContent = "Cannot update authentication: " + error;
+  }
+}
+byId("auth_password").addEventListener("change", event => updateAuth({password: event.target.value}));
+byId("auth_password").addEventListener("keydown", event => {
+  if (event.key === "Enter") { event.target.blur(); }
+});
+byId("auth_enforcing").addEventListener("click", () => updateAuth({enforcing: !latest.auth.enforcing}));
+byId("auth_allowed").addEventListener("change", () => renderAuth(latest.auth));
+byId("auth_active").addEventListener("change", () => renderAuth(latest.auth));
+byId("auth_remove").addEventListener("click", () => updateAuth({remove: byId("auth_allowed").value}));
+byId("auth_add").addEventListener("click", () => updateAuth({add: byId("auth_active").value}));
 
 // The server owns the playback clock; this browser's audio follows it.
 function syncAudio(s) {

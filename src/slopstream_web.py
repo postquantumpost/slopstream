@@ -13,10 +13,12 @@ import socket
 import ssl
 import threading
 import urllib.parse
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from slopstream_browse import FileBrowser
+from slopstream_auth import AuthManager
 from slopstream_common import (
     APP_IMAGE_NAME,
     APP_NAME,
@@ -42,6 +44,15 @@ MEDIA_CHUNK_BYTES = 64 * 1024  # bytes per write when sending a media file to a 
 CLOSE_TIMEOUT_SECONDS = 2.0  # seconds to wait for event streams to deliver their close event
 CREATE_PLAYLIST_TIMEOUT_SECONDS = 30.0  # seconds to wait for a playlist creation result
 TLS_HANDSHAKE_TIMEOUT_SECONDS = 5.0  # seconds allowed for a new client's TLS handshake
+AUTH_COOKIE_NAME = "slopstream_session"
+LOGIN_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>slopstream</title>
+<style>body {{ background:#000; color:#4da6ff; font-family:sans-serif; padding:1em; }}
+input, button {{ background:#0d1a26; color:#4da6ff; border:1px solid #4da6ff; font:inherit; }}</style>
+</head><body><h1>slopstream</h1><p>Enter the password to connect.</p>
+<form method="post" action="/api/login"><label>password <input type="password" name="password"
+autocomplete="current-password" autofocus></label> <button type="submit">connect</button></form>
+<p role="status">{message}</p></body></html>"""
 
 
 def parse_byte_range(header: str, size_bytes: int) -> tuple[int, int] | None:
@@ -201,9 +212,10 @@ class WebUI:
 
     def __init__(
         self, control: ControlCenter, port: int = DEFAULT_PORT, browser: FileBrowser | None = None,
-        *, data_dir: Path = DATA_DIR,
+        *, data_dir: Path = DATA_DIR, auth: AuthManager | None = None,
     ) -> None:
         self._control = control
+        self._auth = auth
         self._browser = browser if browser is not None else FileBrowser([])
         self._clients_lock = threading.Lock()  # guards _clients and _closing
         self._clients_changed = threading.Condition(self._clients_lock)  # notified when a client leaves
@@ -227,11 +239,15 @@ class WebUI:
     def start(self) -> None:
         self._control.set_web_url(self.url)
         self._control.add_listener(self._on_status)
+        if self._auth is not None:
+            self._auth.add_listener(self._on_auth)
         self._thread.start()
 
     def shutdown(self) -> None:
         """Close every browser event stream, then stop serving."""
         self._control.remove_listener(self._on_status)
+        if self._auth is not None:
+            self._auth.remove_listener(self._on_auth)
         with self._clients_changed:
             self._closing = True
             for client in self._clients:
@@ -244,12 +260,23 @@ class WebUI:
         self._server.server_close()
 
     def _on_status(self, status: PlayerStatus) -> None:
-        payload = json.dumps(status.to_dict())
+        payload = json.dumps(self._status_dict(status))
         with self._clients_lock:
             for client in self._clients:
                 client.push(payload)
 
-    def _register_client(self) -> _EventClient | None:
+    def _status_dict(self, status: PlayerStatus) -> dict:
+        value = status.to_dict()
+        if self._auth is not None:
+            value["auth"] = self._auth.snapshot()
+        return value
+
+    def _on_auth(self) -> None:
+        self._on_status(self._control.status())
+
+    def _register_client(
+        self, identity: tuple[str, str | None, bool] | None = None, token: str | None = None,
+    ) -> _EventClient | None:
         client = _EventClient()
         with self._clients_lock:
             if self._closing:
@@ -257,6 +284,8 @@ class WebUI:
                 return None
             self._clients.add(client)
         self._control.web_client_connected()
+        if self._auth is not None and identity is not None:
+            self._auth.connected(client, identity, token)
         return client
 
     def _unregister_client(self, client: _EventClient) -> None:
@@ -264,6 +293,8 @@ class WebUI:
             self._clients.discard(client)
             self._clients_changed.notify_all()
         client.close()
+        if self._auth is not None:
+            self._auth.disconnected(client)
         self._control.web_client_disconnected()
 
     def _make_handler(self) -> type:
@@ -275,24 +306,65 @@ class WebUI:
             def log_message(self, format: str, *args) -> None:
                 log.debug("web %s: " + format, self.address_string(), *args)
 
-            def _send(self, code: int, content_type: str, body: bytes) -> None:
+            def _send(self, code: int, content_type: str, body: bytes, token: str | None = None) -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                if token:
+                    self.send_header("Set-Cookie", f"{AUTH_COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict")
                 self.end_headers()
                 self.wfile.write(body)
 
             def _send_json(self, code: int, value: dict) -> None:
                 self._send(code, "application/json; charset=utf-8", json.dumps(value).encode("utf-8"))
 
+            def _identity(self) -> tuple[tuple[str, str | None, bool], str | None]:
+                assert web._auth is not None
+                cookie = SimpleCookie()
+                try:
+                    cookie.load(self.headers.get("Cookie", ""))
+                except CookieError:
+                    cookie = SimpleCookie()
+                token = cookie[AUTH_COOKIE_NAME].value if AUTH_COOKIE_NAME in cookie else None
+                identity = web._auth.identity(self.client_address[0])
+                if not web._auth.has_session(identity[0], token):
+                    token = None
+                return identity, token
+
+            def _same_origin(self) -> bool:
+                origin = self.headers.get("Origin")
+                if origin:
+                    parsed = urllib.parse.urlsplit(origin)
+                    return parsed.scheme == "https" and parsed.netloc.lower() == self.headers.get("Host", "").lower()
+                return self.headers.get("Sec-Fetch-Site", "").lower() not in ("cross-site", "same-site")
+
             def do_GET(self) -> None:
+                identity = None
+                token = None
+                if web._auth is not None:
+                    identity, token = self._identity()
+                    try:
+                        permitted = web._auth.permitted(identity, token)
+                    except (OSError, ValueError) as error:
+                        log.error("Cannot read authentication settings: %s", error)
+                        self._send_json(503, {"error": "cannot read authentication settings"})
+                        return
+                    if not permitted:
+                        if self.path in ("/", "/index.html"):
+                            self._send(401, "text/html; charset=utf-8", LOGIN_PAGE.format(message="").encode())
+                        else:
+                            self._send_json(401, {"error": "password required"})
+                        return
                 if self.path in ("/", "/index.html"):
-                    self._send(200, "text/html; charset=utf-8", WEB_PAGE.encode("utf-8"))
+                    if (web._auth is not None and identity is not None
+                            and not web._auth.has_session(identity[0], token)):
+                        token = web._auth.new_session(identity[0])
+                    self._send(200, "text/html; charset=utf-8", WEB_PAGE.encode("utf-8"), token)
                 elif self.path == "/api/status":
-                    self._send_json(200, web._control.status().to_dict())
+                    self._send_json(200, web._status_dict(web._control.status()))
                 elif self.path == "/api/events":
-                    self._serve_events()
+                    self._serve_events(identity, token)
                 elif urllib.parse.urlsplit(self.path).path == "/api/browse":
                     query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
                     if set(query) - {"path"} or len(query.get("path", [])) > 1:
@@ -337,6 +409,23 @@ class WebUI:
                     self._send_json(404, {"error": "not found"})
 
             def do_POST(self) -> None:
+                if not self._same_origin():
+                    self._send_json(403, {"error": "cross-origin request denied"})
+                    return
+                identity = None
+                token = None
+                if web._auth is not None:
+                    identity, token = self._identity()
+                    if self.path != "/api/login":
+                        try:
+                            permitted = web._auth.permitted(identity, token)
+                        except (OSError, ValueError) as error:
+                            log.error("Cannot read authentication settings: %s", error)
+                            self._send_json(503, {"error": "cannot read authentication settings"})
+                            return
+                        if not permitted:
+                            self._send_json(401, {"error": "password required"})
+                            return
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
@@ -346,6 +435,55 @@ class WebUI:
                     self._send_json(400, {"error": "invalid content length"})
                     return
                 body = self.rfile.read(length) if length else b""
+                if self.path == "/api/login" and web._auth is not None and identity is not None:
+                    try:
+                        value = urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+                        if set(value) != {"password"} or len(value["password"]) != 1:
+                            raise ValueError("invalid login")
+                    except (UnicodeError, ValueError):
+                        self._send_json(400, {"error": "invalid login"})
+                        return
+                    try:
+                        password_valid = web._auth.check_password(value["password"][0])
+                    except (OSError, ValueError) as error:
+                        log.error("Cannot read authentication settings: %s", error)
+                        self._send_json(503, {"error": "cannot read authentication settings"})
+                        return
+                    if not password_valid:
+                        self._send(401, "text/html; charset=utf-8",
+                                   LOGIN_PAGE.format(message="Incorrect password.").encode())
+                        return
+                    token = web._auth.new_session(identity[0])
+                    self.send_response(303)
+                    self.send_header("Location", "/")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Set-Cookie", f"{AUTH_COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict")
+                    self.end_headers()
+                    return
+                if self.path == "/api/auth" and web._auth is not None:
+                    try:
+                        value = json.loads(body)
+                        if not isinstance(value, dict) or len(value) != 1:
+                            raise ValueError("expected one authentication setting")
+                        name, setting = next(iter(value.items()))
+                        if name == "password" and isinstance(setting, str):
+                            web._auth.update(password=setting)
+                        elif name == "enforcing" and type(setting) is bool:
+                            web._auth.update(enforcing=setting)
+                        elif name in ("add", "remove") and isinstance(setting, str):
+                            web._auth.update(**{name: setting})
+                        else:
+                            raise ValueError("invalid authentication setting")
+                    except (ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    except OSError as error:
+                        log.error("Cannot save authentication settings: %s", error)
+                        self._send_json(500, {"error": "cannot save authentication settings"})
+                        return
+                    self._send_json(200, {"accepted": name})
+                    return
                 if self.path == "/api/media_finished":
                     try:
                         value = json.loads(body)
@@ -578,8 +716,10 @@ class WebUI:
                     except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
                         pass  # browsers drop media requests whenever they seek
 
-            def _serve_events(self) -> None:
-                client = web._register_client()
+            def _serve_events(
+                self, identity: tuple[str, str | None, bool] | None, token: str | None,
+            ) -> None:
+                client = web._register_client(identity, token)
                 if client is None:
                     self._send_json(503, {"error": "shutting down"})
                     return
@@ -588,7 +728,7 @@ class WebUI:
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
-                    self._send_event(json.dumps(web._control.status().to_dict()))
+                    self._send_event(json.dumps(web._status_dict(web._control.status())))
                     while True:
                         # Wake for a status message or the browser going away; the
                         # timeout only paces keepalives that expose dead connections.

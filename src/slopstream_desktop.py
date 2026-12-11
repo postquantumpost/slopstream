@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,6 +13,7 @@ if TYPE_CHECKING:
     import tkinter as tk
 
 from slopstream_browse import BrowseEntry, FileBrowser
+from slopstream_auth import AuthManager
 from slopstream_common import (
     APP_IMAGE_NAME,
     APP_NAME,
@@ -52,13 +54,16 @@ class DesktopUI:
     """
 
     def __init__(
-        self, control: ControlCenter, width_pixels: int, height_pixels: int, browser: FileBrowser | None = None
+        self, control: ControlCenter, width_pixels: int, height_pixels: int, browser: FileBrowser | None = None,
+        *, auth: AuthManager | None = None,
     ) -> None:
         import tkinter as tk
         import tkinter.font as tkfont
 
         self._tk = tk
         self._control = control
+        self._auth = auth
+        self._auth_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="AuthSettings") if auth else None
         self._browser = browser if browser is not None else FileBrowser([])
         self._quit_requested = threading.Event()
         self._root = tk.Tk(className=APP_NAME)
@@ -425,6 +430,50 @@ class DesktopUI:
         self._browse_search_entry.bind("<Return>", lambda _: self._browse_search_action("search"))
         self._browse_show(None)
 
+        auth_page = self._tab_pages["auth"]
+        auth_page.rowconfigure(0, weight=0)
+        auth_line = tk.Frame(auth_page)
+        auth_line.grid(row=0, column=0, sticky="ew")
+        auth_line.columnconfigure(1, weight=1)
+        tk.Label(auth_line, text="password").grid(row=0, column=0, padx=(0, 6))
+        self._auth_password = tk.Entry(auth_line, background=COLORS["button_background"],
+                                       foreground=COLORS["text"], insertbackground=COLORS["text"])
+        self._auth_password.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        self._auth_password.bind("<FocusOut>", self._auth_save_password)
+        self._auth_password.bind("<Return>", self._auth_save_password)
+        self._auth_enforcing = tk.Button(auth_line, text="enforcing", command=self._auth_toggle)
+        self._auth_enforcing.grid(row=0, column=2)
+        self._auth_lists: dict[str, object] = {}
+        self._auth_buttons: dict[str, object] = {}
+        self._auth_list_values: dict[str, tuple[str, ...]] = {}
+        for row, (name, title, action) in enumerate((
+            ("local", "local MAC addresses", ""),
+            ("allowed", "allowed MAC addresses", "remove"),
+            ("active", "active MAC addresses", "add"),
+        ), start=1):
+            auth_page.rowconfigure(row, weight=1)
+            group = tk.Frame(auth_page)
+            group.grid(row=row, column=0, sticky="nsew", pady=(5, 0))
+            group.rowconfigure(1, weight=1)
+            group.columnconfigure(0, weight=1)
+            tk.Label(group, text=title, anchor="w").grid(row=0, column=0, sticky="ew")
+            box = tk.Listbox(group, height=2, exportselection=False, background=COLORS["background"],
+                             foreground=COLORS["text"], selectbackground=COLORS["button_active_background"],
+                             selectforeground=COLORS["text"])
+            box.grid(row=1, column=0, sticky="nsew")
+            self._auth_lists[name] = box
+            if action:
+                box.bind("<<ListboxSelect>>", lambda event: self._auth_selection_changed())
+                button = tk.Button(group, text=action, state=tk.DISABLED,
+                                   command=lambda n=name, a=action: self._auth_list_action(n, a))
+                button.grid(row=2, column=0, sticky="w")
+                self._auth_buttons[action] = button
+        self._auth_unknown = tk.Label(auth_page, anchor="w", justify="left")
+        self._auth_unknown.grid(row=4, column=0, sticky="ew")
+        if self._auth is None:
+            self._auth_password.configure(state=tk.DISABLED)
+            self._auth_enforcing.configure(state=tk.DISABLED)
+
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
         bottom_line.grid(row=3, column=0, sticky="ew", pady=(6, 0))
@@ -440,6 +489,8 @@ class DesktopUI:
         self._select_tab(TABS[0])
 
         control.add_listener(self._on_status)
+        if self._auth is not None:
+            self._auth.add_listener(self._on_auth)
         self._system_volume = DesktopVolume(self._on_volume)
         self._system_volume.start()
 
@@ -1160,6 +1211,78 @@ class DesktopUI:
         self._quit_requested.set()
         self._wake()
 
+    def _on_auth(self) -> None:
+        self._wake()
+
+    def _update_auth(
+        self, *, password: str | None = None, enforcing: bool | None = None,
+        add: str | None = None, remove: str | None = None,
+    ) -> None:
+        auth = self._auth
+        if auth is None or self._auth_executor is None:
+            return
+
+        def update() -> None:
+            try:
+                auth.update(password=password, enforcing=enforcing, add=add, remove=remove)
+            except (OSError, ValueError) as error:
+                log.error("Cannot save authentication settings: %s", error)
+                self._control.report(f"Cannot save authentication settings: {error}")
+                self._wake()
+
+        self._auth_executor.submit(update)
+
+    def _auth_save_password(self, _event: object) -> None:
+        if self._auth is not None:
+            value = self._auth_password.get()
+            if value != self._auth.snapshot()["password"]:
+                self._update_auth(password=value)
+
+    def _auth_toggle(self) -> None:
+        if self._auth is not None:
+            self._update_auth(enforcing=not self._auth.snapshot()["enforcing"])
+
+    def _auth_selection_changed(self) -> None:
+        for name, action in (("allowed", "remove"), ("active", "add")):
+            state = self._tk.NORMAL if self._auth_lists[name].curselection() else self._tk.DISABLED
+            self._auth_buttons[action].configure(state=state)
+
+    def _auth_list_action(self, name: str, action: str) -> None:
+        box = self._auth_lists[name]
+        selected = box.curselection()
+        if selected:
+            value = box.get(selected[0])
+            if action == "add":
+                self._update_auth(add=value)
+            else:
+                self._update_auth(remove=value)
+
+    def _render_auth(self) -> None:
+        if self._auth is None:
+            return
+        view = self._auth.snapshot()
+        if self._root.focus_get() != self._auth_password and self._auth_password.get() != view["password"]:
+            self._auth_password.delete(0, self._tk.END)
+            self._auth_password.insert(0, view["password"])
+        self._auth_enforcing.configure(
+            background=COLORS["button_active_background"] if view["enforcing"] else COLORS["button_background"],
+        )
+        for name, key in (("local", "local_macs"), ("allowed", "allowed_macs"), ("active", "active_macs")):
+            box = self._auth_lists[name]
+            values = tuple(view[key])
+            if self._auth_list_values.get(name) != values:
+                selected = box.curselection()
+                old = box.get(selected[0]) if selected else None
+                box.delete(0, self._tk.END)
+                for value in values:
+                    box.insert(self._tk.END, value)
+                if old in values:
+                    box.selection_set(values.index(old))
+                self._auth_list_values[name] = values
+        self._auth_selection_changed()
+        unknown = view["unknown_ips"]
+        self._auth_unknown.configure(text="active clients with unknown MAC: " + ", ".join(unknown) if unknown else "")
+
     def run(self) -> None:
         """Run the Tk event loop until the window closes; call on the main thread."""
         # Tk blocks in C while waiting for events, so Python signal handlers would not
@@ -1170,8 +1293,13 @@ class DesktopUI:
             self._render(self._control.status())
             self._root.mainloop()
         finally:
+            if self._auth_executor is not None:
+                self._auth_executor.shutdown(wait=True)
+            if self._auth is not None:
+                self._auth.remove_listener(self._on_auth)
             self._waker.restore_signal_wakeup()
             self._system_volume.close()
+            del self._system_volume
             self._control.remove_listener(self._on_status)
             self._control.desktop_closed()
             self._waker.close()
@@ -1185,6 +1313,11 @@ class DesktopUI:
                 self._root.after_cancel(self._spinner_job)
                 self._spinner_job = None
             self._root.destroy()
+            # Tk image and font destructors must run on the Tk thread.
+            self._image_photos.clear()
+            self._fonts = ()
+            del self._name_font
+            del self._base_font
 
     def _on_status(self, status: PlayerStatus) -> None:
         self._wake()
@@ -1225,6 +1358,7 @@ class DesktopUI:
         self._render(self._control.status())
 
     def _render(self, status: PlayerStatus) -> None:
+        self._render_auth()
         if (self._playlist_editor is not None
                 and self._playlist_slot(status, self._playlist_edit_slot) != self._playlist_edit_value):
             self._finish_playlist_edit(False)

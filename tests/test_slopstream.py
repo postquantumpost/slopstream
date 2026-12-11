@@ -3,7 +3,9 @@
 
 import codecs
 import dataclasses
+import gc
 import ipaddress
+import http.cookiejar
 import json
 import os
 import shutil
@@ -32,6 +34,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR / "src"))
 
 import slopstream  # noqa: E402
+import slopstream_auth  # noqa: E402
 import slopstream_backend  # noqa: E402
 import slopstream_browse  # noqa: E402
 import slopstream_common  # noqa: E402
@@ -1962,6 +1965,262 @@ class ByteRangeTest(unittest.TestCase):
             parse("bytes=100-", 100)
 
 
+class AuthManagerTest(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.auth = slopstream_auth.AuthManager(self.tmp_dir, slopstream_config.load_config(self.tmp_dir))
+        self.local = ("127.0.0.1", None, True)
+        self.remote = ("192.0.2.10", "02:11:22:33:44:55", False)
+        self.unknown = ("192.0.2.11", None, False)
+
+    def test_enforcement_allowlist_active_clients_and_persistence(self):
+        self.assertTrue(self.auth.permitted(self.remote, None))
+        self.auth.update(password="secret", enforcing=True)
+        self.assertTrue(self.auth.permitted(self.local, None))
+        self.assertFalse(self.auth.permitted(self.remote, None))
+        self.assertFalse(self.auth.permitted(self.unknown, None))
+        self.auth.connected("first", self.remote, None)
+        self.auth.connected("second", self.remote, None)
+        self.auth.connected("unknown", self.unknown, None)
+        self.auth.connected("local", ("192.0.2.12", "02:aa:bb:cc:dd:ee", True), None)
+        view = self.auth.snapshot()
+        self.assertEqual(view["active_macs"], [self.remote[1]])
+        self.assertEqual(view["unknown_ips"], [self.unknown[0]])
+        self.auth.update(add=self.remote[1])
+        self.assertTrue(self.auth.permitted(self.remote, None))
+        self.assertEqual(self.auth.snapshot()["active_macs"], [])
+        self.auth.update(remove=self.remote[1])
+        self.assertEqual(self.auth.snapshot()["active_macs"], [self.remote[1]])
+        self.auth.disconnected("first")
+        self.assertEqual(self.auth.snapshot()["active_macs"], [self.remote[1]])
+        self.auth.disconnected("second")
+        self.assertEqual(self.auth.snapshot()["active_macs"], [])
+        self.auth.update(password="")
+        self.assertTrue(self.auth.permitted(self.unknown, None))
+        config = slopstream_config.load_config(self.tmp_dir)
+        self.assertEqual(config.auth_password, "")
+        self.assertTrue(config.auth_enforcing)
+        self.assertEqual(config.auth_allowed_macs, [])
+
+    def test_existing_session_remains_valid_across_changes(self):
+        token = self.auth.new_session(self.remote[0])
+        self.auth.connected("client", self.remote, token)
+        self.auth.update(password="secret", enforcing=True)
+        self.assertTrue(self.auth.permitted(self.remote, token))
+        self.assertFalse(self.auth.permitted(self.unknown, token))
+        self.assertFalse(self.auth.permitted(self.remote, None))
+        self.auth.disconnected("client")
+        self.assertFalse(self.auth.permitted(self.remote, token))
+
+    def test_inactive_session_expires_but_active_session_does_not(self):
+        with mock.patch.object(slopstream_auth.time, "monotonic", return_value=100):
+            inactive = self.auth.new_session(self.remote[0])
+            active = self.auth.new_session(self.remote[0])
+            self.auth.connected("client", self.remote, active)
+        with mock.patch.object(slopstream_auth.time, "monotonic", return_value=221):
+            self.assertFalse(self.auth.has_session(self.remote[0], inactive))
+            self.assertTrue(self.auth.has_session(self.remote[0], active))
+
+    def test_failed_save_does_not_change_live_settings(self):
+        with mock.patch.object(slopstream_auth, "save_auth_config", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.auth.update(password="secret", enforcing=True)
+        self.assertEqual(self.auth.snapshot()["password"], "")
+        self.assertFalse(self.auth.snapshot()["enforcing"])
+
+    def test_multiple_instances_merge_changes_and_refresh_before_authorizing(self):
+        other = slopstream_auth.AuthManager(self.tmp_dir, slopstream_config.load_config(self.tmp_dir))
+        token = self.auth.new_session(self.remote[0])
+        self.auth.connected("client", self.remote, token)
+        other.update(password="secret")
+        self.auth.update(enforcing=True)
+        self.assertEqual(self.auth.snapshot()["password"], "secret")
+        self.assertTrue(self.auth.permitted(self.remote, token))
+        self.assertFalse(self.auth.permitted(self.remote, None))
+        self.assertFalse(other.permitted(self.remote, None))
+        self.assertTrue(other.snapshot()["enforcing"])
+
+    def test_legacy_config_and_incomplete_auth_config(self):
+        path = self.tmp_dir / slopstream_config.CONFIG_NAME
+        values = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("auth_password", "auth_enforcing", "auth_allowed_macs"):
+            del values[key]
+        path.write_text(json.dumps(values), encoding="utf-8")
+        self.assertEqual(slopstream_config.load_config(self.tmp_dir).auth_password, "")
+        values["auth_enforcing"] = True
+        path.write_text(json.dumps(values), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            slopstream_config.load_config(self.tmp_dir)
+
+    def test_local_interfaces_and_neighbor_identity(self):
+        entries = {
+            "connected": [
+                types.SimpleNamespace(family=socket.AF_INET, address="192.0.2.1"),
+                types.SimpleNamespace(family=slopstream_auth.psutil.AF_LINK, address="02:aa:bb:cc:dd:ee"),
+            ],
+            "no-ip": [types.SimpleNamespace(family=slopstream_auth.psutil.AF_LINK, address="02:11:22:33:44:55")],
+        }
+        with mock.patch.object(slopstream_auth.psutil, "net_if_addrs", return_value=entries), \
+             mock.patch.object(slopstream_auth, "neighbor_mac", return_value="02:11:22:33:44:55") as lookup:
+            addresses, macs = slopstream_auth.local_interfaces()
+            self.assertIn("192.0.2.1", addresses)
+            self.assertEqual(macs, {"02:aa:bb:cc:dd:ee"})
+            self.assertEqual(self.auth.identity("192.0.2.1"), ("192.0.2.1", None, True))
+            self.assertEqual(self.auth.identity("::ffff:192.0.2.10"), self.remote)
+            lookup.assert_called_once_with("192.0.2.10")
+            lookup.return_value = "00:00:00:00:00:00"
+            self.assertEqual(self.auth.identity("192.0.2.11"), self.unknown)
+
+    @unittest.skipIf(os.name == "nt", "Linux neighbor lookup")
+    def test_linux_neighbor_lookup_handles_ipv6_and_ambiguous_neighbors(self):
+        import utils_linux
+
+        entries = [
+            {"dst": "2001:db8::1", "lladdr": "02:11:22:33:44:55", "state": ["REACHABLE"]},
+            {"dst": "2001:db8::1", "lladdr": "02:11:22:33:44:66", "state": ["FAILED"]},
+        ]
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(entries), stderr="")
+        with mock.patch.object(utils_linux.subprocess, "run", return_value=result) as run:
+            self.assertEqual(utils_linux.neighbor_mac("2001:db8::1"), "02:11:22:33:44:55")
+            self.assertEqual(run.call_args.args[0], ["ip", "-j", "neighbour", "show", "to", "2001:db8::1"])
+            entries[1]["state"] = ["REACHABLE"]
+            result.stdout = json.dumps(entries)
+            self.assertIsNone(utils_linux.neighbor_mac("2001:db8::1"))
+
+
+class AuthWebTest(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        control, _ = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        data_dir = self.tmp_dir / "auth_data"
+        self.auth = slopstream_auth.AuthManager(data_dir, slopstream_config.load_config(data_dir))
+        self.auth.update(password="secret", enforcing=True)
+        identity = mock.patch.object(self.auth, "identity", return_value=("192.0.2.10", None, False))
+        identity.start()
+        self.addCleanup(identity.stop)
+        self.web = slopstream_web.WebUI(control, port=0, data_dir=data_dir, auth=self.auth)
+        with tarfile.open(data_dir / slopstream_tls.ARCHIVE_NAME, "r:gz") as archive:
+            with archive.extractfile(codecs.encode(slopstream_tls.CERTIFICATE_NAME, "rot_13")) as member:
+                certificate = codecs.decode(member.read().decode("ascii"), "rot_13")
+        self.context = ssl.create_default_context(cadata=certificate)
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=self.context), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        )
+        self.web.start()
+        self.addCleanup(self.web.shutdown)
+        self.base_url = f"https://127.0.0.1:{self.web.port}"
+
+    def request(self, path, data=None, headers=None, opener=None):
+        request = urllib.request.Request(self.base_url + path, data=data, headers=headers or {})
+        return (opener or self.opener).open(request, timeout=WAIT_SECONDS)
+
+    def test_password_required_for_all_routes_and_in_page_login(self):
+        for path in ("/", "/api/status", "/api/events", "/media/1/test"):
+            with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as error:
+                self.request(path)
+            self.assertEqual(error.exception.code, 401)
+            if path == "/":
+                self.assertIn(b"Enter the password", error.exception.read())
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.request("/api/play", b"")
+        self.assertEqual(error.exception.code, 401)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.request("/api/login", b"password=wrong")
+        self.assertEqual(error.exception.code, 401)
+        with self.request("/api/login", b"password=secret") as response:
+            self.assertEqual(response.status, 200)
+        with self.request("/api/status") as response:
+            self.assertEqual(json.load(response)["auth"]["password"], "secret")
+        with self.request("/api/auth", json.dumps({"password": "new secret"}).encode(),
+                          headers={"Content-Type": "application/json"}) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(slopstream_config.load_config(self.tmp_dir / "auth_data").auth_password, "new secret")
+        with self.request("/api/status") as response:
+            self.assertEqual(response.status, 200)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.request("/api/play", b"", headers={"Origin": "https://evil.example"})
+        self.assertEqual(error.exception.code, 403)
+
+    def test_existing_session_remains_authorized_and_new_connection_is_challenged(self):
+        self.auth.update(enforcing=False)
+        with self.request("/") as response:
+            self.assertEqual(response.status, 200)
+        self.auth.update(enforcing=True)
+        with self.request("/api/status") as response:
+            self.assertEqual(response.status, 200)
+        new_opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=self.context))
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.request("/api/status", opener=new_opener)
+        self.assertEqual(error.exception.code, 401)
+        self.auth.update(password="")
+        with self.request("/api/status", opener=new_opener) as response:
+            self.assertEqual(response.status, 200)
+
+    def test_unreadable_config_does_not_disable_enforcement(self):
+        path = self.tmp_dir / "auth_data" / slopstream_config.CONFIG_NAME
+        path.unlink()
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.request("/api/status")
+        self.assertEqual(error.exception.code, 503)
+        self.assertFalse(path.exists())
+
+    def test_active_stream_moves_between_mac_lists(self):
+        mac = "02:11:22:33:44:55"
+        with mock.patch.object(self.auth, "identity", return_value=("192.0.2.10", mac, False)):
+            self.auth.update(enforcing=False)
+            with self.request("/") as response:
+                self.assertEqual(response.status, 200)
+            with self.request("/api/events") as stream:
+                self.assertIn(b"data:", stream.readline())
+                self.assertEqual(self.auth.snapshot()["active_macs"], [mac])
+                with self.request("/api/auth", json.dumps({"add": mac}).encode(),
+                                  headers={"Content-Type": "application/json"}) as response:
+                    self.assertEqual(response.status, 200)
+                self.assertEqual(self.auth.snapshot()["allowed_macs"], [mac])
+                self.assertEqual(self.auth.snapshot()["active_macs"], [])
+                with self.request("/api/auth", json.dumps({"remove": mac}).encode(),
+                                  headers={"Content-Type": "application/json"}) as response:
+                    self.assertEqual(response.status, 200)
+                self.assertEqual(self.auth.snapshot()["active_macs"], [mac])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web authentication rendering")
+    def test_auth_controls_render_state_and_preserve_selection(self):
+        page = slopstream_web.WEB_PAGE
+        start = page.index("function renderAuth(auth)")
+        end = page.index("\n}\n\nasync function updateAuth", start) + len("\n}")
+        script = """
+const assert = require("node:assert/strict");
+const nodes = {};
+for (const id of ["auth_password", "auth_enforcing", "auth_local", "auth_allowed",
+                  "auth_active", "auth_remove", "auth_add", "auth_unknown"]) {
+  nodes[id] = {value: "", options: [], disabled: false, textContent: "",
+    classList: {toggle(name, value) { nodes[id].highlighted = value; }},
+    setAttribute(name, value) { this[name] = value; },
+    replaceChildren(...options) { this.options = options; }};
+}
+const byId = id => nodes[id];
+const document = {activeElement: null, createElement: () => ({})};
+""" + page[start:end] + """
+const auth = {password: "secret", enforcing: true, local_macs: ["local"],
+  allowed_macs: ["allowed"], active_macs: ["active"], unknown_ips: ["192.0.2.1"]};
+renderAuth(auth);
+assert.equal(nodes.auth_password.value, "secret");
+assert.equal(nodes.auth_enforcing["aria-pressed"], "true");
+assert.equal(nodes.auth_enforcing.highlighted, true);
+assert.deepEqual(nodes.auth_active.options.map(option => option.value), ["active"]);
+assert.match(nodes.auth_unknown.textContent, /192\\.0\\.2\\.1/);
+nodes.auth_active.value = "active";
+renderAuth(auth);
+assert.equal(nodes.auth_add.disabled, false);
+document.activeElement = nodes.auth_password;
+nodes.auth_password.value = "editing";
+renderAuth(auth);
+assert.equal(nodes.auth_password.value, "editing");
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class TLSCertificateTest(TempDirTestCase):
     def archived_files(self, data_dir=None):
         data_dir = self.tmp_dir if data_dir is None else data_dir
@@ -2855,12 +3114,47 @@ class DesktopVolumeTest(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("DISPLAY"), "needs a display for the desktop UI")
 class DesktopQuitTest(TempDirTestCase):
+    def tearDown(self):
+        # Reclaim destroyed Tk interpreters on their owning thread between tests.
+        gc.collect()
+
     def make_desktop(self):
         control, waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
         control.web_client_connected()  # a browser stays open, so closing the desktop alone keeps running
         with mock.patch("slopstream_desktop.DesktopVolume"):
             desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
+
+    def test_auth_tab_updates_password_toggle_and_mac_lists(self):
+        control, _ = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        data_dir = self.tmp_dir / "app_data"
+        auth = slopstream_auth.AuthManager(data_dir, slopstream_config.load_config(data_dir))
+        with mock.patch("slopstream_desktop.DesktopVolume"):
+            desktop = slopstream_desktop.DesktopUI(control, 640, 480, auth=auth)
+        try:
+            desktop._select_tab("auth")
+            desktop._auth_password.insert(0, "test password")
+            desktop._auth_save_password(None)
+            desktop._auth_executor.submit(lambda: None).result(timeout=WAIT_SECONDS)
+            self.assertEqual(auth.snapshot()["password"], "test password")
+            desktop._auth_enforcing.invoke()
+            desktop._auth_executor.submit(lambda: None).result(timeout=WAIT_SECONDS)
+            self.assertTrue(auth.snapshot()["enforcing"])
+            mac = "02:11:22:33:44:55"
+            auth.connected("test", ("192.0.2.10", mac, False), None)
+            desktop._render(control.status())
+            desktop._auth_lists["active"].selection_set(0)
+            desktop._auth_list_action("active", "add")
+            desktop._auth_executor.submit(lambda: None).result(timeout=WAIT_SECONDS)
+            desktop._render(control.status())
+            self.assertEqual(auth.snapshot()["allowed_macs"], [mac])
+            desktop._auth_lists["allowed"].selection_set(0)
+            desktop._auth_list_action("allowed", "remove")
+            desktop._auth_executor.submit(lambda: None).result(timeout=WAIT_SECONDS)
+            self.assertEqual(auth.snapshot()["active_macs"], [mac])
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
 
     def test_playlist_timeline_and_local_volume_slider(self):
         control, waiter, desktop = self.make_desktop()

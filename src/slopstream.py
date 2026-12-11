@@ -27,6 +27,7 @@ import threading
 from pathlib import Path
 
 from slopstream_common import APP_NAME, DEFAULT_HEIGHT_PIXELS, DEFAULT_PORT, DEFAULT_WIDTH_PIXELS, log
+from slopstream_auth import AuthManager
 from slopstream_browse import FileBrowser
 from slopstream_config import DATA_DIR, load_config
 from slopstream_control import ControlCenter
@@ -131,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     configured_dirs = [name for name in config.media_directories if Path(name) != DEFAULT_MEDIA_DIR]
     media_dirs = resolve_media_dirs(configured_dirs + args.mediadir)
     browser = FileBrowser(media_dirs)
+    auth = AuthManager(DATA_DIR, config)
 
     control = ControlCenter(
         lambda on_status: MediaPlayer(on_status, width_pixels, height_pixels),
@@ -149,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     web: WebUI | None = None
     if not args.no_web:
         try:
-            web = WebUI(control, port, browser=browser, data_dir=DATA_DIR)
+            web = WebUI(control, port, browser=browser, data_dir=DATA_DIR, auth=auth)
         except (OSError, ValueError) as error:
             log.error("The web cannot start / check its keys and listening port / port %d: %s", port, error)
             control.shutdown()
@@ -160,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     desktop: DesktopUI | None = None
     if not args.no_gui:
         try:
-            desktop = DesktopUI(control, width_pixels, height_pixels, browser=browser)
+            desktop = DesktopUI(control, width_pixels, height_pixels, browser=browser, auth=auth)
         except Exception as error:  # ImportError or TclError when there is no display
             log.warning("No window can open / the desktop sleeps without light / (%s)", error)
             if web is None:

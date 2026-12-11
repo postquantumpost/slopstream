@@ -12,6 +12,7 @@ import msvcrt
 import signal
 import socket
 import subprocess
+import subprocess
 import threading
 from typing import IO, Callable
 
@@ -44,6 +45,21 @@ _kernel32.UnlockFileEx.argtypes = [
     ctypes.wintypes.DWORD, ctypes.wintypes.DWORD, ctypes.POINTER(_OVERLAPPED),
 ]
 _kernel32.UnlockFileEx.restype = ctypes.wintypes.BOOL
+
+
+def neighbor_mac(address: str) -> str | None:
+    """Look up a directly connected IPv4 or IPv6 neighbor."""
+    command = (
+        "Get-NetNeighbor -IPAddress '" + address + "' -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.State -notin @('Unreachable','Incomplete') } | "
+        "Select-Object -ExpandProperty LinkLayerAddress"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True, text=True, check=True, timeout=5,
+    )
+    matches = {line.strip().replace("-", ":").lower() for line in result.stdout.splitlines() if line.strip()}
+    return matches.pop() if len(matches) == 1 else None
 
 
 def lock_file(file: IO) -> None:
@@ -89,7 +105,7 @@ class TkWaker:
 
     def __init__(self, root: object, tk_module: object, on_wake: Callable[[], None]) -> None:
         self._root = root
-        self._on_wake = on_wake
+        self._on_wake: Callable[[], None] | None = on_wake
         self._lock = threading.Lock()  # guards _send_socket
         self._previous_wakeup_fd: int | None = None
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -140,7 +156,9 @@ class TkWaker:
             pass  # the Tk interpreter is already shutting down
         if send_socket is not None:
             send_socket.close()
+        self._on_wake = None
 
     def _handle_readable(self) -> None:
         self._root.tk.call("read", self._channel)  # drain every pending wake byte
-        self._on_wake()
+        if self._on_wake is not None:
+            self._on_wake()

@@ -161,7 +161,10 @@ both interfaces are disabled. The initial values are:
   "default_width_pixels": 1024,
   "default_height_pixels": 768,
   "media_directories": ["./media"],
-  "reconnect_timeout_seconds": 60.0
+  "reconnect_timeout_seconds": 60.0,
+  "auth_password": "",
+  "auth_enforcing": false,
+  "auth_allowed_macs": []
 }
 ```
 
@@ -172,12 +175,50 @@ settings for that run; `--mediadir` adds directories. Command-line options
 never modify the configuration, including when it is first created. Invalid
 or unreadable configuration stops startup with an error.
 Existing configuration files keep their configured window dimensions.
+Older files without the three authentication fields use the defaults until
+authentication settings are saved. An incomplete set of authentication
+fields is rejected.
 
 Instances coordinate configuration creation and reads with an advisory lock
 on `slopstream_config.json.lock`; creation uses an atomic rename. Programs
 editing the file while slopstream runs must acquire the same sidecar lock
 before reading or writing it. The lock file must not be deleted while any
-instance is running.
+instance is running. Authentication updates also use this lock and an atomic
+rename.
+
+### Connection authentication
+
+The **auth** tab on either interface displays and changes the password and
+the **enforcing** toggle. The password defaults to empty and enforcement to
+off. When the password is empty, no password is required regardless of the
+toggle. Otherwise, when enforcement is on, a new web client must enter the
+password unless it is local or its MAC address is allowed.
+
+The tab lists MAC addresses of local interfaces with IP addresses, allowed
+MACs, and active web clients with other known MACs. Select an active MAC and
+choose **add** to allow it, or select an allowed MAC and choose **remove**.
+Active clients whose MAC cannot be determined are shown separately by IP
+address and cannot be added to the MAC list. These lists and settings update
+both interfaces. Password, enforcement, and allowed MACs are stored in the
+configuration file; the password is plaintext and visible to all authorized
+users of the auth tab. Restrict access to the data directory and config file.
+
+Neighbor MACs are only available for directly connected clients when present
+in the operating system's neighbor cache. Routed, NATed, or unresolved clients
+may have no identifiable MAC and must enter the password when enforcement is
+on. Linux uses `ip` from iproute2; Windows uses PowerShell's `Get-NetNeighbor`.
+If lookup fails, the client is treated as unknown, not as allowed. MAC
+addresses can be spoofed, so the allowlist is not strong authentication.
+
+An established browser session remains authorized when the password,
+enforcement, or allowlist changes; new sessions use the new settings. A session
+ends when its last web event stream closes or the server exits. The browser
+uses an HTTPS-only, HTTP-only session cookie; losing the connection may require
+logging in again. A new session without an event stream expires after two
+minutes. Anyone with an established session can view or change the
+authentication settings. Multiple instances merge settings changes through the
+config lock and reload them when handling requests. If the config cannot be
+read, web requests fail rather than bypass authentication.
 
 ### Saved playback state
 
