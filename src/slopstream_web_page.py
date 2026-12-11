@@ -504,7 +504,7 @@ function updateActivitySpinner() {
   const active = latest && (selectedTab === "player"
     ? latest.playlist_duration_calculating
     : busySearchTabs.has(selectedTab));
-  byId("activity_spinner").hidden = !active;
+  byId("activity_spinner").toggleAttribute("hidden", !active);
 }
 
 function setSearchBusy(tab, busy) {

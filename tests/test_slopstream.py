@@ -1919,6 +1919,54 @@ class WebUITest(TempDirTestCase):
         events.readline()  # blank line that ends the event
         return json.loads(line.removeprefix("data: "))
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web spinner behavior")
+    def test_spinner_toggles_svg_hidden_attribute(self):
+        page = slopstream_web.WEB_PAGE
+        start = page.index("function updateActivitySpinner()")
+        end = page.index("\n}", start) + len("\n}")
+        script = """
+const assert = require("node:assert/strict");
+// SVG's hidden property does not reflect its hidden attribute.
+const attributes = new Set(["hidden"]);
+const spinner = {
+  toggleAttribute(name, force) {
+    if (force) { attributes.add(name); }
+    else { attributes.delete(name); }
+  }
+};
+const byId = id => {
+  assert.equal(id, "activity_spinner");
+  return spinner;
+};
+let latest = null;
+let selectedTab = "player";
+const busySearchTabs = new Set();
+""" + page[start:end] + """
+function expectHidden(hidden) {
+  updateActivitySpinner();
+  assert.equal(attributes.has("hidden"), hidden);
+}
+expectHidden(true);
+latest = {playlist_duration_calculating: true, playlist_duration_seconds: null};
+expectHidden(false);
+for (const tab of ["playlist", "playlists", "file_browse"]) {
+  selectedTab = tab;
+  expectHidden(true);
+  busySearchTabs.add(tab);
+  expectHidden(false);
+  busySearchTabs.delete(tab);
+  expectHidden(true);
+}
+selectedTab = "player";
+expectHidden(false);
+latest.playlist_duration_calculating = false;
+expectHidden(true);
+"""
+        result = subprocess.run(
+            ["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_timeline_seek_api_validates_inputs_and_seeks_media(self):
         def request(path, data):
             return urllib.request.urlopen(urllib.request.Request(
