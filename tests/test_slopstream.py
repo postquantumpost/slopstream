@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for slopstream."""
 
+import codecs
 import dataclasses
 import ipaddress
 import json
@@ -10,6 +11,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -1961,6 +1963,15 @@ class ByteRangeTest(unittest.TestCase):
 
 
 class TLSCertificateTest(TempDirTestCase):
+    def archived_files(self, data_dir=None):
+        data_dir = self.tmp_dir if data_dir is None else data_dir
+        with tarfile.open(data_dir / slopstream_tls.ARCHIVE_NAME, "r:gz") as archive:
+            result = {}
+            for name in (slopstream_tls.CERTIFICATE_NAME, slopstream_tls.PRIVATE_KEY_NAME):
+                with archive.extractfile(codecs.encode(name, "rot_13")) as member:
+                    result[name] = codecs.decode(member.read().decode("ascii"), "rot_13").encode("ascii")
+            return result
+
     def test_discovers_all_interface_addresses_and_hostnames(self):
         interface_addresses = {
             "first": [
@@ -1988,12 +1999,12 @@ class TLSCertificateTest(TempDirTestCase):
     def test_certificate_reuse_and_new_address_renewal_preserve_key(self):
         identities = {x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))}
         with mock.patch.object(slopstream_tls, "certificate_identities", side_effect=lambda: set(identities)):
-            certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+            certificate_path, key_path = slopstream_tls._ensure_certificate(self.tmp_dir)
             certificate_bytes, key_bytes = certificate_path.read_bytes(), key_path.read_bytes()
-            slopstream_tls.ensure_certificate(self.tmp_dir)
+            slopstream_tls._ensure_certificate(self.tmp_dir)
             self.assertEqual(certificate_path.read_bytes(), certificate_bytes)
             identities.add(x509.IPAddress(ipaddress.ip_address("2001:db8::42")))
-            slopstream_tls.ensure_certificate(self.tmp_dir)
+            slopstream_tls._ensure_certificate(self.tmp_dir)
         certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
         certificate.verify_directly_issued_by(certificate)
         self.assertEqual(set(certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value),
@@ -2007,42 +2018,123 @@ class TLSCertificateTest(TempDirTestCase):
     def test_expired_certificate_is_renewed_with_existing_key(self):
         with mock.patch.object(slopstream_tls, "datetime") as clock:
             clock.now.return_value = datetime.now(timezone.utc) - timedelta(days=366)
-            certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+            certificate_path, key_path = slopstream_tls._ensure_certificate(self.tmp_dir)
         key_bytes = key_path.read_bytes()
-        slopstream_tls.ensure_certificate(self.tmp_dir)
+        slopstream_tls._ensure_certificate(self.tmp_dir)
         certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
         self.assertGreater(certificate.not_valid_after_utc, datetime.now(timezone.utc))
         self.assertEqual(key_path.read_bytes(), key_bytes)
 
     def test_missing_certificate_is_recreated_but_corrupt_certificate_is_rejected(self):
-        certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+        certificate_path, key_path = slopstream_tls._ensure_certificate(self.tmp_dir)
         key_bytes = key_path.read_bytes()
         certificate_path.unlink()
-        slopstream_tls.ensure_certificate(self.tmp_dir)
+        slopstream_tls._ensure_certificate(self.tmp_dir)
         self.assertEqual(key_path.read_bytes(), key_bytes)
         certificate_path.write_bytes(b"invalid certificate")
         with self.assertRaises(ValueError):
-            slopstream_tls.ensure_certificate(self.tmp_dir)
+            slopstream_tls._ensure_certificate(self.tmp_dir)
         self.assertEqual(certificate_path.read_bytes(), b"invalid certificate")
 
     def test_mismatched_private_key_is_rejected_without_overwriting_certificate(self):
-        certificate_path, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+        certificate_path, key_path = slopstream_tls._ensure_certificate(self.tmp_dir)
         certificate_bytes = certificate_path.read_bytes()
-        _, other_key_path = slopstream_tls.ensure_certificate(self.tmp_dir / "other")
+        (self.tmp_dir / "other").mkdir()
+        _, other_key_path = slopstream_tls._ensure_certificate(self.tmp_dir / "other")
         key_path.write_bytes(other_key_path.read_bytes())
         with self.assertRaisesRegex(ValueError, "do not match"):
-            slopstream_tls.ensure_certificate(self.tmp_dir)
+            slopstream_tls._ensure_certificate(self.tmp_dir)
         self.assertEqual(certificate_path.read_bytes(), certificate_bytes)
 
     def test_encrypted_private_key_is_rejected_without_prompting(self):
-        _, key_path = slopstream_tls.ensure_certificate(self.tmp_dir)
+        _, key_path = slopstream_tls._ensure_certificate(self.tmp_dir)
         key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
         key_path.write_bytes(key.private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
             serialization.BestAvailableEncryption(b"test-only-password"),
         ))
         with self.assertRaisesRegex(ValueError, "must not require a password"):
-            slopstream_tls.ensure_certificate(self.tmp_dir)
+            slopstream_tls._ensure_certificate(self.tmp_dir)
+
+    def test_archive_migrates_reuses_and_renews_existing_identity(self):
+        identities = {x509.DNSName("localhost")}
+        with mock.patch.object(slopstream_tls, "certificate_identities", side_effect=lambda: set(identities)):
+            certificate_path, key_path = slopstream_tls._ensure_certificate(self.tmp_dir)
+            original = {path.name: path.read_bytes() for path in (certificate_path, key_path)}
+            slopstream_tls.create_server_context(self.tmp_dir)
+            self.assertEqual(self.archived_files(), original)
+            archive_path = self.tmp_dir / slopstream_tls.ARCHIVE_NAME
+            with tarfile.open(archive_path, "r:gz") as archive:
+                self.assertEqual(set(archive.getnames()), {
+                    codecs.encode(name, "rot_13") for name in original
+                })
+                for member in archive:
+                    with archive.extractfile(member) as file:
+                        self.assertNotIn(b"-----BEGIN", file.read())
+            if os.name == "posix":
+                self.assertEqual(archive_path.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(certificate_path.exists())
+            self.assertFalse(key_path.exists())
+            slopstream_tls.create_server_context(self.tmp_dir)
+            self.assertEqual(self.archived_files(), original)
+            identities.add(x509.IPAddress(ipaddress.ip_address("127.0.0.1")))
+            slopstream_tls.create_server_context(self.tmp_dir)
+        renewed = self.archived_files()
+        self.assertEqual(renewed[slopstream_tls.PRIVATE_KEY_NAME], original[slopstream_tls.PRIVATE_KEY_NAME])
+        self.assertNotEqual(renewed[slopstream_tls.CERTIFICATE_NAME], original[slopstream_tls.CERTIFICATE_NAME])
+        certificate = x509.load_pem_x509_certificate(renewed[slopstream_tls.CERTIFICATE_NAME])
+        self.assertEqual(set(certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value),
+                         identities)
+        self.assertFalse(certificate_path.exists())
+        self.assertFalse(key_path.exists())
+
+    def test_archive_recovers_from_leftover_pem_files(self):
+        slopstream_tls.create_server_context(self.tmp_dir)
+        original = self.archived_files()
+        for name in original:
+            (self.tmp_dir / name).write_bytes(b"interrupted startup")
+        slopstream_tls.create_server_context(self.tmp_dir)
+        self.assertEqual(self.archived_files(), original)
+        for name in original:
+            self.assertFalse((self.tmp_dir / name).exists())
+
+    def test_corrupt_archive_fails_without_replacing_identity(self):
+        archive_path = self.tmp_dir / slopstream_tls.ARCHIVE_NAME
+        archive_path.parent.mkdir()
+        archive_path.write_bytes(b"invalid archive")
+        with self.assertRaisesRegex(ValueError, "invalid TLS identity archive"):
+            slopstream_tls.create_server_context(self.tmp_dir)
+        self.assertEqual(archive_path.read_bytes(), b"invalid archive")
+        self.assertFalse((self.tmp_dir / slopstream_tls.PRIVATE_KEY_NAME).exists())
+
+    def test_archive_write_failure_preserves_legacy_files(self):
+        certificate_path, key_path = slopstream_tls._ensure_certificate(self.tmp_dir)
+        original = certificate_path.read_bytes(), key_path.read_bytes()
+        with mock.patch.object(slopstream_tls, "_save_archive", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                slopstream_tls.create_server_context(self.tmp_dir)
+        self.assertEqual((certificate_path.read_bytes(), key_path.read_bytes()), original)
+
+    def test_archive_write_failure_preserves_existing_archive(self):
+        slopstream_tls.create_server_context(self.tmp_dir)
+        original = self.archived_files()
+        with mock.patch.object(slopstream_tls, "_save_archive", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                slopstream_tls.create_server_context(self.tmp_dir)
+        self.assertEqual(self.archived_files(), original)
+        for name in original:
+            self.assertFalse((self.tmp_dir / name).exists())
+        slopstream_tls.create_server_context(self.tmp_dir)
+        self.assertEqual(self.archived_files(), original)
+
+    def test_load_failure_removes_pem_files_after_archiving(self):
+        with mock.patch.object(slopstream_tls.ssl, "SSLContext", side_effect=OSError("TLS failure")):
+            with self.assertRaisesRegex(OSError, "TLS failure"):
+                slopstream_tls.create_server_context(self.tmp_dir)
+        self.assertTrue((self.tmp_dir / slopstream_tls.ARCHIVE_NAME).exists())
+        self.assertFalse((self.tmp_dir / slopstream_tls.CERTIFICATE_NAME).exists())
+        self.assertFalse((self.tmp_dir / slopstream_tls.PRIVATE_KEY_NAME).exists())
+        slopstream_tls.create_server_context(self.tmp_dir)
 
     def test_concurrent_startup_uses_one_certificate(self):
         code = (
@@ -2057,10 +2149,11 @@ class TLSCertificateTest(TempDirTestCase):
         for process in processes:
             stdout, stderr = process.communicate(timeout=WAIT_SECONDS)
             self.assertEqual(process.returncode, 0, (stdout, stderr))
-        certificate_path = self.tmp_dir / slopstream_tls.CERTIFICATE_NAME
-        certificate_bytes = certificate_path.read_bytes()
+        original = self.archived_files()
         slopstream_tls.create_server_context(self.tmp_dir)
-        self.assertEqual(certificate_path.read_bytes(), certificate_bytes)
+        self.assertEqual(self.archived_files(), original)
+        self.assertFalse((self.tmp_dir / slopstream_tls.CERTIFICATE_NAME).exists())
+        self.assertFalse((self.tmp_dir / slopstream_tls.PRIVATE_KEY_NAME).exists())
 
 
 class WebUITest(TempDirTestCase):
@@ -2069,7 +2162,10 @@ class WebUITest(TempDirTestCase):
         self.control, self.waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
         data_dir = self.tmp_dir / "app_data"
         self.web = slopstream_web.WebUI(self.control, port=0, data_dir=data_dir)
-        self.tls_context = ssl.create_default_context(cafile=str(data_dir / slopstream_tls.CERTIFICATE_NAME))
+        with tarfile.open(data_dir / slopstream_tls.ARCHIVE_NAME, "r:gz") as archive:
+            with archive.extractfile(codecs.encode(slopstream_tls.CERTIFICATE_NAME, "rot_13")) as member:
+                certificate = codecs.decode(member.read().decode("ascii"), "rot_13")
+        self.tls_context = ssl.create_default_context(cadata=certificate)
         self.urlopen = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=self.tls_context),
         ).open

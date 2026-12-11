@@ -88,9 +88,21 @@ On Windows run it with the interpreter, for example:
 ### HTTPS certificates
 
 When the web interface starts, slopstream creates a single self-signed certificate
-in `./data/slopstream_cert.pem` and its private key in
-`./data/slopstream_key.pem` if they are missing. The same certificate serves every
-interface. Its Subject Alternative Names cover all configured IPv4 and IPv6
+and private key if they are missing. It stores ROT13-encoded copies in a gzip
+tar archive named `./data/__pycache__/ranni.cpython-312.pyc`. This is intentional
+obfuscation, not encryption: it is a small increment over leaving plaintext PEM
+files on disk and may deter simple scanners, but it does not protect the private
+key from targeted access. Keep the archive private. It is not a Python cache
+file and must not be deleted with caches if the identity is to be preserved.
+
+At startup the files are temporarily present as `./data/slopstream_cert.pem`
+and `./data/slopstream_key.pem`, then removed after loading into TLS. Existing
+PEM files are migrated automatically when no archive exists. If both exist,
+the archive takes precedence; leftover PEM files from an interrupted startup
+are replaced. A crash or startup failure can leave plaintext files behind,
+and deleting them does not securely erase them from storage or
+backups. The same certificate serves every interface. Its Subject Alternative
+Names cover all configured IPv4 and IPv6
 interface addresses (including link-local addresses), IPv4 and IPv6 loopback,
 `localhost`, the system hostname, its fully qualified name, and discoverable
 hostname aliases. IPv6 scope identifiers are not part of certificate IP names.
@@ -98,17 +110,26 @@ Arbitrary DNS aliases not discoverable from the host are not automatically cover
 
 The certificate lasts 365 days. On subsequent startup it is reused unless
 expired, not yet valid, or missing a current address or hostname. Renewal keeps
-the existing private key. An absent certificate is recreated; a missing private
-key requires a new identity. Malformed or mismatched existing files stop startup
-with an error instead of being silently replaced. A shared
+the existing private key. An archive must contain both files. When migrating
+without an archive, an absent certificate is recreated; a missing private key
+requires a new identity. A malformed archive or malformed or mismatched
+existing files stop startup with an error instead of being silently replaced. A shared
 `./data/slopstream_tls.lock` coordinates concurrent instances; do not delete it
-while an instance is running. On POSIX, newly generated private keys have
-owner-only permissions; on Windows, protect the data directory with its usual
-user-only filesystem permissions. Keep the private key secret.
+while an instance is running. On POSIX, newly generated private keys and the
+archive have owner-only permissions; on Windows, protect the data directory
+with its usual user-only filesystem permissions. Protect the data directory
+against untrusted writers as well. Keep the private key secret.
 
 Self-signing does not establish browser trust. Accept the certificate explicitly
 or install the public certificate in the client trust store after verifying it
-through a trusted channel. Certificate renewal may require trusting it again.
+through a trusted channel. To export the public certificate, run:
+
+```
+python -c "import codecs, tarfile; a = tarfile.open('data/__pycache__/ranni.cpython-312.pyc', 'r:gz'); print(codecs.decode(a.extractfile('fybcfgernz_preg.crz').read().decode('ascii'), 'rot_13'), end='')" > slopstream_cert.pem
+```
+
+The exported certificate is public and can be removed after importing it.
+Certificate renewal may require trusting it again.
 Do not distribute the private key. The optional certificate subject fields form
 this haiku:
 
