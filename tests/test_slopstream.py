@@ -1940,6 +1940,18 @@ class InterfaceLossTest(TempDirTestCase):
         self.assertFalse(control._exit_event.wait(SHORT_TIMEOUT_SECONDS * 3))
         self.assertEqual(control.status().state, "paused")
 
+    def test_no_timeout_waits_for_returning_interface(self):
+        control, waiter = self.start_control(no_interface_timeout_seconds=None)
+        control.web_client_connected()
+        control.play()
+        waiter.wait_for(lambda s: s.state == "playing")
+        control.web_client_disconnected()
+        waiter.wait_for(lambda s: s.state == "paused")
+        self.assertFalse(control._exit_event.wait(SHORT_TIMEOUT_SECONDS * 3))
+        control.web_client_connected()
+        waiter.wait_for(lambda s: s.app_status == "1 web interface open")
+        self.assertFalse(control.exit_requested())
+
     def test_without_web_desktop_close_stops_and_exits(self):
         control, waiter = self.start_control(web_enabled=False)
         control.desktop_opened()
@@ -4058,6 +4070,18 @@ class MainTest(unittest.TestCase):
 
 
 class ConfigTest(TempDirTestCase):
+    def test_no_reconnect_timeout_passes_unlimited_wait_to_control(self):
+        with mock.patch.object(slopstream, "DATA_DIR", self.tmp_dir / "data"), \
+             mock.patch.object(slopstream, "ControlCenter") as center, \
+             mock.patch.object(slopstream, "WebUI"), \
+             mock.patch.object(slopstream.signal, "signal"):
+            self.assertEqual(slopstream.main(["--no-gui", "--no-reconnect-timeout"]), 0)
+            self.assertIsNone(center.call_args.kwargs["no_interface_timeout_seconds"])
+
+    def test_reconnect_timeout_options_are_mutually_exclusive(self):
+        with self.assertRaises(SystemExit):
+            slopstream.parse_args(["--reconnect-timeout", "5", "--no-reconnect-timeout"])
+
     def test_invalid_tls_identity_stops_startup_cleanly(self):
         with mock.patch.object(slopstream, "DATA_DIR", self.tmp_dir / "data"), \
              mock.patch.object(slopstream, "ControlCenter") as center, \

@@ -17,5 +17,6 @@ set -v
 
 "${use_python}" ./slopstream.py --help
 #"${use_python}" ./slopstream.py --no-web &
-"${use_python}" ./slopstream.py &
+#"${use_python}" ./slopstream.py &
 #"${use_python}" ./slopstream.py --no-gui &
+"${use_python}" ./slopstream.py --no-reconnect-timeout &

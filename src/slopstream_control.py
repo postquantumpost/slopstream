@@ -38,8 +38,9 @@ class ControlCenter:
 
     The control center also tracks which interfaces are open. When the last one
     closes it pauses playing media and, unless an interface returns within
-    no_interface_timeout_seconds, stops and asks the application to exit. Without
-    a web interface nothing can return, so it stops and exits at once.
+    no_interface_timeout_seconds, stops and asks the application to exit. A
+    timeout of None waits indefinitely. Without a web interface nothing can
+    return, so it stops and exits at once.
 
     It also composes the application-wide status line: the open interfaces, the
     latest report() message, and the reason for exiting once that begins.
@@ -49,7 +50,7 @@ class ControlCenter:
         self,
         player_factory: PlayerFactory,
         web_enabled: bool = True,
-        no_interface_timeout_seconds: float = NO_INTERFACE_TIMEOUT_SECONDS,
+        no_interface_timeout_seconds: float | None = NO_INTERFACE_TIMEOUT_SECONDS,
         playlist_store: PlaylistStore | None = None,
         state_store: StateStore | None = None,
     ) -> None:
@@ -1103,6 +1104,10 @@ class ControlCenter:
             self._begin_exit("the desktop closed and there is no web interface")
             return
         self._player.pause()
+        if self._no_interface_timeout_seconds is None:
+            self._no_interface_deadline_monotonic_seconds = None
+            log.info("Every interface closed; pausing. Waiting for one to return.")
+            return
         self._no_interface_deadline_monotonic_seconds = time.monotonic() + self._no_interface_timeout_seconds
         log.info(
             "Every interface closed; pausing. Exiting in %g seconds unless one returns.",

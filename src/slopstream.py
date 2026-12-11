@@ -88,9 +88,14 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         metavar="WIDTHxHEIGHT",
         help=f"desktop interface size in pixels (config default {DEFAULT_WIDTH_PIXELS}x{DEFAULT_HEIGHT_PIXELS})",
     )
-    parser.add_argument(
+    reconnect_timeout_group = parser.add_mutually_exclusive_group()
+    reconnect_timeout_group.add_argument(
         "--reconnect-timeout", type=parse_timeout, metavar="SECONDS",
         help="seconds to wait for an interface to reconnect (config default 60)",
+    )
+    reconnect_timeout_group.add_argument(
+        "--no-reconnect-timeout", action="store_true",
+        help="wait indefinitely for an interface to reconnect",
     )
     parser.add_argument(
         "--no-gui", action="store_true",
@@ -126,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     width_pixels, height_pixels = args.size or (config.default_width_pixels, config.default_height_pixels)
     port = args.port if args.port is not None else config.default_port
-    timeout_seconds = (
+    timeout_seconds = None if args.no_reconnect_timeout else (
         args.reconnect_timeout if args.reconnect_timeout is not None else config.reconnect_timeout_seconds
     )
     configured_dirs = [name for name in config.media_directories if Path(name) != DEFAULT_MEDIA_DIR]

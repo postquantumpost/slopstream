@@ -62,7 +62,7 @@ Windows notes:
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS] [--no-gui] [--no-web]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web]
 ```
 
 On Windows run it with the interpreter, for example:
@@ -86,8 +86,9 @@ packages that were not present in the original environment.
 - When every interface is closed (desktop window closed and no browser
   connected), playing media pauses; stopped or paused media stays as it is. If
   no interface returns within one minute by default, the player stops and slopstream
-  exits. With `--no-web` nothing can return, so closing the desktop window
-  stops the player and exits at once.
+  exits. `--no-reconnect-timeout` waits indefinitely for an interface to
+  return. With `--no-web` nothing can return, so closing the desktop window
+  stops the player and exits at once regardless of the timeout setting.
 
 ### HTTPS certificates
 
@@ -175,9 +176,10 @@ both interfaces are disabled. The initial values are:
 Relative media paths are relative to the current working directory. `./media`
 is always searched first if present, even if omitted from `media_directories`.
 `--port`, `--size`, and `--reconnect-timeout` override the corresponding
-settings for that run; `--mediadir` adds directories. Command-line options
-never modify the configuration, including when it is first created. Invalid
-or unreadable configuration stops startup with an error.
+settings for that run; `--no-reconnect-timeout` overrides the configured
+reconnect timeout with an unlimited wait; `--mediadir` adds directories.
+Command-line options never modify the configuration, including when it is
+first created. Invalid or unreadable configuration stops startup with an error.
 Existing configuration files keep their configured window dimensions.
 Older files without the three authentication fields use the defaults until
 authentication settings are saved. An incomplete set of authentication
