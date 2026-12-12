@@ -19,6 +19,7 @@ from typing import IO, Callable
 # Windows has no SIGSTOP/SIGCONT; a paused player process is stopped and
 # restarted at the clock position on resume instead.
 PROCESS_SUSPEND_SUPPORTED = False
+NO_CONSOLE_WINDOW = subprocess.CREATE_NO_WINDOW
 
 _LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
 
@@ -56,7 +57,7 @@ def neighbor_mac(address: str) -> str | None:
     )
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True, text=True, check=True, timeout=5,
+        capture_output=True, text=True, check=True, timeout=5, creationflags=NO_CONSOLE_WINDOW,
     )
     matches = {line.strip().replace("-", ":").lower() for line in result.stdout.splitlines() if line.strip()}
     return matches.pop() if len(matches) == 1 else None

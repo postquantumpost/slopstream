@@ -45,6 +45,7 @@ mechanism is `src/utils_os.py`, which selects `src/utils_linux.py` or
 | --- | --- | --- |
 | Configuration and playlist file locks | POSIX `fcntl.flock` | `LockFileEx` (blocking, through ctypes) |
 | Pausing the desktop `ffplay` process | frozen in place with `SIGSTOP`, resumed with `SIGCONT` | stopped, then restarted from the clock position on resume (a short gap while ffplay restarts) |
+| External tool consoles | normal subprocess behavior | `ffprobe`, `ffplay`, and neighbor lookup run without console windows; video still opens its playback window |
 | Waking the Tk event loop from other threads | a pipe watched with `createfilehandler` | a loopback socket pair watched with Tcl `fileevent` (`createfilehandler` does not exist in Windows Tk) |
 | Signals waking the Tk event loop | signals write to the wake pipe | signals write to the wake socket |
 | Desktop system volume | `pactl` subprocess, `pactl subscribe` for change events | Core Audio through `pycaw`, `IAudioEndpointVolumeCallback` for change events |

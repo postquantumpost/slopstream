@@ -22,7 +22,7 @@ from slopstream_common import (
     log,
 )
 from slopstream_media import VIDEO_EXTENSIONS
-from utils_os import PROCESS_SUSPEND_SUPPORTED, resume_process, suspend_process
+from utils_os import NO_CONSOLE_WINDOW, PROCESS_SUSPEND_SUPPORTED, resume_process, suspend_process
 
 STOP_TIMEOUT_SECONDS = 2.0  # seconds to wait for a player process to exit after terminate()
 PROBE_TIMEOUT_SECONDS = 10.0  # seconds to wait for ffprobe to report a media duration
@@ -36,7 +36,8 @@ def probe_duration_seconds(path: Path, probe_executable: str = "ffprobe") -> flo
     ]
     try:
         result = subprocess.run(
-            command, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_SECONDS, check=False
+            command, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_SECONDS, check=False,
+            creationflags=NO_CONSOLE_WINDOW,
         )
         return float(result.stdout.decode("utf-8", errors="replace").strip())
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -260,7 +261,8 @@ class MediaBackend(MediaPlayerInterface):
         command += self.player_arguments(self._path) + ["--", str(self._path)]
         try:
             process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                creationflags=NO_CONSOLE_WINDOW,
             )
         except FileNotFoundError:
             return f"The speakers wait / {self.player_executable} not found on PATH / install FFmpeg, friend"

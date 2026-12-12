@@ -6,6 +6,7 @@ re-exports a single portable interface:
 
     lock_file / unlock_file      exclusive interprocess file locks
     PROCESS_SUSPEND_SUPPORTED    whether a player process can be frozen in place
+    NO_CONSOLE_WINDOW            subprocess creation flag for background tools
     suspend_process / resume_process
     TkWaker                      wakes the Tk event loop from any thread
 """
@@ -23,6 +24,7 @@ else:
     import utils_linux as _platform
 
 PROCESS_SUSPEND_SUPPORTED = _platform.PROCESS_SUSPEND_SUPPORTED
+NO_CONSOLE_WINDOW = _platform.NO_CONSOLE_WINDOW
 neighbor_mac = _platform.neighbor_mac
 lock_file = _platform.lock_file
 unlock_file = _platform.unlock_file

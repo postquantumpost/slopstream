@@ -16,6 +16,7 @@ from typing import IO, Callable
 
 # SIGSTOP freezes a player process in place, so pause does not need a restart.
 PROCESS_SUSPEND_SUPPORTED = True
+NO_CONSOLE_WINDOW = 0
 
 
 def neighbor_mac(address: str) -> str | None:

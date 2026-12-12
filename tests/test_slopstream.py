@@ -50,6 +50,7 @@ import slopstream_version  # noqa: E402
 import slopstream_volume  # noqa: E402
 import slopstream_volume_linux  # noqa: E402
 import slopstream_web  # noqa: E402
+import utils_os  # noqa: E402
 
 WAIT_SECONDS = 5.0  # seconds to wait for a status change before failing
 SHORT_TIMEOUT_SECONDS = 0.3  # seconds; stands in for the one minute no-interface timeout
@@ -128,6 +129,45 @@ class TempDirTestCase(unittest.TestCase):
         control.open_media(self.media)
         waiter.wait_for(lambda s: s.state == slopstream_common.STATE_STOPPED and s.media_name == "My Song")
         return control, waiter
+
+
+class ToolWindowTest(unittest.TestCase):
+    def test_probe_runs_without_console_window(self):
+        result = subprocess.CompletedProcess([], 0, stdout=b"12.5\n", stderr=b"")
+        with mock.patch.object(slopstream_backend.subprocess, "run", return_value=result) as run:
+            self.assertEqual(slopstream_backend.probe_duration_seconds(Path("sample.mp3")), 12.5)
+        self.assertEqual(run.call_args.kwargs["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def test_audio_and_video_players_run_without_console_window(self):
+        events = slopstream_backend.BackendEvents(report=mock.Mock(), post=mock.Mock())
+        for backend_class in (slopstream_backend.AudioBackend, slopstream_backend.VideoBackend):
+            with self.subTest(backend=backend_class.__name__), \
+                    mock.patch.object(slopstream_backend.subprocess, "Popen") as popen, \
+                    mock.patch.object(slopstream_backend.threading, "Thread"):
+                backend = backend_class(events, 640, 480)
+                backend._path = Path("sample.mp4")
+                self.assertEqual(backend._start_desktop(), "")
+                self.assertEqual(popen.call_args.kwargs["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if backend_class is slopstream_backend.VideoBackend:
+                    self.assertNotIn("-nodisp", popen.call_args.args[0])
+
+    @unittest.skipUnless(os.name == "nt", "Windows neighbor lookup")
+    def test_windows_neighbor_lookup_runs_without_console_window(self):
+        import utils_windows
+
+        result = subprocess.CompletedProcess([], 0, stdout="02-11-22-33-44-55\n", stderr="")
+        with mock.patch.object(utils_windows.subprocess, "run", return_value=result) as run:
+            self.assertEqual(utils_windows.neighbor_mac("192.0.2.1"), "02:11:22:33:44:55")
+        self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    @unittest.skipUnless(os.name == "nt", "Windows console detection")
+    def test_windows_child_has_no_console(self):
+        result = subprocess.run(
+            [sys.executable, "-c", "import ctypes; print(bool(ctypes.windll.kernel32.GetConsoleWindow()))"],
+            capture_output=True, text=True, check=True, timeout=WAIT_SECONDS,
+            creationflags=utils_os.NO_CONSOLE_WINDOW,
+        )
+        self.assertEqual(result.stdout.strip(), "False")
 
 
 class MediaDiscoveryTest(TempDirTestCase):
