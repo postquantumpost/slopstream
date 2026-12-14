@@ -63,7 +63,7 @@ Windows notes:
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--no-http] [--no-https]
 ```
 
 On Windows run it with the interpreter, for example:
@@ -79,17 +79,24 @@ packages that were not present in the original environment.
 - Media directories: `./media/` if present, followed by configured directories
   and every `--mediadir DIR` (may be repeated). Duplicate paths are skipped.
   The first media file of the first media directory is opened stopped.
-- Web interface: `https://<host>:61616/` on all network interfaces (`--port` to change).
-  Plain HTTP is not served and does not redirect. The web interface displays and
-  copies the address used to open it; the desktop displays a default network address.
+- Web interface: `https://<host>:61616/` and `http://<host>:61617/` on all
+  network interfaces. `--port` changes the HTTPS base port; HTTP uses the next
+  port. `--no-http` or `--no-https` disables that service, and disabling both
+  is equivalent to `--no-web`. With HTTP enabled, the base port must be below
+  65535. Port 0 selects an ephemeral HTTPS port and the next port for HTTP; if
+  only HTTP is enabled, port 0 selects an ephemeral HTTP port. The web interface
+  displays and copies the address used to open it; the desktop displays a
+  default network address, preferring HTTPS when available.
+  HTTP is unencrypted: passwords, session cookies, media, and other data can be
+  observed or modified on the network. Use `--no-http` on untrusted networks.
 - Desktop interface: 1024x768 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
-  `--no-web` runs desktop only, and both together just exit.
+  `--no-web` runs desktop only, and disabling both interfaces just exits.
 - When every interface is closed (desktop window closed and no browser
   connected), playing media pauses; stopped or paused media stays as it is. If
   no interface returns within one minute by default, the player stops and slopstream
   exits. `--no-reconnect-timeout` waits indefinitely for an interface to
-  return. With `--no-web` nothing can return, so closing the desktop window
+  return. With the web disabled nothing can return, so closing the desktop window
   stops the player and exits at once regardless of the timeout setting.
 
 ### HTTPS certificates
@@ -221,8 +228,9 @@ addresses can be spoofed, so the allowlist is not strong authentication.
 An established browser session remains authorized when the password,
 enforcement, or allowlist changes; new sessions use the new settings. A session
 ends when its last web event stream closes or the server exits. The browser
-uses an HTTPS-only, HTTP-only session cookie; losing the connection may require
-logging in again. A new session without an event stream expires after two
+uses separate HTTP-only session cookies for HTTP and HTTPS; the HTTPS cookie is
+also marked Secure. HTTP cookies and passwords travel unencrypted. Losing the
+connection may require logging in again. A new session without an event stream expires after two
 minutes. Anyone with an established session can view or change the
 authentication settings. Multiple instances merge settings changes through the
 config lock and reload them when handling requests. If the config cannot be
@@ -395,10 +403,12 @@ closing them, while still holding the directory lock. The shared `playlists.lock
 remains in place. Other programs accessing playlists must use the same locking
 order.
 
-The web server has no authentication and listens on all network interfaces.
-Anyone able to access it can browse directories readable by the slopstream
-process and open media files, including files outside the media directories.
-Use `--no-web` or network access controls on untrusted networks.
+The web services listen on all network interfaces. Authentication enforcement
+is off by default. Anyone authorized to access the web interface can browse
+directories readable by the slopstream process and open media files, including
+files outside the media directories. HTTP provides no confidentiality or
+protection against modification even when authentication is enabled. Use
+`--no-http`, `--no-web`, or network access controls as appropriate.
 
 The image fills the space left in the panel, shrinking with the window and
 never growing past its own size. The application status line shows which
@@ -409,10 +419,11 @@ while playlist durations or the active tab's search are being calculated.
 Both interfaces use dark mode: blue text on a black background, with the
 shared colors in `COLORS` in `src/slopstream_common.py`.
 
-- The **web address** uses one of this computer's external IP addresses (IPv4
-  if there is one, otherwise IPv6), so it can be copied to another machine on
-  the network. Clicking it opens a new web interface in a browser tab;
-  existing ones stay as they are. With `--no-web` no address is shown.
+- The desktop **web address** uses one of this computer's external IP addresses
+  (IPv4 if there is one, otherwise IPv6); the web interface uses the address
+  and protocol used to open it. Clicking it opens a new web interface in a
+  browser tab; existing ones stay as they are. When web services are disabled,
+  no address is shown.
 - **copy** puts the web address on every clipboard. The desktop fills all
   three X11 selections (CLIPBOARD, PRIMARY, SECONDARY), or the one system
   clipboard elsewhere. A browser fills what a web page may reach: its
@@ -469,7 +480,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 
 ## Design
 
-Four main threads: `DesktopUI` (main thread), `WebUI`, `ControlCenter`
+The main threads are `DesktopUI` (main thread), one `WebUI` per enabled
+protocol, `ControlCenter`
 (command and control) and `MediaPlayer`. Commands flow
 UI -> `ControlCenter` -> `MediaPlayer` -> media type backend (`AudioBackend`,
 `VideoBackend`), all implementing `MediaPlayerInterface`. Status flows back up
@@ -499,7 +511,7 @@ application. The source is in `src/`, one module per thread or job:
 | `slopstream_volume_linux.py` | PulseAudio (`pactl`) volume control |
 | `slopstream_volume_windows.py` | Core Audio (`pycaw`) volume control |
 | `slopstream_tls.py` | one self-signed multi-address certificate and HTTPS context |
-| `slopstream_web.py` | `WebUI` thread: HTTPS server, event streams, media, web address |
+| `slopstream_web.py` | HTTP and HTTPS servers, event streams, media, web address |
 | `slopstream_web_page.py` | the web page (HTML, CSS, JavaScript) |
 | `utils_os.py` | OS detection, selects the platform helper module below |
 | `utils_linux.py` | Linux file locks, process pause, Tk wake pipe |
@@ -576,11 +588,12 @@ must be created and run on the main thread. `run()` shows the window until it
 closes (quit, window close, or exit); `request_quit()` closes it from any
 thread.
 
-**`WebUI(control, port, *, data_dir=DATA_DIR)`** (`slopstream_web`) serves the web
-interface over HTTPS on all network interfaces, using the identity stored in
-`data_dir`. `start()` begins serving, `shutdown()` closes every browser event
-stream and stops, `port` is the port in use and `url` is the address shown on
-every interface.
+**`WebUI(control, port, *, data_dir=DATA_DIR, http_enabled=True, https_enabled=True)`**
+(`slopstream_web`) serves the web interface on all network interfaces. HTTPS
+uses the identity stored in `data_dir`; HTTP uses the next port. `start()`
+begins serving and `shutdown()` closes every browser event stream and stops.
+`urls` lists enabled addresses; `url` and `port` refer to HTTPS when enabled,
+otherwise HTTP. The desktop uses `url`, while browsers use their own origin.
 
 ## Version and packaging
 

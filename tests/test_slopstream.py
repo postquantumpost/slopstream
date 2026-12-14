@@ -2193,6 +2193,39 @@ class AuthWebTest(TempDirTestCase):
             self.request("/api/play", b"", headers={"Origin": "https://evil.example"})
         self.assertEqual(error.exception.code, 403)
 
+    def test_http_and_https_sessions_and_origins_are_independent(self):
+        http_url = f"http://127.0.0.1:{self.web.port + 1}"
+        with self.request("/api/login", b"password=secret") as response:
+            self.assertEqual(response.status, 200)
+        http_login = urllib.request.Request(http_url + "/api/login", data=b"password=secret")
+        with self.opener.open(http_login, timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 200)
+        jar = next(handler.cookiejar for handler in self.opener.handlers
+                   if isinstance(handler, urllib.request.HTTPCookieProcessor))
+        cookies = {cookie.name: cookie for cookie in jar}
+        self.assertTrue(cookies[slopstream_web.AUTH_COOKIE_NAME].secure)
+        self.assertFalse(cookies[slopstream_web.HTTP_AUTH_COOKIE_NAME].secure)
+        for base_url in (self.base_url, http_url):
+            with self.opener.open(base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 200)
+            request = urllib.request.Request(
+                base_url + "/api/play", data=b"", headers={"Origin": base_url},
+            )
+            with self.opener.open(request, timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+        wrong_origin = urllib.request.Request(
+            http_url + "/api/play", data=b"", headers={"Origin": f"https://127.0.0.1:{self.web.port + 1}"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.opener.open(wrong_origin, timeout=WAIT_SECONDS)
+        self.assertEqual(error.exception.code, 403)
+        wrong_origin = urllib.request.Request(
+            self.base_url + "/api/play", data=b"", headers={"Origin": f"http://127.0.0.1:{self.web.port}"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.opener.open(wrong_origin, timeout=WAIT_SECONDS)
+        self.assertEqual(error.exception.code, 403)
+
     def test_existing_session_remains_authorized_and_new_connection_is_challenged(self):
         self.auth.update(enforcing=False)
         with self.request("/") as response:
@@ -2530,6 +2563,18 @@ class WebUITest(TempDirTestCase):
             except ConnectionResetError:
                 reply = b""
             self.assertFalse(reply.startswith(b"HTTP/"))
+
+    def test_http_service_shares_status_with_https(self):
+        http_url = f"http://127.0.0.1:{self.web.port + 1}"
+        with urllib.request.urlopen(http_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            self.assertEqual(json.load(response)["web_url"], self.web.url)
+        with urllib.request.urlopen(http_url + "/api/events", timeout=WAIT_SECONDS) as events:
+            self.assertEqual(self.read_event(events)["state"], "stopped")
+            request = urllib.request.Request(self.base_url + "/api/play", method="POST")
+            with self.urlopen(request, timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+            while self.read_event(events)["state"] != "playing":
+                pass
 
     @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web spinner behavior")
     def test_spinner_toggles_svg_hidden_attribute(self):
@@ -4109,7 +4154,7 @@ function renderUrl(s) {
 """ + page[copy_start:copy_end] + """
 const status = {web_url: "https://192.0.2.1:61616/", button_labels: {copy_url: "copy"}};
 for (const origin of ["https://192.0.2.2:61616", "https://[2001:db8::2]:61616",
-                      "https://localhost:61616"]) {
+                      "https://localhost:61616", "http://192.0.2.2:61617"]) {
   window.location.origin = origin;
   renderUrl(status);
   assert.equal(nodes.web_url.href, origin + "/");
@@ -4130,6 +4175,7 @@ assert.equal(nodes.copy_url.hidden, true);
     def test_format(self):
         self.assertEqual(slopstream_web.make_web_url("192.168.1.5", 61616), "https://192.168.1.5:61616/")
         self.assertEqual(slopstream_web.make_web_url("2001:db8::5", 61616), "https://[2001:db8::5]:61616/")
+        self.assertEqual(slopstream_web.make_web_url("2001:db8::5", 61617, "http"), "http://[2001:db8::5]:61617/")
 
     def test_prefers_external_ipv4_then_ipv6(self):
         probed = {socket.AF_INET: "127.0.0.1", socket.AF_INET6: "2001:db8::5"}  # no external IPv4
@@ -4163,8 +4209,72 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(slopstream.main(["--no-gui", "--no-web"]), 0)
                 self.assertTrue((Path(directory) / "data" / slopstream_config.CONFIG_NAME).is_file())
 
+    def test_disabling_both_protocols_is_equivalent_to_no_web(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
+            with mock.patch.object(slopstream, "DATA_DIR", Path(directory) / "data"), \
+                 mock.patch.object(slopstream, "WebUI") as web:
+                self.assertEqual(slopstream.main(["--no-gui", "--no-http", "--no-https"]), 0)
+                web.assert_not_called()
+
+
+class WebProtocolsTest(TempDirTestCase):
+    def test_http_only_uses_base_port_plus_one(self):
+        server = mock.Mock()
+        server.server_address = ("0.0.0.0", 61617)
+        server._tls_context = None
+        with mock.patch.object(slopstream_web, "_WebServer", return_value=server) as server_class:
+            web = slopstream_web.WebUI(mock.Mock(), port=61616, https_enabled=False)
+        self.assertEqual(server_class.call_count, 1)
+        self.assertEqual(server_class.call_args.args[0][1], 61617)
+        self.assertEqual(web.port, 61617)
+        self.assertTrue(web.url.startswith("http://"))
+
+    def test_http_only_does_not_create_tls_identity(self):
+        control, _ = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        data_dir = self.tmp_dir / "http_only"
+        with mock.patch.object(slopstream_web, "create_server_context") as create_context:
+            web = slopstream_web.WebUI(control, port=0, data_dir=data_dir, https_enabled=False)
+        create_context.assert_not_called()
+        web.start()
+        self.addCleanup(web.shutdown)
+        self.assertTrue(web.url.startswith("http://"))
+        with urllib.request.urlopen(f"http://127.0.0.1:{web.port}/api/status", timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 200)
+
+    def test_https_only_does_not_create_http_listener(self):
+        control, _ = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
+        web = slopstream_web.WebUI(control, port=0, data_dir=self.tmp_dir / "tls", http_enabled=False)
+        web.start()
+        self.addCleanup(web.shutdown)
+        self.assertEqual(len(web.urls), 1)
+        self.assertTrue(web.url.startswith("https://"))
+
+    def test_http_requires_valid_next_port_and_cleans_up_failed_bind(self):
+        with self.assertRaisesRegex(ValueError, "below 65535"):
+            slopstream_web.WebUI(mock.Mock(), port=65535)
+        first_server = mock.Mock()
+        with mock.patch.object(slopstream_web, "create_server_context"), \
+             mock.patch.object(slopstream_web, "_WebServer", side_effect=[first_server, OSError("port in use")]):
+            with self.assertRaisesRegex(OSError, "port in use"):
+                slopstream_web.WebUI(mock.Mock(), port=61616)
+        first_server.server_close.assert_called_once_with()
+
 
 class ConfigTest(TempDirTestCase):
+    def test_protocol_options_are_passed_to_web_service(self):
+        data_dir = self.tmp_dir / "data"
+        with mock.patch.object(slopstream, "DATA_DIR", data_dir), \
+             mock.patch.object(slopstream, "ControlCenter"), \
+             mock.patch.object(slopstream, "WebUI") as web, \
+             mock.patch.object(slopstream.signal, "signal"):
+            for options, http_enabled, https_enabled in (
+                ([], True, True), (["--no-http"], False, True), (["--no-https"], True, False),
+            ):
+                with self.subTest(options=options):
+                    self.assertEqual(slopstream.main(["--no-gui", *options]), 0)
+                    self.assertEqual(web.call_args.kwargs["http_enabled"], http_enabled)
+                    self.assertEqual(web.call_args.kwargs["https_enabled"], https_enabled)
+
     def test_no_reconnect_timeout_passes_unlimited_wait_to_control(self):
         with mock.patch.object(slopstream, "DATA_DIR", self.tmp_dir / "data"), \
              mock.patch.object(slopstream, "ControlCenter") as center, \

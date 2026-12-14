@@ -1,4 +1,4 @@
-"""The WebUI thread: HTTPS server, status event streams and media for browsers."""
+"""HTTP and HTTPS servers, status event streams and media for browsers."""
 
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ CLOSE_TIMEOUT_SECONDS = 2.0  # seconds to wait for event streams to deliver thei
 CREATE_PLAYLIST_TIMEOUT_SECONDS = 30.0  # seconds to wait for a playlist creation result
 TLS_HANDSHAKE_TIMEOUT_SECONDS = 5.0  # seconds allowed for a new client's TLS handshake
 AUTH_COOKIE_NAME = "slopstream_session"
+HTTP_AUTH_COOKIE_NAME = "slopstream_session_http"
 LOGIN_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>slopstream</title>
 <style>body {{ background:#000; color:#4da6ff; font-family:sans-serif; padding:1em; }}
@@ -138,7 +139,7 @@ class _EventClient:
 class _WebServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple, handler: type, family: int, context: ssl.SSLContext) -> None:
+    def __init__(self, address: tuple, handler: type, family: int, context: ssl.SSLContext | None) -> None:
         self.address_family = family
         self._tls_context = context
         super().__init__(address, handler)
@@ -149,6 +150,9 @@ class _WebServer(ThreadingHTTPServer):
         super().server_bind()
 
     def process_request_thread(self, request: socket.socket, client_address: tuple) -> None:
+        if self._tls_context is None:
+            super().process_request_thread(request, client_address)
+            return
         try:
             request.settimeout(TLS_HANDSHAKE_TIMEOUT_SECONDS)
             secured_request = self._tls_context.wrap_socket(request, server_side=True)
@@ -196,15 +200,15 @@ def external_ip_address(families: tuple[int, ...] = (socket.AF_INET, socket.AF_I
     return "127.0.0.1"
 
 
-def make_web_url(address: str, port: int) -> str:
+def make_web_url(address: str, port: int, scheme: str = "https") -> str:
     host = f"[{address}]" if ":" in address else address
-    return f"https://{host}:{port}/"
+    return f"{scheme}://{host}:{port}/"
 
 
 class WebUI:
     """Web interface served on every network interface.
 
-    The serving thread accepts connections; each request runs on its own thread.
+    Each serving thread accepts connections; each request runs on its own thread.
     Status changes are pushed to browsers with Server-Sent Events. Each open event
     stream is one active web interface. Browsers play the current media themselves
     from /media/<media id>/<file name>, following the player clock.
@@ -213,7 +217,12 @@ class WebUI:
     def __init__(
         self, control: ControlCenter, port: int = DEFAULT_PORT, browser: FileBrowser | None = None,
         *, data_dir: Path = DATA_DIR, auth: AuthManager | None = None,
+        http_enabled: bool = True, https_enabled: bool = True,
     ) -> None:
+        if not http_enabled and not https_enabled:
+            raise ValueError("at least one web protocol must be enabled")
+        if http_enabled and port == 65535:
+            raise ValueError("HTTP needs a base port below 65535")
         self._control = control
         self._auth = auth
         self._browser = browser if browser is not None else FileBrowser([])
@@ -222,26 +231,47 @@ class WebUI:
         self._clients: set[_EventClient] = set()
         self._closing = False
         handler = self._make_handler()
-        context = create_server_context(data_dir)
+        context = create_server_context(data_dir) if https_enabled else None
         if socket.has_dualstack_ipv6():
-            self._server = _WebServer(("::", port), handler, socket.AF_INET6, context)
+            bind_host, family = "::", socket.AF_INET6
             families = (socket.AF_INET, socket.AF_INET6)
         else:
-            self._server = _WebServer(("0.0.0.0", port), handler, socket.AF_INET, context)
+            bind_host, family = "0.0.0.0", socket.AF_INET
             families = (socket.AF_INET,)
-        self.url = make_web_url(external_ip_address(families), self.port)
-        self._thread = threading.Thread(target=self._server.serve_forever, name="WebUI")
+        address = external_ip_address(families)
+        self._servers: list[_WebServer] = []
+        self.urls: list[str] = []
+        try:
+            if https_enabled:
+                self._servers.append(_WebServer((bind_host, port), handler, family, context))
+            if http_enabled:
+                base_port = self._servers[0].server_address[1] if port == 0 and https_enabled else port
+                if base_port == 65535:
+                    raise ValueError("HTTP needs a base port below 65535")
+                http_port = base_port + 1 if base_port else 0
+                self._servers.append(_WebServer((bind_host, http_port), handler, family, None))
+        except (OSError, ValueError):
+            for server in self._servers:
+                server.server_close()
+            raise
+        for server in self._servers:
+            scheme = "https" if server._tls_context is not None else "http"
+            self.urls.append(make_web_url(address, server.server_address[1], scheme))
+        self.url = self.urls[0]
+        self._threads = [threading.Thread(target=server.serve_forever, name=f"WebUI-{index}")
+                         for index, server in enumerate(self._servers)]
 
     @property
     def port(self) -> int:
-        return self._server.server_address[1]
+        return self._servers[0].server_address[1]
 
     def start(self) -> None:
         self._control.set_web_url(self.url)
         self._control.add_listener(self._on_status)
         if self._auth is not None:
             self._auth.add_listener(self._on_auth)
-        self._thread.start()
+        for thread in self._threads:
+            thread.start()
 
     def shutdown(self) -> None:
         """Close every browser event stream, then stop serving."""
@@ -255,9 +285,12 @@ class WebUI:
             # Let each stream deliver its close event before the process exits.
             if not self._clients_changed.wait_for(lambda: not self._clients, CLOSE_TIMEOUT_SECONDS):
                 log.warning("%d web event streams did not close in time", len(self._clients))
-        self._server.shutdown()
-        self._thread.join()
-        self._server.server_close()
+        for server in self._servers:
+            server.shutdown()
+        for thread in self._threads:
+            thread.join()
+        for server in self._servers:
+            server.server_close()
 
     def _on_status(self, status: PlayerStatus) -> None:
         payload = json.dumps(self._status_dict(status))
@@ -306,13 +339,22 @@ class WebUI:
             def log_message(self, format: str, *args) -> None:
                 log.debug("web %s: " + format, self.address_string(), *args)
 
+            def _cookie_name(self) -> str:
+                return AUTH_COOKIE_NAME if isinstance(self.connection, ssl.SSLSocket) else HTTP_AUTH_COOKIE_NAME
+
+            def _set_session_cookie(self, token: str) -> None:
+                secure = "; Secure" if isinstance(self.connection, ssl.SSLSocket) else ""
+                self.send_header(
+                    "Set-Cookie", f"{self._cookie_name()}={token}; Path=/{secure}; HttpOnly; SameSite=Strict",
+                )
+
             def _send(self, code: int, content_type: str, body: bytes, token: str | None = None) -> None:
                 self.send_response(code)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
                 if token:
-                    self.send_header("Set-Cookie", f"{AUTH_COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict")
+                    self._set_session_cookie(token)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -326,7 +368,8 @@ class WebUI:
                     cookie.load(self.headers.get("Cookie", ""))
                 except CookieError:
                     cookie = SimpleCookie()
-                token = cookie[AUTH_COOKIE_NAME].value if AUTH_COOKIE_NAME in cookie else None
+                cookie_name = self._cookie_name()
+                token = cookie[cookie_name].value if cookie_name in cookie else None
                 identity = web._auth.identity(self.client_address[0])
                 if not web._auth.has_session(identity[0], token):
                     token = None
@@ -336,7 +379,8 @@ class WebUI:
                 origin = self.headers.get("Origin")
                 if origin:
                     parsed = urllib.parse.urlsplit(origin)
-                    return parsed.scheme == "https" and parsed.netloc.lower() == self.headers.get("Host", "").lower()
+                    scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
+                    return parsed.scheme == scheme and parsed.netloc.lower() == self.headers.get("Host", "").lower()
                 return self.headers.get("Sec-Fetch-Site", "").lower() not in ("cross-site", "same-site")
 
             def do_GET(self) -> None:
@@ -458,7 +502,7 @@ class WebUI:
                     self.send_header("Location", "/")
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", "0")
-                    self.send_header("Set-Cookie", f"{AUTH_COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; SameSite=Strict")
+                    self._set_session_cookie(token)
                     self.end_headers()
                     return
                 if self.path == "/api/auth" and web._auth is not None:

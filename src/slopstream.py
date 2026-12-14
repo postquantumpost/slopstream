@@ -3,7 +3,7 @@
 
 Thread layout, one module each:
     1. DesktopUI      (slopstream_desktop) - local Tk desktop interface, on the main thread.
-    2. WebUI          (slopstream_web)     - HTTPS server for the web interface (all network interfaces).
+    2. WebUI          (slopstream_web)     - HTTP/HTTPS servers for the web interface (all network interfaces).
     3. ControlCenter  (slopstream_control) - command and control; every user interface action is a method.
     4. MediaPlayer    (slopstream_player)  - generic media player; delegates to a media type
                                              specific backend (slopstream_backend).
@@ -81,7 +81,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--port", type=parse_port,
-        help=f"HTTPS web interface TCP port (config default {DEFAULT_PORT})",
+        help=f"HTTPS base port; HTTP uses the next port (config default {DEFAULT_PORT})",
     )
     parser.add_argument(
         "--size", type=parse_geometry,
@@ -102,6 +102,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="do not open the desktop interface; nothing plays on the desktop speakers",
     )
     parser.add_argument("--no-web", action="store_true", help="do not start the web interface")
+    parser.add_argument("--no-http", action="store_true", help="do not start the HTTP service")
+    parser.add_argument("--no-https", action="store_true", help="do not start the HTTPS service")
     parser.add_argument("--verbose", action="store_true", help="log debug messages")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
@@ -120,7 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         log.error("The config can't load / its settings remain unread / %s: %s", DATA_DIR, error)
         return 1
-    if args.no_gui and args.no_web:
+    web_enabled = not args.no_web and (not args.no_http or not args.no_https)
+    if args.no_gui and not web_enabled:
         log.info("No window, no web \u2014 / no one is left to listen / %s rests quietly", APP_NAME)
         return 0
     state_store = StateStore(DATA_DIR)
@@ -141,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
 
     control = ControlCenter(
         lambda on_status: MediaPlayer(on_status, width_pixels, height_pixels),
-        web_enabled=not args.no_web,
+        web_enabled=web_enabled,
         no_interface_timeout_seconds=timeout_seconds,
         playlist_store=PlaylistStore(DATA_DIR),
         state_store=state_store,
@@ -154,15 +157,17 @@ def main(argv: list[str] | None = None) -> int:
         control.save_state()
 
     web: WebUI | None = None
-    if not args.no_web:
+    if web_enabled:
         try:
-            web = WebUI(control, port, browser=browser, data_dir=DATA_DIR, auth=auth)
+            web = WebUI(control, port, browser=browser, data_dir=DATA_DIR, auth=auth,
+                        http_enabled=not args.no_http, https_enabled=not args.no_https)
         except (OSError, ValueError) as error:
-            log.error("The web cannot start / check its keys and listening port / port %d: %s", port, error)
+            log.error("The web cannot start / check its keys and listening ports / base port %d: %s", port, error)
             control.shutdown()
             return 1
         web.start()
-        log.info("web interface on port %d (all network interfaces): %s", web.port, web.url)
+        for url in web.urls:
+            log.info("web interface on all network interfaces: %s", url)
 
     desktop: DesktopUI | None = None
     if not args.no_gui:
@@ -171,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as error:  # ImportError or TclError when there is no display
             log.warning("No window can open / the desktop sleeps without light / (%s)", error)
             if web is None:
-                log.error("No desktop and no web / slopstream has no one to serve / try without --no-web")
+                log.error("No desktop and no web / slopstream has no one to serve / enable a web service")
                 control.shutdown()
                 return 1
 
