@@ -63,7 +63,7 @@ Windows notes:
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--no-http] [--no-https]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--no-http] [--no-https] [--no-dns]
 ```
 
 On Windows run it with the interpreter, for example:
@@ -89,6 +89,10 @@ packages that were not present in the original environment.
   default network address, preferring HTTPS when available.
   HTTP is unencrypted: passwords, session cookies, media, and other data can be
   observed or modified on the network. Use `--no-http` on untrusted networks.
+- DNS service: answers `slopstream` and `slopstream.<suffix>` with this
+  computer's web-interface IP addresses on UDP and TCP port 53. Disable it
+  with `--no-dns`; if the port is unavailable or permission is denied, the
+  application logs a warning and continues without DNS.
 - Desktop interface: 1024x768 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
   `--no-web` runs desktop only, and disabling both interfaces just exits.
@@ -98,6 +102,28 @@ packages that were not present in the original environment.
   exits. `--no-reconnect-timeout` waits indefinitely for an interface to
   return. With the web disabled nothing can return, so closing the desktop window
   stops the player and exits at once regardless of the timeout setting.
+
+### DNS discovery
+
+The DNS service is intended for networks without DNS. Clients must explicitly
+use this computer's IP address as their DNS server, or an existing DNS server
+must be configured to forward the desired names to it. Slopstream does not
+change system DNS settings, run DHCP, advertise itself, or replace an existing
+server. Binding port 53 may require operating-system privileges.
+
+The responder accepts `slopstream` and names with exactly one suffix, such as
+`slopstream.com` and `slopstream.org`, case-insensitively. It answers A and
+AAAA queries with usable local interface addresses, excluding loopback for
+remote clients and excluding IPv6 link-local addresses, which require an
+interface scope. IPv4 link-local addresses are included. AAAA answers are
+available when the web server supports IPv6. Other names are refused, not forwarded;
+using this service as a client's only DNS server prevents normal resolution of
+unrelated names. These names may already exist in public DNS; only configure
+clients or conditional forwarding where overriding them is intended.
+
+The self-signed HTTPS certificate may not cover these DNS names, so HTTPS
+clients can report a hostname mismatch. HTTP avoids that mismatch but is
+unencrypted; use it only on a trusted network.
 
 ### HTTPS certificates
 
@@ -481,7 +507,7 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 ## Design
 
 The main threads are `DesktopUI` (main thread), one `WebUI` per enabled
-protocol, `ControlCenter`
+protocol, `DNSService`, `ControlCenter`
 (command and control) and `MediaPlayer`. Commands flow
 UI -> `ControlCenter` -> `MediaPlayer` -> media type backend (`AudioBackend`,
 `VideoBackend`), all implementing `MediaPlayerInterface`. Status flows back up
@@ -507,6 +533,7 @@ application. The source is in `src/`, one module per thread or job:
 | `slopstream_playlist.py` | locked playlist creation, reading and updates |
 | `slopstream_control.py` | `ControlCenter` thread |
 | `slopstream_desktop.py` | `DesktopUI` (Tk, main thread) |
+| `slopstream_dns.py` | non-recursive DNS responder and service thread |
 | `slopstream_volume.py` | desktop system-volume control, selects the module for the running OS |
 | `slopstream_volume_linux.py` | PulseAudio (`pactl`) volume control |
 | `slopstream_volume_windows.py` | Core Audio (`pycaw`) volume control |

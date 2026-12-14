@@ -4261,6 +4261,28 @@ class WebProtocolsTest(TempDirTestCase):
 
 
 class ConfigTest(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        dns = mock.patch.object(slopstream, "DNSService")
+        self.dns = dns.start()
+        self.addCleanup(dns.stop)
+
+    def test_dns_default_disable_and_port_conflict(self):
+        with mock.patch.object(slopstream, "DATA_DIR", self.tmp_dir / "data"), \
+             mock.patch.object(slopstream, "ControlCenter"), \
+             mock.patch.object(slopstream, "WebUI"), \
+             mock.patch.object(slopstream.signal, "signal"):
+            self.assertEqual(slopstream.main(["--no-gui"]), 0)
+            self.dns.return_value.start.assert_called_once_with()
+            self.dns.return_value.shutdown.assert_called_once_with()
+            self.dns.reset_mock()
+            self.assertEqual(slopstream.main(["--no-gui", "--no-dns"]), 0)
+            self.dns.assert_not_called()
+            self.dns.side_effect = OSError("address in use")
+            with self.assertLogs(slopstream.log, level="WARNING") as logs:
+                self.assertEqual(slopstream.main(["--no-gui"]), 0)
+            self.assertTrue(any("address in use" in entry for entry in logs.output))
+
     def test_protocol_options_are_passed_to_web_service(self):
         data_dir = self.tmp_dir / "data"
         with mock.patch.object(slopstream, "DATA_DIR", data_dir), \

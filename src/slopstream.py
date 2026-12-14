@@ -32,6 +32,7 @@ from slopstream_browse import FileBrowser
 from slopstream_config import DATA_DIR, load_config
 from slopstream_control import ControlCenter
 from slopstream_desktop import DesktopUI
+from slopstream_dns import DNSService
 from slopstream_media import DEFAULT_MEDIA_DIR, resolve_media_dirs
 from slopstream_player import MediaPlayer
 from slopstream_playlist import PlaylistStore
@@ -104,6 +105,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--no-web", action="store_true", help="do not start the web interface")
     parser.add_argument("--no-http", action="store_true", help="do not start the HTTP service")
     parser.add_argument("--no-https", action="store_true", help="do not start the HTTPS service")
+    parser.add_argument("--no-dns", action="store_true", help="do not start the DNS service")
     parser.add_argument("--verbose", action="store_true", help="log debug messages")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
@@ -180,6 +182,17 @@ def main(argv: list[str] | None = None) -> int:
                 control.shutdown()
                 return 1
 
+    dns: DNSService | None = None
+    if not args.no_dns:
+        try:
+            dns = DNSService()
+            dns.start()
+        except (OSError, RuntimeError, ValueError) as error:
+            log.warning("DNS service unavailable on port 53: %s", error)
+            dns = None
+        else:
+            log.info("DNS service on port %d (all network interfaces)", dns.port)
+
     def handle_signal(signum: int, frame: object) -> None:
         # Hand off to a thread: a signal handler must not take locks the main thread may hold.
         threading.Thread(
@@ -200,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
             desktop.run()
         control.wait_for_exit()
     finally:
+        if dns is not None:
+            dns.shutdown()
         if web is not None:
             web.shutdown()
         control.shutdown()
