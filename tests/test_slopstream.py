@@ -4072,6 +4072,61 @@ class DesktopQuitTest(TempDirTestCase):
 
 
 class WebUrlTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web URL rendering")
+    def test_browser_url_uses_its_own_origin(self):
+        page = slopstream_web.WEB_PAGE
+        start = page.index('  const webUrl = byId("web_url");')
+        end = page.index('  renderButtons(byId("interface_controls")', start)
+        copy_start = page.index("function copyWebUrl()")
+        copy_end = page.index('\nbyId("copy_url").addEventListener', copy_start)
+        script = """
+const assert = require("node:assert/strict");
+const nodes = {
+  web_url: {href: null, textContent: "", hidden: false,
+    getAttribute(name) { return this[name]; }},
+  copy_url: {hidden: false, textContent: ""}
+};
+const byId = id => nodes[id];
+const window = {location: {origin: ""}};
+const navigator = {};
+let copyFeedbackTimer = null;
+let copied = "";
+let scratch;
+const document = {
+  createElement() { scratch = {style: {}, setAttribute() {}, select() {}, remove() {}}; return scratch; },
+  body: {appendChild() {}},
+  execCommand() { copied = scratch.value; return true; }
+};
+const latest = {button_labels: {copy_url: "copy", copied: "copied"}};
+const COPIED_FEEDBACK_MILLISECONDS = 1000;
+const renderStatusText = () => {};
+const clearTimeout = () => {};
+const setTimeout = () => 1;
+let localAppMessage = "";
+function renderUrl(s) {
+""" + page[start:end] + """
+}
+""" + page[copy_start:copy_end] + """
+const status = {web_url: "https://192.0.2.1:61616/", button_labels: {copy_url: "copy"}};
+for (const origin of ["https://192.0.2.2:61616", "https://[2001:db8::2]:61616",
+                      "https://localhost:61616"]) {
+  window.location.origin = origin;
+  renderUrl(status);
+  assert.equal(nodes.web_url.href, origin + "/");
+  assert.equal(nodes.web_url.textContent, origin + "/");
+  assert.equal(nodes.web_url.hidden, false);
+  assert.equal(nodes.copy_url.hidden, false);
+  copyWebUrl();
+  assert.equal(copied, origin + "/");
+}
+status.web_url = "";
+renderUrl(status);
+assert.equal(nodes.web_url.hidden, true);
+assert.equal(nodes.copy_url.hidden, true);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_format(self):
         self.assertEqual(slopstream_web.make_web_url("192.168.1.5", 61616), "https://192.168.1.5:61616/")
         self.assertEqual(slopstream_web.make_web_url("2001:db8::5", 61616), "https://[2001:db8::5]:61616/")

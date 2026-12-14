@@ -1136,13 +1136,14 @@ function render(s) {
   byId("player_playlist").classList.toggle("active", s.playlist_playback_active);
   byId("version_text").textContent = s.version_text;
   const webUrl = byId("web_url");
-  if (webUrl.getAttribute("href") !== s.web_url) {
-    webUrl.href = s.web_url;
-    webUrl.textContent = s.web_url;
+  const currentWebUrl = s.web_url ? window.location.origin + "/" : "";
+  if (webUrl.getAttribute("href") !== currentWebUrl) {
+    webUrl.href = currentWebUrl;
+    webUrl.textContent = currentWebUrl;
   }
-  webUrl.hidden = !s.web_url;
+  webUrl.hidden = !currentWebUrl;
   const copyUrl = byId("copy_url");
-  copyUrl.hidden = !s.web_url;
+  copyUrl.hidden = !currentWebUrl;
   if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
   renderButtons(byId("interface_controls"), s.interface_controls, s.button_labels, interfaceAction, 2);
   renderTabs(s);

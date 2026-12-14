@@ -80,7 +80,8 @@ packages that were not present in the original environment.
   and every `--mediadir DIR` (may be repeated). Duplicate paths are skipped.
   The first media file of the first media directory is opened stopped.
 - Web interface: `https://<host>:61616/` on all network interfaces (`--port` to change).
-  Plain HTTP is not served and does not redirect.
+  Plain HTTP is not served and does not redirect. The web interface displays and
+  copies the address used to open it; the desktop displays a default network address.
 - Desktop interface: 1024x768 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
   `--no-web` runs desktop only, and both together just exit.
