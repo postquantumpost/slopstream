@@ -971,6 +971,18 @@ class ControlChainTest(TempDirTestCase):
         self.assertIs(match, windows[1])
         self.assertEqual(captures, [1, 2])
 
+    def test_linux_window_parser_separates_client_from_title(self):
+        listing = (
+            "0x04e00004  0 2997113 3880 1033 800 813  cat Fcbgvsl Cerzvhz\n"
+        )
+        with mock.patch(
+            "utils_linux.subprocess.run",
+            return_value=types.SimpleNamespace(returncode=0, stdout=listing),
+        ):
+            windows = utils_os.desktop_windows()
+        self.assertEqual(windows[0]["client"], "cat")
+        self.assertEqual(windows[0]["title"], "Fcbgvsl Cerzvhz")
+
     def test_record_source_selection_is_shared_and_exclusive(self):
         control, waiter = self.start_control()
         self.assertEqual(control.status().record_source, "input")

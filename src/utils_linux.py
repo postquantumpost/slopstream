@@ -7,9 +7,11 @@ matching the running operating system.
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import signal
+import struct
 import subprocess
 import threading
 from typing import IO, Callable
@@ -32,8 +34,8 @@ def desktop_windows() -> list[dict[str, int | str]]:
     if result.returncode != 0:
         return windows
     for line in result.stdout.splitlines():
-        columns = line.split(None, 7)
-        if len(columns) != 8:
+        columns = line.split(None, 8)
+        if len(columns) != 9:
             continue
         try:
             handle = int(columns[0], 16)
@@ -48,23 +50,39 @@ def desktop_windows() -> list[dict[str, int | str]]:
             "y": y,
             "width": width,
             "height": height,
-            "title": columns[7],
+            "client": columns[7],
+            "title": columns[8],
             "detector_platform": "x11",
         })
     return windows
 
 
 def desktop_window_image(window: dict[str, int | str]) -> object | None:
-    """Capture one X11 window region, returning a Pillow image."""
+    """Capture one complete X11 window, including portions outside the visible desktop."""
     try:
-        from PIL import ImageGrab
+        from PIL import Image
 
-        x, y = int(window["x"]), int(window["y"])
-        width, height = int(window["width"]), int(window["height"])
-        if width <= 0 or height <= 0:
+        result = subprocess.run(
+            ["xwd", "-id", hex(int(window["handle"])), "-silent"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+            timeout=10, creationflags=NO_CONSOLE_WINDOW,
+        )
+        if result.returncode != 0 or len(result.stdout) < 100:
             return None
-        return ImageGrab.grab(bbox=(x, y, x + width, y + height), xdisplay="")
-    except (ImportError, KeyError, OSError, ValueError):
+        header = struct.unpack(">25I", result.stdout[:100])
+        header_size, depth = header[0], header[3]
+        width, height = header[4], header[5]
+        byte_order, bits_per_pixel = header[7], header[11]
+        bytes_per_line, color_count = header[12], header[19]
+        pixel_offset = header_size + 12 * color_count
+        pixels = result.stdout[pixel_offset:pixel_offset + bytes_per_line * height]
+        if depth != 24 or bits_per_pixel != 32 or len(pixels) != bytes_per_line * height:
+            return None
+        mode = "BGRX" if byte_order == 0 else "XBGR"
+        return Image.frombytes(
+            "RGB", (width, height), io.BytesIO(pixels).getvalue(), "raw", mode, bytes_per_line, 1,
+        )
+    except (ImportError, KeyError, OSError, ValueError, struct.error):
         return None
 
 
