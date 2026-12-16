@@ -8,7 +8,7 @@ import sys
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from slopstream_version import __version__
 
@@ -26,6 +26,7 @@ PLAYLIST_SLOT_CLEAR_ACTIONS = (
     "clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot",
 )
 PLAYLIST_SLOT_SWAP_ACTIONS = ("swap_current_and_a", "swap_current_and_b", "swap_a_and_b")
+RECORD_SOURCE_ACTIONS = ("select_record_input", "select_record_monitor")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -65,6 +66,8 @@ BUTTON_LABELS = {
     "swap_current_and_a": "swap current and A",
     "swap_current_and_b": "swap current and B",
     "swap_a_and_b": "swap A and B",
+    "select_record_input": "input",
+    "select_record_monitor": "monitor",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -76,13 +79,14 @@ BUTTON_LABELS = {
 COPIED_FEEDBACK_MILLISECONDS = 1500
 
 # Tabs shown by every user interface, in display order. Each interface picks its own tab.
-TABS = ("player", "playlist", "playlists", "file_browse", "auth")
+TABS = ("player", "playlist", "playlists", "file_browse", "auth", "record")
 TAB_LABELS = {
     "player": "player",
     "playlist": "playlist",
     "playlists": "playlists",
     "file_browse": "file browse",
     "auth": "auth",
+    "record": "record",
 }
 # Dark mode colors shared by every user interface: blue text on a black background.
 COLORS = {
@@ -155,6 +159,7 @@ class PlayerStatus:
     loop_song: bool = False
     loop_playlist: bool = False
     random_play: bool = False
+    record_source: Literal["input", "monitor"] = "input"
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -203,6 +208,8 @@ class PlayerStatus:
             "playlist_slot_add_controls": list(PLAYLIST_SLOT_ADD_ACTIONS),
             "playlist_slot_clear_controls": list(PLAYLIST_SLOT_CLEAR_ACTIONS),
             "playlist_slot_swap_controls": list(PLAYLIST_SLOT_SWAP_ACTIONS),
+            "record_source_controls": list(RECORD_SOURCE_ACTIONS),
+            "record_source": self.record_source,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

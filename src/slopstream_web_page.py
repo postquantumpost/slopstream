@@ -35,6 +35,7 @@ WEB_PAGE = """<!DOCTYPE html>
   #media_path { overflow-wrap: anywhere; }
   .player_button_row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; margin-top: 6px; }
   #controls { margin-top: 10px; }
+  #record_sources { margin-top: 0; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
   button:hover:enabled { background: var(--button_hover_background); }
@@ -221,6 +222,10 @@ WEB_PAGE = """<!DOCTYPE html>
 <div class="auth_group"><label for="auth_active">active MAC addresses</label>
 <select id="auth_active" size="3"></select><button id="auth_add" disabled>add</button></div>
 <div id="auth_unknown"></div><div id="auth_error" role="status"></div>
+</div>
+<div class="tab_page" id="page_record" data-tab="record" hidden>
+<div id="record_sources" class="player_button_row"></div>
+<div class="tab_message">Recording is not implemented yet.</div>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -1127,6 +1132,16 @@ function renderButtons(container, actions, labels, onClick, keepFirst) {
   }
 }
 
+function renderRecordSources(s) {
+  const sources = byId("record_sources");
+  renderButtons(sources, s.record_source_controls, s.button_labels, perform, 0);
+  for (const button of sources.children) {
+    const active = button.dataset.action === "select_record_" + s.record_source;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+
 function render(s) {
   if (closedMessage) { return; }
   latest = s;
@@ -1157,6 +1172,7 @@ function render(s) {
   if (copyFeedbackTimer === null) { copyUrl.textContent = s.button_labels.copy_url; }
   renderButtons(byId("interface_controls"), s.interface_controls, s.button_labels, interfaceAction, 2);
   renderTabs(s);
+  renderRecordSources(s);
   renderAuth(s.auth);
   renderPlaylists(s);
   byId("add_playlist").textContent = s.button_labels.add_playlist;

@@ -24,6 +24,7 @@ from slopstream_common import (
     PLAYLIST_SLOT_ADD_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS,
     PLAYLIST_SLOT_SWAP_ACTIONS,
+    RECORD_SOURCE_ACTIONS,
     COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
     STATE_PLAYING,
@@ -481,6 +482,20 @@ class DesktopUI:
         if self._auth is None:
             self._auth_password.configure(state=tk.DISABLED)
             self._auth_enforcing.configure(state=tk.DISABLED)
+
+        record_page = self._tab_pages["record"]
+        record_page.rowconfigure(0, weight=0)
+        record_controls = tk.Frame(record_page)
+        record_controls.grid(row=0, column=0, sticky="w")
+        self._record_source_buttons: dict[str, tk.Button] = {}
+        for action in RECORD_SOURCE_ACTIONS:
+            button = tk.Button(record_controls, text=BUTTON_LABELS[action],
+                               command=lambda a=action: self._control.perform(a))
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._record_source_buttons[action] = button
+        tk.Label(record_page, text="Recording is not implemented yet.", anchor="w").grid(
+            row=1, column=0, sticky="nw", pady=(6, 0),
+        )
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -1425,6 +1440,12 @@ class DesktopUI:
                 self._playlist_list.insert(self._tk.END, "no playlists")
             self._reset_playlist_search("playlists")
         self._update_playlist_list_buttons()
+        for action, button in self._record_source_buttons.items():
+            active = action == "select_record_" + status.record_source
+            button.configure(
+                relief=self._tk.SUNKEN if active else self._tk.RAISED,
+                background=COLORS["button_active_background" if active else "button_background"],
+            )
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
             enabled = not (

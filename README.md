@@ -399,6 +399,10 @@ to deselect it; deselecting a playlist does not change the current playlist.
   in place, navigating to their containing directory when needed.
   The playlist and playlists tabs provide the same local search, next, prev,
   and wrap controls for their visible lists, without recursive search.
+- **record**: select **input** or **monitor** as the shared recording source;
+  input is selected by default. These controls are only a preview: recording
+  and monitor availability detection are not implemented yet. The planned
+  output is MP3 in `./media/recordings/`.
 
 ### Playlist files
 
@@ -482,6 +486,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   are rejected by the control layer.
 - `POST /api/loop_song`, `POST /api/loop_playlist`, `POST /api/random_play`
   toggle the shared playback modes
+- `POST /api/select_record_input`, `POST /api/select_record_monitor` select
+  the shared recording source; they do not start recording
 - `POST /api/quit_all` - close every interface and exit
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
 - `GET /api/browse_search` - search browse entries with `path`, `terms`, and

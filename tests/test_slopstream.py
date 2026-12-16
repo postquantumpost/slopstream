@@ -776,6 +776,18 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_record_source_selection_is_shared_and_exclusive(self):
+        control, waiter = self.start_control()
+        self.assertEqual(control.status().record_source, "input")
+        control.perform("select_record_monitor")
+        waiter.wait_for(lambda s: s.record_source == "monitor")
+        self.assertEqual(control.status().record_source, "monitor")
+        control.perform("select_record_input")
+        control.report("record source selected")
+        waiter.wait_for(lambda s: "record source selected" in s.app_status)
+        self.assertEqual(control.status().record_source, "input")
+        self.assertEqual(control.status().state, "stopped")
+
     def test_restart_and_navigation_follow_random_run_without_known_durations(self):
         paths = [self.media, self.tmp_dir / "second.mp3", self.tmp_dir / "third.mp3"]
         for path in paths[1:]:
@@ -2730,6 +2742,26 @@ class WebUITest(TempDirTestCase):
         self.waiter.wait_for(lambda s: s.web_url == self.web.url)
         self.base_url = f"https://127.0.0.1:{self.web.port}"
 
+    def test_record_tab_source_api(self):
+        with self.urlopen(self.base_url + "/", timeout=WAIT_SECONDS) as response:
+            page = response.read().decode("utf-8")
+        self.assertIn('id="page_record" data-tab="record"', page)
+        self.assertIn("Recording is not implemented yet.", page)
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            status = json.load(response)
+        self.assertEqual(status["tabs"][-2:], ["auth", "record"])
+        self.assertEqual(status["record_source"], "input")
+        self.assertEqual(status["record_source_controls"], ["select_record_input", "select_record_monitor"])
+        for action, source in (("select_record_monitor", "monitor"), ("select_record_input", "input")):
+            with self.urlopen(urllib.request.Request(
+                self.base_url + "/api/" + action, data=b"", method="POST",
+            ), timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+            self.control.report(action)
+            self.waiter.wait_for(lambda s: action in s.app_status)
+            with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+                self.assertEqual(json.load(response)["record_source"], source)
+
     def read_event(self, events):
         line = events.readline().decode("utf-8")
         events.readline()  # blank line that ends the event
@@ -3507,6 +3539,31 @@ class DesktopQuitTest(TempDirTestCase):
         with mock.patch("slopstream_desktop.DesktopVolume"):
             desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
+
+    def test_record_tab_shows_shared_exclusive_source(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            self.assertEqual(list(desktop._tab_buttons)[-2:], ["auth", "record"])
+            desktop._select_tab("record")
+            desktop._render(control.status())
+            buttons = desktop._record_source_buttons
+            self.assertEqual(buttons["select_record_input"].cget("text"), "input")
+            self.assertEqual(buttons["select_record_monitor"].cget("text"), "monitor")
+            self.assertEqual(str(buttons["select_record_input"]["relief"]), "sunken")
+            self.assertEqual(str(buttons["select_record_monitor"]["relief"]), "raised")
+            buttons["select_record_monitor"].invoke()
+            waiter.wait_for(lambda s: s.record_source == "monitor")
+            desktop._render(control.status())
+            self.assertEqual(str(buttons["select_record_input"]["relief"]), "raised")
+            self.assertEqual(str(buttons["select_record_monitor"]["relief"]), "sunken")
+            control.perform("select_record_input")
+            control.report("input selected")
+            waiter.wait_for(lambda s: "input selected" in s.app_status)
+            desktop._render(control.status())
+            self.assertEqual(str(buttons["select_record_input"]["relief"]), "sunken")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
 
     def test_auth_tab_updates_password_toggle_and_mac_lists(self):
         control, _ = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
@@ -4434,6 +4491,46 @@ class DesktopQuitTest(TempDirTestCase):
 
 
 class WebUrlTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web record controls")
+    def test_record_buttons_render_and_select_exclusively(self):
+        page = slopstream_web.WEB_PAGE
+        start = page.index("function renderButtons(")
+        end = page.index("\nfunction render(s)", start)
+        script = """
+const assert = require("node:assert/strict");
+const shownButtons = new Map();
+const container = {id: "record_sources", children: [], appendChild(button) { this.children.push(button); }};
+const byId = id => container;
+const document = {createElement() {
+  return {
+    dataset: {}, attributes: {}, active: false,
+    classList: {toggle(name, active) { this.active = active; }},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(name, callback) { this.click = callback; }
+  };
+}};
+let selected = "";
+const perform = action => { selected = action; };
+""" + page[start:end] + """
+const status = {
+  record_source_controls: ["select_record_input", "select_record_monitor"],
+  button_labels: {select_record_input: "input", select_record_monitor: "monitor"},
+  record_source: "input"
+};
+renderRecordSources(status);
+assert.deepEqual(container.children.map(b => b.attributes["aria-pressed"]), ["true", "false"]);
+assert.deepEqual(container.children.map(b => b.classList.active), [true, false]);
+container.children[1].click();
+assert.equal(selected, "select_record_monitor");
+status.record_source = "monitor";
+renderRecordSources(status);
+assert.deepEqual(container.children.map(b => b.attributes["aria-pressed"]), ["false", "true"]);
+assert.deepEqual(container.children.map(b => b.classList.active), [false, true]);
+assert.deepEqual(container.children.map(b => b.textContent), ["input", "monitor"]);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web URL rendering")
     def test_browser_url_uses_its_own_origin(self):
         page = slopstream_web.WEB_PAGE

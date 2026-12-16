@@ -16,7 +16,7 @@ from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
     CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS,
-    PLAYLIST_SLOT_SWAP_ACTIONS, TOGGLE_ACTIONS,
+    PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_SOURCE_ACTIONS, TOGGLE_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
@@ -86,6 +86,7 @@ class ControlCenter:
         self._loop_song = False
         self._loop_playlist = False
         self._random_play = False
+        self._record_source: Literal["input", "monitor"] = "input"
         self._random_remaining: list[int] | None = None
         self._seek_remaining: list[int] | None = None
         self._repeat_current_allowed = True
@@ -288,6 +289,8 @@ class ControlCenter:
         """Run a player control or toggle by name."""
         if action in TOGGLE_ACTIONS:
             self._commands.put(("toggle", action))
+        elif action in RECORD_SOURCE_ACTIONS:
+            self._commands.put(("record_source", action.removeprefix("select_record_")))
         elif action not in (
             *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS,
             *PLAYLIST_SLOT_SWAP_ACTIONS,
@@ -364,6 +367,10 @@ class ControlCenter:
                         self._random_remaining = None
                         if self._random_play and self._playing_entry:
                             self._start_random_cycle(self._playing_entry[2], self._playing_entry[1])
+                    self._restamp_status()
+            elif kind == "record_source":
+                if not self._exiting:
+                    self._record_source = command[1]
                     self._restamp_status()
             elif kind == "duration":
                 _, cancel, path, duration = command
@@ -1239,6 +1246,7 @@ class ControlCenter:
             playlist_duration_calculating=visible and bool(self._duration_pending),
             playlist_previous_available=previous_available, playlist_next_available=next_available,
             loop_song=self._loop_song, loop_playlist=self._loop_playlist, random_play=self._random_play,
+            record_source=self._record_source,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:
