@@ -4267,20 +4267,32 @@ class ConfigTest(TempDirTestCase):
         self.dns = dns.start()
         self.addCleanup(dns.stop)
 
-    def test_dns_default_disable_and_port_conflict(self):
+    def test_dns_flags_control_service(self):
         with mock.patch.object(slopstream, "DATA_DIR", self.tmp_dir / "data"), \
              mock.patch.object(slopstream, "ControlCenter"), \
              mock.patch.object(slopstream, "WebUI"), \
              mock.patch.object(slopstream.signal, "signal"):
-            self.assertEqual(slopstream.main(["--no-gui"]), 0)
-            self.dns.return_value.start.assert_called_once_with()
-            self.dns.return_value.shutdown.assert_called_once_with()
-            self.dns.reset_mock()
-            self.assertEqual(slopstream.main(["--no-gui", "--no-dns"]), 0)
-            self.dns.assert_not_called()
+            for options, enabled in (
+                ([], False), (["--dns"], True), (["--no-dns"], False),
+                (["--dns", "--no-dns"], False), (["--no-dns", "--dns"], True),
+            ):
+                with self.subTest(options=options):
+                    self.dns.reset_mock()
+                    self.assertEqual(slopstream.main(["--no-gui", *options]), 0)
+                    if enabled:
+                        self.dns.return_value.start.assert_called_once_with()
+                        self.dns.return_value.shutdown.assert_called_once_with()
+                    else:
+                        self.dns.assert_not_called()
+
+    def test_dns_port_conflict_does_not_stop_application(self):
+        with mock.patch.object(slopstream, "DATA_DIR", self.tmp_dir / "data"), \
+             mock.patch.object(slopstream, "ControlCenter"), \
+             mock.patch.object(slopstream, "WebUI"), \
+             mock.patch.object(slopstream.signal, "signal"):
             self.dns.side_effect = OSError("address in use")
             with self.assertLogs(slopstream.log, level="WARNING") as logs:
-                self.assertEqual(slopstream.main(["--no-gui"]), 0)
+                self.assertEqual(slopstream.main(["--no-gui", "--dns"]), 0)
             self.assertTrue(any("address in use" in entry for entry in logs.output))
 
     def test_protocol_options_are_passed_to_web_service(self):

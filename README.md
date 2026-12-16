@@ -63,7 +63,7 @@ Windows notes:
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--no-http] [--no-https] [--no-dns]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--no-http] [--no-https] [--dns] [--no-dns]
 ```
 
 On Windows run it with the interpreter, for example:
@@ -90,9 +90,10 @@ packages that were not present in the original environment.
   HTTP is unencrypted: passwords, session cookies, media, and other data can be
   observed or modified on the network. Use `--no-http` on untrusted networks.
 - DNS service: answers `slopstream` and `slopstream.<suffix>` with this
-  computer's web-interface IP addresses on UDP and TCP port 53. Disable it
-  with `--no-dns`; if the port is unavailable or permission is denied, the
-  application logs a warning and continues without DNS.
+  computer's web-interface IP addresses on UDP and TCP port 53. It is disabled
+  by default; enable it with `--dns` or disable it with `--no-dns`. If both
+  flags are supplied, the last one wins. If the port is unavailable or permission
+  is denied, the application logs a warning and continues without DNS.
 - Desktop interface: 1024x768 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
   `--no-web` runs desktop only, and disabling both interfaces just exits.

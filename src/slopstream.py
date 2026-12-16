@@ -105,7 +105,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--no-web", action="store_true", help="do not start the web interface")
     parser.add_argument("--no-http", action="store_true", help="do not start the HTTP service")
     parser.add_argument("--no-https", action="store_true", help="do not start the HTTPS service")
-    parser.add_argument("--no-dns", action="store_true", help="do not start the DNS service")
+    parser.add_argument("--dns", dest="dns_enabled", action="store_true", help="start the DNS service")
+    parser.add_argument("--no-dns", dest="dns_enabled", action="store_false", help="do not start the DNS service")
     parser.add_argument("--verbose", action="store_true", help="log debug messages")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
@@ -183,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
     dns: DNSService | None = None
-    if not args.no_dns:
+    if args.dns_enabled:
         try:
             dns = DNSService()
             dns.start()
