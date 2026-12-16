@@ -728,6 +728,10 @@ class WebUI:
                     self._send_json(202, {"accepted": action})
                     web._control.quit_all("web")
                     return
+                if self.path == "/api/detect_xplayers":
+                    web._control.detect_xplayers()
+                    self._send_json(202, {"accepted": "detect_xplayers"})
+                    return
                 if not self.path.startswith("/api/") or action not in (
                     *CONTROL_ACTIONS, *TOGGLE_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS,
                     *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS, *RECORD_SOURCE_ACTIONS,

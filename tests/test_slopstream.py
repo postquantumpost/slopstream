@@ -892,6 +892,43 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(slopstream_xplayer.xplayer1_name, "fcbgvsl")
         self.assertEqual(slopstream_xplayer.xplayer2_name, "iyp")
 
+    def test_xplayer_detection_runs_sequentially_and_tracks_matching_windows(self):
+        statuses = queue.Queue()
+        windows = [
+            {"handle": 11, "process_id": 101,
+             "title": codecs.decode(slopstream_xplayer.xplayer1_name, "rot_13").capitalize() + " — idle"},
+            {"handle": 22, "process_id": 202,
+             "title": "unrelated"},
+        ]
+        calls = []
+
+        def provide_windows():
+            calls.append(len(calls) + 1)
+            return windows
+
+        controller = slopstream_xplayer.XPlayerController(statuses.put, provide_windows)
+        controller.start()
+        self.addCleanup(controller.shutdown)
+        controller.detect()
+        self.assertEqual(
+            statuses.get(timeout=WAIT_SECONDS).availability,
+            ("availability unknown", "availability unknown"),
+        )
+        self.assertEqual(
+            statuses.get(timeout=WAIT_SECONDS).availability,
+            ("available", "availability unknown"),
+        )
+        self.assertEqual(
+            statuses.get(timeout=WAIT_SECONDS).availability,
+            ("available", "unavailable"),
+        )
+        self.assertEqual(calls, [1, 2])
+        tracked = controller._tracked_windows["xplayer1"]
+        self.assertEqual((tracked["handle"], tracked["process_id"]), (11, 101))
+        controller.detect()
+        time.sleep(0.05)
+        self.assertEqual(calls, [1, 2])
+
     def test_record_source_selection_is_shared_and_exclusive(self):
         control, waiter = self.start_control()
         self.assertEqual(control.status().record_source, "input")
@@ -3812,6 +3849,9 @@ class DesktopQuitTest(TempDirTestCase):
             )
             desktop._xplayer_buttons["select_xplayer2"].invoke()
             waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
+            desktop._select_tab("xplayer")
+            waiter.wait_for(lambda s: s.xplayer1_availability != "availability unknown"
+                            and s.xplayer2_availability != "availability unknown")
             self.assertEqual(str(buttons["select_record_monitor"]["relief"]), "raised")
             self.assertEqual(desktop._record_buttons["record"]["state"], "normal")
             self.assertEqual(desktop._record_buttons["pause_recording"]["state"], "disabled")

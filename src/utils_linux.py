@@ -19,6 +19,36 @@ PROCESS_SUSPEND_SUPPORTED = True
 NO_CONSOLE_WINDOW = 0
 
 
+def desktop_windows() -> list[dict[str, int | str]]:
+    """Return visible X11 window metadata from the window manager."""
+    try:
+        result = subprocess.run(
+            ["wmctrl", "-l", "-p"], capture_output=True, text=True, check=False,
+            timeout=5, creationflags=NO_CONSOLE_WINDOW,
+        )
+    except OSError:
+        return []
+    windows = []
+    if result.returncode != 0:
+        return windows
+    for line in result.stdout.splitlines():
+        columns = line.split(None, 4)
+        if len(columns) != 5:
+            continue
+        try:
+            handle = int(columns[0], 16)
+            process_id = int(columns[2])
+        except ValueError:
+            continue
+        windows.append({
+            "handle": handle,
+            "process_id": process_id,
+            "title": columns[4],
+            "detector_platform": "x11",
+        })
+    return windows
+
+
 def recording_input_arguments(source: str, ffmpeg_executable: str) -> list[str]:
     """FFmpeg input arguments for the PulseAudio default input or monitor."""
     del ffmpeg_executable

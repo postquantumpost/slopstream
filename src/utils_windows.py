@@ -72,6 +72,35 @@ def recording_input_arguments(source: str, ffmpeg_executable: str) -> list[str]:
     raise RuntimeError("audio monitor is not available")
 
 
+def desktop_windows() -> list[dict[str, int | str]]:
+    """Return visible top-level Win32 window metadata."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    windows: list[dict[str, int | str]] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+    def visit(handle, parameter):
+        del parameter
+        if not user32.IsWindowVisible(handle):
+            return True
+        length = user32.GetWindowTextLengthW(handle)
+        if not length:
+            return True
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(handle, buffer, len(buffer))
+        process_id = ctypes.wintypes.DWORD()
+        user32.GetWindowThreadProcessId(handle, ctypes.byref(process_id))
+        windows.append({
+            "handle": int(handle),
+            "process_id": int(process_id.value),
+            "title": buffer.value,
+            "detector_platform": "win32",
+        })
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return windows
+
+
 def neighbor_mac(address: str) -> str | None:
     """Look up a directly connected IPv4 or IPv6 neighbor."""
     command = (

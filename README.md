@@ -26,6 +26,7 @@ time.
 
 - Python 3.10 or newer with tkinter (desktop interface)
 - `ffmpeg`, `ffplay`, and `ffprobe` (FFmpeg) on `PATH`
+- `wmctrl` on Linux for external-player window detection
 - Desktop system-volume control:
   - Linux: `pactl` and a PulseAudio-compatible server (PulseAudio or PipeWire)
   - Windows: `pycaw` (`pip install pycaw`), which talks to Core Audio

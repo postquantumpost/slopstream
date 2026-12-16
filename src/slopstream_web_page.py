@@ -542,6 +542,9 @@ function selectTab(tab) {
   if ((tab === "playlist" || tab === "playlists") && previous !== tab && !closedMessage) {
     perform("refresh_playlists");
   }
+  if (tab === "xplayer" && previous !== "xplayer" && !closedMessage) {
+    perform("detect_xplayers");
+  }
   updateActivitySpinner();
 }
 

@@ -306,6 +306,9 @@ class ControlCenter:
         """Show a message on the application-wide status line of every interface."""
         self._commands.put(("message", message))
 
+    def detect_xplayers(self) -> None:
+        self._xplayer.detect()
+
     def perform(self, action: str) -> None:
         """Run a player control or toggle by name."""
         if action in TOGGLE_ACTIONS:

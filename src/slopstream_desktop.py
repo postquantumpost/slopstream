@@ -759,6 +759,8 @@ class DesktopUI:
 
     def _select_tab(self, tab: str) -> None:
         """Show one tab's page; the choice belongs to this interface alone."""
+        if tab == "xplayer" and self._selected_tab != "xplayer":
+            self._control.detect_xplayers()
         if (tab == "record" and self._selected_tab != "record"
                 and self._control.status().record_successful):
             self._dismissed_record_path = self._control.status().record_path
