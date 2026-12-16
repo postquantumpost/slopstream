@@ -102,7 +102,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--no-gui", action="store_true",
         help="do not open the desktop interface; nothing plays on the desktop speakers",
     )
-    parser.add_argument("--no-web", action="store_true", help="do not start the web interface")
     parser.add_argument("--http", dest="http_enabled", action="store_true", help="start the HTTP service")
     parser.add_argument("--no-http", dest="http_enabled", action="store_false", help="do not start the HTTP service")
     parser.add_argument("--https", dest="https_enabled", action="store_true", default=True, help="start the HTTPS service")
@@ -127,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         log.error("The config can't load / its settings remain unread / %s: %s", DATA_DIR, error)
         return 1
-    web_enabled = not args.no_web and (args.http_enabled or args.https_enabled)
+    web_enabled = args.http_enabled or args.https_enabled
     if args.no_gui and not web_enabled:
         log.info("No window, no web \u2014 / no one is left to listen / %s rests quietly", APP_NAME)
         return 0

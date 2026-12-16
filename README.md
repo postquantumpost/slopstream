@@ -63,7 +63,7 @@ Windows notes:
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--http] [--no-http] [--https] [--no-https] [--dns] [--no-dns]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--http] [--no-http] [--https] [--no-https] [--dns] [--no-dns]
 ```
 
 On Windows run it with the interpreter, for example:
@@ -82,8 +82,8 @@ packages that were not present in the original environment.
 - Web interface: `https://<host>:61616/` on all network interfaces by default.
   `--http` enables `http://<host>:61617/`; `--no-http` disables it. If both
   flags are supplied, the last one wins. `--https` enables HTTPS and
-  `--no-https` disables it; the last HTTPS flag wins. Having neither protocol
-  enabled is equivalent to `--no-web`. `--port` changes the
+  `--no-https` disables it; the last HTTPS flag wins. With neither protocol
+  enabled, the web interface does not start. `--port` changes the
   HTTPS base port; HTTP uses the next port. With HTTP enabled, the base port must be below
   65535. Port 0 selects an ephemeral HTTPS port and the next port for HTTP; if
   only HTTP is enabled, port 0 selects an ephemeral HTTP port. The web interface
@@ -98,7 +98,7 @@ packages that were not present in the original environment.
   is denied, the application logs a warning and continues without DNS.
 - Desktop interface: 1024x768 pixels by default (`--size` to change). The web
   interface follows the browser window size. `--no-gui` runs web only,
-  `--no-web` runs desktop only, and disabling both interfaces just exits.
+  `--no-http --no-https` runs desktop only, and disabling both interfaces just exits.
 - When every interface is closed (desktop window closed and no browser
   connected), playing media pauses; stopped or paused media stays as it is. If
   no interface returns within one minute by default, the player stops and slopstream
@@ -437,7 +437,7 @@ is off by default. Anyone authorized to access the web interface can browse
 directories readable by the slopstream process and open media files, including
 files outside the media directories. HTTP provides no confidentiality or
 protection against modification even when authentication is enabled. Use
-`--no-http`, `--no-web`, or network access controls as appropriate.
+`--no-http`, `--no-http --no-https`, or network access controls as appropriate.
 
 The image fills the space left in the panel, shrinking with the window and
 never growing past its own size. The application status line shows which

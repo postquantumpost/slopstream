@@ -4203,13 +4203,17 @@ assert.equal(nodes.copy_url.hidden, true);
 
 
 class MainTest(unittest.TestCase):
-    def test_no_gui_and_no_web_just_exits(self):
+    def test_no_gui_and_no_web_protocols_just_exits(self):
         with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
             with mock.patch.object(slopstream, "DATA_DIR", Path(directory) / "data"):
-                self.assertEqual(slopstream.main(["--no-gui", "--no-web"]), 0)
+                self.assertEqual(slopstream.main(["--no-gui", "--no-http", "--no-https"]), 0)
                 self.assertTrue((Path(directory) / "data" / slopstream_config.CONFIG_NAME).is_file())
 
-    def test_disabling_both_protocols_is_equivalent_to_no_web(self):
+    def test_removed_no_web_flag_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            slopstream.parse_args(["--no-web"])
+
+    def test_disabling_both_protocols_does_not_start_web(self):
         with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
             with mock.patch.object(slopstream, "DATA_DIR", Path(directory) / "data"), \
                  mock.patch.object(slopstream, "WebUI") as web:
@@ -4219,6 +4223,20 @@ class MainTest(unittest.TestCase):
                     with self.subTest(options=options):
                         self.assertEqual(slopstream.main(["--no-gui", *options]), 0)
                         web.assert_not_called()
+
+    def test_disabling_both_protocols_runs_desktop_only(self):
+        thread = threading.current_thread()
+        self.addCleanup(setattr, thread, "name", thread.name)
+        with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
+            with mock.patch.object(slopstream, "DATA_DIR", Path(directory) / "data"), \
+                 mock.patch.object(slopstream, "ControlCenter") as center, \
+                 mock.patch.object(slopstream, "DesktopUI") as desktop, \
+                 mock.patch.object(slopstream, "WebUI") as web, \
+                 mock.patch.object(slopstream.signal, "signal"):
+                self.assertEqual(slopstream.main(["--no-http", "--no-https"]), 0)
+                self.assertFalse(center.call_args.kwargs["web_enabled"])
+                desktop.return_value.run.assert_called_once_with()
+                web.assert_not_called()
 
 
 class WebProtocolsTest(TempDirTestCase):
@@ -4403,7 +4421,7 @@ class ConfigTest(TempDirTestCase):
         self.assertEqual(path.read_bytes(), before)
 
     def test_concurrent_startup_creates_one_complete_config(self):
-        command = [sys.executable, str(PROJECT_DIR / "slopstream.py"), "--no-gui", "--no-web"]
+        command = [sys.executable, str(PROJECT_DIR / "slopstream.py"), "--no-gui", "--no-http", "--no-https"]
         processes = [subprocess.Popen(command, cwd=self.tmp_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                      for _ in range(6)]
         for process in processes:
@@ -4419,14 +4437,14 @@ class ConfigTest(TempDirTestCase):
         path = data_dir / slopstream_config.CONFIG_NAME
         path.write_text('{"default_port": false}', encoding="utf-8")
         with mock.patch.object(slopstream, "DATA_DIR", data_dir):
-            self.assertEqual(slopstream.main(["--no-gui", "--no-web"]), 1)
+            self.assertEqual(slopstream.main(["--no-gui", "--no-http", "--no-https"]), 1)
         self.assertEqual(path.read_text(encoding="utf-8"), '{"default_port": false}')
 
     def test_creation_does_not_persist_command_line_overrides(self):
         data_dir = self.tmp_dir / "data"
         with mock.patch.object(slopstream, "DATA_DIR", data_dir):
             self.assertEqual(slopstream.main([
-                "--no-gui", "--no-web", "--port", "42", "--size", "200x300",
+                "--no-gui", "--no-http", "--no-https", "--port", "42", "--size", "200x300",
                 "--reconnect-timeout", "7", "--mediadir", str(self.tmp_dir),
             ]), 0)
         self.assertEqual(slopstream_config.load_config(data_dir), slopstream_config.AppConfig())
