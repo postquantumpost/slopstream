@@ -48,6 +48,30 @@ _kernel32.UnlockFileEx.argtypes = [
 _kernel32.UnlockFileEx.restype = ctypes.wintypes.BOOL
 
 
+def recording_input_arguments(source: str, ffmpeg_executable: str) -> list[str]:
+    """FFmpeg DirectShow input arguments for a default input or monitor device."""
+    if source == "input":
+        from pycaw.pycaw import AudioUtilities
+
+        microphone = AudioUtilities.GetMicrophone()
+        return ["-f", "dshow", "-i", f"audio={microphone.FriendlyName}"]
+    process = subprocess.run(
+        [ffmpeg_executable, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+        creationflags=NO_CONSOLE_WINDOW,
+    )
+    devices = []
+    for line in (process.stderr or "").splitlines():
+        marker = '" (audio)'
+        if '  "' in line and line.strip().endswith(marker):
+            devices.append(line.split('"', 2)[1])
+    monitor_terms = ("stereo mix", "monitor", "loopback", "what you hear")
+    for device in devices:
+        if any(term in device.lower() for term in monitor_terms):
+            return ["-f", "dshow", "-i", f"audio={device}"]
+    raise RuntimeError("audio monitor is not available")
+
+
 def neighbor_mac(address: str) -> str | None:
     """Look up a directly connected IPv4 or IPv6 neighbor."""
     command = (

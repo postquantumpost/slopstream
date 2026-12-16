@@ -27,6 +27,8 @@ PLAYLIST_SLOT_CLEAR_ACTIONS = (
 )
 PLAYLIST_SLOT_SWAP_ACTIONS = ("swap_current_and_a", "swap_current_and_b", "swap_a_and_b")
 RECORD_SOURCE_ACTIONS = ("select_record_input", "select_record_monitor")
+RECORD_ACTIONS = ("record", "pause_recording", "stop_recording")
+RECORD_COMPLETION_ACTIONS = ("done_recording",)
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -68,6 +70,10 @@ BUTTON_LABELS = {
     "swap_a_and_b": "swap A and B",
     "select_record_input": "input",
     "select_record_monitor": "monitor",
+    "record": "record",
+    "pause_recording": "pause",
+    "stop_recording": "stop",
+    "done_recording": "done recording",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -160,6 +166,10 @@ class PlayerStatus:
     loop_playlist: bool = False
     random_play: bool = False
     record_source: Literal["input", "monitor"] = "input"
+    record_state: Literal["stopped", "recording", "paused"] = "stopped"
+    record_path: str = ""
+    record_successful: bool = False
+    record_message: str = ""
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -210,6 +220,12 @@ class PlayerStatus:
             "playlist_slot_swap_controls": list(PLAYLIST_SLOT_SWAP_ACTIONS),
             "record_source_controls": list(RECORD_SOURCE_ACTIONS),
             "record_source": self.record_source,
+            "record_controls": list(RECORD_ACTIONS),
+            "record_completion_controls": list(RECORD_COMPLETION_ACTIONS),
+            "record_state": self.record_state,
+            "record_path": self.record_path,
+            "record_successful": self.record_successful,
+            "record_message": self.record_message,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

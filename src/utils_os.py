@@ -26,6 +26,7 @@ else:
 PROCESS_SUSPEND_SUPPORTED = _platform.PROCESS_SUSPEND_SUPPORTED
 NO_CONSOLE_WINDOW = _platform.NO_CONSOLE_WINDOW
 neighbor_mac = _platform.neighbor_mac
+recording_input_arguments = _platform.recording_input_arguments
 lock_file = _platform.lock_file
 unlock_file = _platform.unlock_file
 suspend_process = _platform.suspend_process

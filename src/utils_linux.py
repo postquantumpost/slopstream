@@ -19,6 +19,13 @@ PROCESS_SUSPEND_SUPPORTED = True
 NO_CONSOLE_WINDOW = 0
 
 
+def recording_input_arguments(source: str, ffmpeg_executable: str) -> list[str]:
+    """FFmpeg input arguments for the PulseAudio default input or monitor."""
+    del ffmpeg_executable
+    device = "default" if source == "input" else "@DEFAULT_MONITOR@"
+    return ["-f", "pulse", "-i", device]
+
+
 def neighbor_mac(address: str) -> str | None:
     """Look up a directly connected IPv4 or IPv6 neighbor."""
     result = subprocess.run(

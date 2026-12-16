@@ -16,11 +16,12 @@ from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
     CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS,
-    PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_SOURCE_ACTIONS, TOGGLE_ACTIONS,
+    PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_ACTIONS, RECORD_COMPLETION_ACTIONS, RECORD_SOURCE_ACTIONS, TOGGLE_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
 from slopstream_player import MediaPlayer
+from slopstream_recorder import AudioRecorder, RecorderListener, RecorderStatus
 
 if TYPE_CHECKING:
     from slopstream_playlist import PlaylistStore
@@ -30,6 +31,7 @@ NO_INTERFACE_TIMEOUT_SECONDS = 15.0  # seconds without any interface before stop
 
 
 PlayerFactory = Callable[[StatusListener], MediaPlayer]
+RecorderFactory = Callable[[RecorderListener], AudioRecorder]
 
 
 class ControlCenter:
@@ -54,6 +56,7 @@ class ControlCenter:
         no_interface_timeout_seconds: float | None = NO_INTERFACE_TIMEOUT_SECONDS,
         playlist_store: PlaylistStore | None = None,
         state_store: StateStore | None = None,
+        recorder_factory: RecorderFactory = AudioRecorder,
     ) -> None:
         self._commands: queue.Queue = queue.Queue()
         self._lock = threading.Lock()  # guards _status, _listeners and _exit_listeners
@@ -87,6 +90,7 @@ class ControlCenter:
         self._loop_playlist = False
         self._random_play = False
         self._record_source: Literal["input", "monitor"] = "input"
+        self._record_status = RecorderStatus()
         self._random_remaining: list[int] | None = None
         self._seek_remaining: list[int] | None = None
         self._repeat_current_allowed = True
@@ -106,12 +110,14 @@ class ControlCenter:
         self._restoring = False
         self._restore_entry_pending: AppState | None = None
         self._player = player_factory(self._player_status_changed)
+        self._recorder = recorder_factory(self._recorder_status_changed)
         self._thread = threading.Thread(target=self._run, name="ControlCenter")
 
     # lifecycle
     def start(self) -> None:
         self._player.start()
         self._duration_thread.start()
+        self._recorder.start()
         if self._playlist_store is not None:
             self._commands.put(("refresh_playlists",))
         self._thread.start()
@@ -121,6 +127,7 @@ class ControlCenter:
         self._duration_jobs.put(None)
         self._commands.put(None)
         self._thread.join()
+        self._recorder.shutdown()
         self._player.shutdown()
 
     def request_exit(self, reason: str) -> None:
@@ -291,6 +298,8 @@ class ControlCenter:
             self._commands.put(("toggle", action))
         elif action in RECORD_SOURCE_ACTIONS:
             self._commands.put(("record_source", action.removeprefix("select_record_")))
+        elif action in RECORD_ACTIONS or action in RECORD_COMPLETION_ACTIONS:
+            self._commands.put(("record_action", action))
         elif action not in (
             *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS,
             *PLAYLIST_SLOT_SWAP_ACTIONS,
@@ -302,6 +311,9 @@ class ControlCenter:
     # control thread
     def _player_status_changed(self, status: PlayerStatus) -> None:
         self._commands.put(("status", status))
+
+    def _recorder_status_changed(self, status: RecorderStatus) -> None:
+        self._commands.put(("record_status", status))
 
     def _run(self) -> None:
         while True:
@@ -371,7 +383,23 @@ class ControlCenter:
             elif kind == "record_source":
                 if not self._exiting:
                     self._record_source = command[1]
+                    self._recorder.select_source(self._record_source)
                     self._restamp_status()
+            elif kind == "record_status":
+                self._record_status = command[1]
+                self._restamp_status()
+            elif kind == "record_action":
+                if not self._exiting:
+                    action = command[1]
+                    if action == "record":
+                        self._recorder.record(self._record_source)
+                    elif action == "pause_recording":
+                        self._recorder.pause()
+                    elif action == "stop_recording":
+                        self._recorder.stop()
+                    elif (action == "done_recording" and self._record_status.successful
+                          and self._record_status.state == "stopped" and self._record_status.path):
+                        self._commands.put(("player", "open", (Path(self._record_status.path),)))
             elif kind == "duration":
                 _, cancel, path, duration = command
                 if cancel is self._duration_cancel and not cancel.is_set():
@@ -1216,7 +1244,8 @@ class ControlCenter:
             parts.append(f"{web_count} web interface{'' if web_count == 1 else 's'}")
         interfaces_text = " and ".join(parts) + " open" if parts else "no interface open"
         messages = [message for message in
-                    (self._app_message, self._playlist_error_message, self._state_error_message) if message]
+                    (self._app_message, self._playlist_error_message, self._state_error_message,
+                     self._record_status.message) if message]
         return " \u2014 ".join([interfaces_text, *messages])
 
     def _restamp_status(self) -> None:
@@ -1247,6 +1276,8 @@ class ControlCenter:
             playlist_previous_available=previous_available, playlist_next_available=next_available,
             loop_song=self._loop_song, loop_playlist=self._loop_playlist, random_play=self._random_play,
             record_source=self._record_source,
+            record_state=self._record_status.state, record_path=self._record_status.path,
+            record_successful=self._record_status.successful, record_message=self._record_status.message,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

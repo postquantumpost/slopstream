@@ -27,6 +27,8 @@ from slopstream_common import (
     PLAYLIST_SLOT_ADD_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS,
     PLAYLIST_SLOT_SWAP_ACTIONS,
+    RECORD_ACTIONS,
+    RECORD_COMPLETION_ACTIONS,
     RECORD_SOURCE_ACTIONS,
     TOGGLE_ACTIONS,
     DEFAULT_PORT,
@@ -698,6 +700,7 @@ class WebUI:
                 if not self.path.startswith("/api/") or action not in (
                     *CONTROL_ACTIONS, *TOGGLE_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS,
                     *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS, *RECORD_SOURCE_ACTIONS,
+                    *RECORD_ACTIONS, *RECORD_COMPLETION_ACTIONS,
                 ):
                     self._send_json(404, {"error": f"unknown action: {action}"})
                     return

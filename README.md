@@ -25,7 +25,7 @@ time.
 ## Requirements
 
 - Python 3.10 or newer with tkinter (desktop interface)
-- `ffplay` and `ffprobe` (FFmpeg) on `PATH`
+- `ffmpeg`, `ffplay`, and `ffprobe` (FFmpeg) on `PATH`
 - Desktop system-volume control:
   - Linux: `pactl` and a PulseAudio-compatible server (PulseAudio or PipeWire)
   - Windows: `pycaw` (`pip install pycaw`), which talks to Core Audio
@@ -399,10 +399,12 @@ to deselect it; deselecting a playlist does not change the current playlist.
   in place, navigating to their containing directory when needed.
   The playlist and playlists tabs provide the same local search, next, prev,
   and wrap controls for their visible lists, without recursive search.
-- **record**: select **input** or **monitor** as the shared recording source;
-  input is selected by default. These controls are only a preview: recording
-  and monitor availability detection are not implemented yet. The planned
-  output is MP3 in `./media/recordings/`.
+- **record**: select **input** or **monitor** as the shared recording source,
+  then record, pause, resume, or stop. Stopping encodes the completed recording
+  as `recording_N.mp3` in `./media/recordings/`. The lowest unused integer is
+  selected and reserved under an interprocess lock; temporary capture files are
+  not shown in the file browser. **done recording** opens the completed file
+  in the player tab.
 
 ### Playlist files
 
@@ -487,7 +489,11 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 - `POST /api/loop_song`, `POST /api/loop_playlist`, `POST /api/random_play`
   toggle the shared playback modes
 - `POST /api/select_record_input`, `POST /api/select_record_monitor` select
-  the shared recording source; they do not start recording
+  the shared recording source
+- `POST /api/record`, `POST /api/pause_recording`, `POST /api/stop_recording`
+  control recording
+- `POST /api/done_recording` opens a successfully completed recording in the
+  player
 - `POST /api/quit_all` - close every interface and exit
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
 - `GET /api/browse_search` - search browse entries with `path`, `terms`, and

@@ -8,6 +8,7 @@ import ipaddress
 import http.cookiejar
 import json
 import os
+import queue
 import shutil
 import socket
 import ssl
@@ -44,6 +45,7 @@ import slopstream_desktop  # noqa: E402
 import slopstream_media  # noqa: E402
 import slopstream_player  # noqa: E402
 import slopstream_playlist  # noqa: E402
+import slopstream_recorder  # noqa: E402
 import slopstream_state  # noqa: E402
 import slopstream_tls  # noqa: E402
 import slopstream_version  # noqa: E402
@@ -268,6 +270,10 @@ class FileBrowseTest(TempDirTestCase):
         playlist.write_text("{}", encoding="utf-8")
         (self.tmp_dir / "notes.txt").write_text("notes", encoding="utf-8")
         (self.tmp_dir / "nested").mkdir()
+        (self.tmp_dir / ".recordings.lock").touch()
+        (self.tmp_dir / ".recording_0.reserve").touch()
+        (self.tmp_dir / ".recording_0.tmp").mkdir()
+        (self.tmp_dir / ".recording_0.tmp" / "segment_0.wav").write_bytes(b"temporary")
         browser = slopstream_browse.FileBrowser([self.tmp_dir, self.tmp_dir])
         home = browser.list()
         self.assertEqual(home[0].path, str(self.tmp_dir))
@@ -284,6 +290,12 @@ class FileBrowseTest(TempDirTestCase):
         self.assertEqual(entries[self.media.name], "media")
         self.assertEqual(entries[playlist.name], "playlist")
         self.assertEqual(entries["notes.txt"], "other")
+        self.assertNotIn(".recordings.lock", entries)
+        self.assertNotIn(".recording_0.reserve", entries)
+        self.assertNotIn(".recording_0.tmp", entries)
+        self.assertNotIn("segment_0.wav", [entry["name"] for entry in browser.search(
+            str(self.tmp_dir), "recording", True,
+        )])
         with self.assertRaises(OSError):
             browser.list(str(self.tmp_dir / "missing"))
         with self.assertRaises(ValueError):
@@ -346,6 +358,94 @@ class StateStoreTest(TempDirTestCase):
         state = slopstream_state.StateStore(self.tmp_dir).load()
         self.assertIn(state.media_path, {"0", "1", "2", "3"})
         self.assertEqual(state.media_position_seconds, 9)
+
+
+class AudioRecorderTest(TempDirTestCase):
+    def make_fake_ffmpeg(self):
+        path = self.tmp_dir / "fake_ffmpeg.py"
+        path.write_text(
+            "#!/usr/bin/env python3\n"
+            "import pathlib, sys\n"
+            "output = pathlib.Path(sys.argv[-1])\n"
+            "if '-filter_complex' in sys.argv:\n"
+            "    output.write_bytes(b'mp3')\n"
+            "else:\n"
+            "    output.write_bytes(b'wav')\n"
+            "    sys.stdin.readline()\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        return path
+
+    def test_records_pauses_resumes_and_finalizes_unique_mp3(self):
+        statuses = queue.Queue()
+        directory = self.tmp_dir / "recordings"
+        recorder = slopstream_recorder.AudioRecorder(
+            statuses.put, directory, str(self.make_fake_ffmpeg()),
+        )
+        recorder.start()
+        self.addCleanup(recorder.shutdown)
+        recorder.record("input")
+        recording = statuses.get(timeout=WAIT_SECONDS)
+        self.assertEqual(recording.state, "recording")
+        first_path = Path(recording.path)
+        self.assertEqual(first_path.name, "recording_0.mp3")
+        recorder.pause()
+        paused = statuses.get(timeout=WAIT_SECONDS)
+        self.assertEqual(paused.state, "paused")
+        recorder.record("input")
+        resumed = statuses.get(timeout=WAIT_SECONDS)
+        self.assertEqual(resumed.state, "recording")
+        self.assertEqual(resumed.path, str(first_path))
+        recorder.stop()
+        stopped = statuses.get(timeout=WAIT_SECONDS)
+        self.assertTrue(stopped.successful)
+        self.assertEqual(stopped.state, "stopped")
+        self.assertEqual(first_path.read_bytes(), b"mp3")
+        self.assertEqual(list(directory.glob("recording_*.mp3")), [first_path])
+        self.assertFalse(list(directory.glob(".*.tmp")))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_real_ffmpeg_finalizes_mp3(self):
+        statuses = queue.Queue()
+        directory = self.tmp_dir / "recordings"
+        with mock.patch(
+            "slopstream_recorder.recording_input_arguments",
+            return_value=["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"],
+        ):
+            recorder = slopstream_recorder.AudioRecorder(statuses.put, directory)
+            recorder.start()
+            self.addCleanup(recorder.shutdown)
+            recorder.record("input")
+            self.assertEqual(statuses.get(timeout=WAIT_SECONDS).state, "recording")
+            time.sleep(0.2)
+            recorder.stop()
+            stopped = statuses.get(timeout=WAIT_SECONDS)
+        self.assertTrue(stopped.successful, stopped.message)
+        self.assertGreater(Path(stopped.path).stat().st_size, 0)
+
+    def test_reserves_lowest_unique_name_across_processes(self):
+        code = (
+            "import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+            "from slopstream_recorder import AudioRecorder; "
+            "recorder=AudioRecorder(lambda s: None, Path(sys.argv[2])); "
+            "print(recorder._reserve_output())"
+        )
+        processes = [
+            subprocess.Popen(
+                [sys.executable, "-c", code, str(PROJECT_DIR / "src"), str(self.tmp_dir / "recordings")],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            for _ in range(4)
+        ]
+        names = []
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=WAIT_SECONDS)
+            self.assertEqual(process.returncode, 0, (stdout, stderr))
+            names.append(Path(stdout.decode().strip()).name)
+        self.assertEqual(set(names), {
+            "recording_0.mp3", "recording_1.mp3", "recording_2.mp3", "recording_3.mp3",
+        })
 
 
 class StatePersistenceTest(TempDirTestCase):
@@ -787,6 +887,58 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: "record source selected" in s.app_status)
         self.assertEqual(control.status().record_source, "input")
         self.assertEqual(control.status().state, "stopped")
+
+    def test_recording_controls_publish_state_and_open_completed_file(self):
+        class FakeRecorder:
+            def __init__(inner_self, listener):
+                inner_self.listener = listener
+                inner_self.number = -1
+                inner_self.path = ""
+
+            def start(inner_self):
+                pass
+
+            def shutdown(inner_self):
+                pass
+
+            def select_source(inner_self, source):
+                pass
+
+            def record(inner_self, source):
+                inner_self.number += 1
+                inner_self.path = str(self.tmp_dir / f"recording_{inner_self.number}.mp3")
+                Path(inner_self.path).write_bytes(b"recording")
+                inner_self.listener(slopstream_recorder.RecorderStatus(
+                    state="recording", path=inner_self.path,
+                ))
+
+            def pause(inner_self):
+                inner_self.listener(slopstream_recorder.RecorderStatus(
+                    state="paused", path=inner_self.path,
+                ))
+
+            def stop(inner_self):
+                inner_self.listener(slopstream_recorder.RecorderStatus(
+                    state="stopped", path=inner_self.path, successful=True,
+                ))
+
+        control, waiter = self.start_control(recorder_factory=FakeRecorder)
+        self.assertEqual(control.status().record_state, "stopped")
+        control.perform("record")
+        waiter.wait_for(lambda s: s.record_state == "recording")
+        control.perform("pause_recording")
+        waiter.wait_for(lambda s: s.record_state == "paused")
+        control.perform("record")
+        waiter.wait_for(lambda s: s.record_state == "recording" and s.record_path.endswith("recording_0.mp3"))
+        control.perform("stop_recording")
+        waiter.wait_for(lambda s: s.record_state == "stopped" and s.record_successful)
+        completed_path = control.status().record_path
+        control.perform("done_recording")
+        waiter.wait_for(lambda s: s.media_path == completed_path and s.state == "stopped")
+        control.perform("record")
+        control.report("new recording")
+        waiter.wait_for(lambda s: "new recording" in s.app_status and s.record_path.endswith("recording_1.mp3"))
+        self.assertFalse(control.status().record_successful)
 
     def test_restart_and_navigation_follow_random_run_without_known_durations(self):
         paths = [self.media, self.tmp_dir / "second.mp3", self.tmp_dir / "third.mp3"]
@@ -2746,12 +2898,17 @@ class WebUITest(TempDirTestCase):
         with self.urlopen(self.base_url + "/", timeout=WAIT_SECONDS) as response:
             page = response.read().decode("utf-8")
         self.assertIn('id="page_record" data-tab="record"', page)
-        self.assertIn("Recording is not implemented yet.", page)
+        self.assertIn('id="record_controls"', page)
+        self.assertIn('id="record_path"', page)
+        self.assertIn('id="record_completion"', page)
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["tabs"][-2:], ["auth", "record"])
         self.assertEqual(status["record_source"], "input")
         self.assertEqual(status["record_source_controls"], ["select_record_input", "select_record_monitor"])
+        self.assertEqual(status["record_controls"], ["record", "pause_recording", "stop_recording"])
+        self.assertEqual(status["record_state"], "stopped")
+        self.assertEqual(status["record_completion_controls"], ["done_recording"])
         for action, source in (("select_record_monitor", "monitor"), ("select_record_input", "input")):
             with self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + action, data=b"", method="POST",
@@ -3551,6 +3708,10 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(buttons["select_record_monitor"].cget("text"), "monitor")
             self.assertEqual(str(buttons["select_record_input"]["relief"]), "sunken")
             self.assertEqual(str(buttons["select_record_monitor"]["relief"]), "raised")
+            self.assertEqual(desktop._record_buttons["record"]["state"], "normal")
+            self.assertEqual(desktop._record_buttons["pause_recording"]["state"], "disabled")
+            self.assertEqual(desktop._record_buttons["stop_recording"]["state"], "disabled")
+            self.assertEqual(desktop._record_buttons["done_recording"]["state"], "disabled")
             buttons["select_record_monitor"].invoke()
             waiter.wait_for(lambda s: s.record_source == "monitor")
             desktop._render(control.status())
@@ -4499,11 +4660,19 @@ class WebUrlTest(unittest.TestCase):
         script = """
 const assert = require("node:assert/strict");
 const shownButtons = new Map();
-const container = {id: "record_sources", children: [], appendChild(button) { this.children.push(button); }};
-const byId = id => container;
+const containers = new Map();
+const makeContainer = id => ({
+  id, textContent: "", children: [],
+  appendChild(button) { this.children.push(button); },
+  get lastChild() { return this.children.at(-1); }
+});
+const byId = id => {
+  if (!containers.has(id)) containers.set(id, makeContainer(id));
+  return containers.get(id);
+};
 const document = {createElement() {
   return {
-    dataset: {}, attributes: {}, active: false,
+    dataset: {}, attributes: {}, disabled: false,
     classList: {toggle(name, active) { this.active = active; }},
     setAttribute(name, value) { this.attributes[name] = value; },
     addEventListener(name, callback) { this.click = callback; }
@@ -4511,22 +4680,38 @@ const document = {createElement() {
 }};
 let selected = "";
 const perform = action => { selected = action; };
+let selectedTab = "";
+const selectTab = tab => { selectedTab = tab; };
 """ + page[start:end] + """
 const status = {
   record_source_controls: ["select_record_input", "select_record_monitor"],
   button_labels: {select_record_input: "input", select_record_monitor: "monitor"},
-  record_source: "input"
+  record_source: "input",
+  record_controls: ["record", "pause_recording", "stop_recording"],
+  record_completion_controls: ["done_recording"],
+  record_state: "stopped", record_path: "/tmp/recording_0.mp3", record_successful: true,
+  button_labels: {select_record_input: "input", select_record_monitor: "monitor",
+    record: "record", pause_recording: "pause", stop_recording: "stop",
+    done_recording: "done recording"}
 };
 renderRecordSources(status);
-assert.deepEqual(container.children.map(b => b.attributes["aria-pressed"]), ["true", "false"]);
-assert.deepEqual(container.children.map(b => b.classList.active), [true, false]);
-container.children[1].click();
+const sources = byId("record_sources");
+assert.deepEqual(sources.children.map(b => b.attributes["aria-pressed"]), ["true", "false"]);
+assert.deepEqual(sources.children.map(b => b.classList.active), [true, false]);
+sources.children[1].click();
 assert.equal(selected, "select_record_monitor");
 status.record_source = "monitor";
 renderRecordSources(status);
-assert.deepEqual(container.children.map(b => b.attributes["aria-pressed"]), ["false", "true"]);
-assert.deepEqual(container.children.map(b => b.classList.active), [false, true]);
-assert.deepEqual(container.children.map(b => b.textContent), ["input", "monitor"]);
+assert.deepEqual(sources.children.map(b => b.attributes["aria-pressed"]), ["false", "true"]);
+assert.deepEqual(sources.children.map(b => b.classList.active), [false, true]);
+assert.deepEqual(sources.children.map(b => b.textContent), ["input", "monitor"]);
+assert.deepEqual(byId("record_controls").children.map(b => b.textContent), ["record", "pause", "stop"]);
+assert.deepEqual(byId("record_controls").children.map(b => b.disabled), [false, true, true]);
+assert.equal(byId("record_path").textContent, "/tmp/recording_0.mp3");
+assert.equal(byId("record_completion").children[0].disabled, false);
+byId("record_completion").children[0].click();
+assert.equal(selected, "done_recording");
+assert.equal(selectedTab, "player");
 """
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

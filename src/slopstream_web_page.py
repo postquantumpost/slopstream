@@ -225,7 +225,9 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 <div class="tab_page" id="page_record" data-tab="record" hidden>
 <div id="record_sources" class="player_button_row"></div>
-<div class="tab_message">Recording is not implemented yet.</div>
+<div id="record_controls" class="player_button_row"></div>
+<div id="record_path" class="tab_message"></div>
+<div id="record_completion" class="player_button_row"></div>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -1139,6 +1141,27 @@ function renderRecordSources(s) {
     const active = button.dataset.action === "select_record_" + s.record_source;
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
+  }
+  const controls = byId("record_controls");
+  renderButtons(controls, s.record_controls, s.button_labels, perform, 0);
+  const active = {recording: "record", paused: "pause_recording", stopped: "stop_recording"}[s.record_state];
+  for (const button of controls.children) {
+    const action = button.dataset.action;
+    button.classList.toggle("active", action === active);
+    button.disabled = !(
+      (action === "record" && ["stopped", "paused"].includes(s.record_state))
+      || (action === "pause_recording" && s.record_state === "recording")
+      || (action === "stop_recording" && s.record_state !== "stopped")
+    );
+  }
+  byId("record_path").textContent = s.record_path;
+  const completion = byId("record_completion");
+  renderButtons(completion, s.record_completion_controls, s.button_labels, () => {
+    perform("done_recording");
+    selectTab("player");
+  }, 0);
+  for (const button of completion.children) {
+    button.disabled = !(s.record_successful && s.record_state === "stopped");
   }
 }
 

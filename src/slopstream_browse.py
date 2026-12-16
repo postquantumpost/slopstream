@@ -9,6 +9,13 @@ from pathlib import Path
 from slopstream_media import MEDIA_EXTENSIONS
 
 
+def _recording_internal(name: str) -> bool:
+    return (
+        name == ".recordings.lock"
+        or (name.startswith(".recording_") and (name.endswith(".tmp") or name.endswith(".reserve")))
+    )
+
+
 @dataclass(frozen=True)
 class BrowseEntry:
     name: str
@@ -49,6 +56,8 @@ class FileBrowser:
         entries = []
         with os.scandir(path) as directory:
             for entry in directory:
+                if _recording_internal(entry.name):
+                    continue
                 entry_path = Path(entry.path)
                 entries.append(BrowseEntry(entry.name, str(entry_path), file_kind(entry_path)))
         entries.sort(key=lambda entry: (entry.name.casefold(), entry.name))
@@ -108,8 +117,11 @@ class FileBrowser:
             return [str(source)]
         files = []
         for root, directories, names in os.walk(source):
+            directories[:] = [name for name in directories if not _recording_internal(name)]
             directories.sort(key=lambda name: (name.casefold(), name))
             for name in sorted(names, key=lambda name: (name.casefold(), name)):
+                if _recording_internal(name):
+                    continue
                 path = Path(root, name)
                 if file_kind(path) == "media":
                     files.append(str(path))
@@ -153,9 +165,12 @@ class FileBrowser:
             root = Path(root_text)
             for directory, directories, names in os.walk(root):
                 parent = Path(directory)
+                directories[:] = [name for name in directories if not _recording_internal(name)]
                 directories.sort(key=lambda name: (name.casefold(), name))
                 names.sort(key=lambda name: (name.casefold(), name))
                 for name in directories + names:
+                    if _recording_internal(name):
+                        continue
                     if needle not in name.casefold():
                         continue
                     path = parent / name

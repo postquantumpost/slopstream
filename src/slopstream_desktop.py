@@ -24,6 +24,8 @@ from slopstream_common import (
     PLAYLIST_SLOT_ADD_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS,
     PLAYLIST_SLOT_SWAP_ACTIONS,
+    RECORD_ACTIONS,
+    RECORD_COMPLETION_ACTIONS,
     RECORD_SOURCE_ACTIONS,
     COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
@@ -493,9 +495,23 @@ class DesktopUI:
                                command=lambda a=action: self._control.perform(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._record_source_buttons[action] = button
-        tk.Label(record_page, text="Recording is not implemented yet.", anchor="w").grid(
-            row=1, column=0, sticky="nw", pady=(6, 0),
-        )
+        record_action_line = tk.Frame(record_page)
+        record_action_line.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self._record_buttons: dict[str, tk.Button] = {}
+        for action in RECORD_ACTIONS:
+            button = tk.Button(record_action_line, text=BUTTON_LABELS[action],
+                               command=lambda a=action: self._control.perform(a))
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._record_buttons[action] = button
+        self._record_path_label = tk.Label(record_page, anchor="w", justify="left")
+        self._record_path_label.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        record_completion_line = tk.Frame(record_page)
+        record_completion_line.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        for action in RECORD_COMPLETION_ACTIONS:
+            button = tk.Button(record_completion_line, text=BUTTON_LABELS[action],
+                               command=self._done_recording, state=tk.DISABLED)
+            self._record_buttons[action] = button
+            button.pack(side=tk.LEFT)
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -506,7 +522,7 @@ class DesktopUI:
         self._app_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(16, 0))
 
         for label in (self._name_label, self._path_label, self._player_playlist_label,
-                      self._status_label, self._app_status_label):
+                      self._status_label, self._app_status_label, self._record_path_label):
             label.bind("<Configure>", lambda event, widget=label: widget.configure(wraplength=event.width))
         self._selected_tab = ""
         self._select_tab(TABS[0])
@@ -724,6 +740,10 @@ class DesktopUI:
                 background=COLORS["button_active_background" if selected else "button_background"],
             )
         self._update_spinner()
+
+    def _done_recording(self) -> None:
+        self._control.perform("done_recording")
+        self._select_tab("player")
 
     def _set_search_busy(self, tab: str, busy: bool) -> None:
         if busy:
@@ -1446,6 +1466,30 @@ class DesktopUI:
                 relief=self._tk.SUNKEN if active else self._tk.RAISED,
                 background=COLORS["button_active_background" if active else "button_background"],
             )
+        record_active = {
+            "recording": "record",
+            "paused": "pause_recording",
+            "stopped": "stop_recording",
+        }[status.record_state]
+        for action in RECORD_ACTIONS:
+            enabled = (
+                (action == "record" and status.record_state in ("stopped", "paused"))
+                or (action == "pause_recording" and status.record_state == "recording")
+                or (action == "stop_recording" and status.record_state != "stopped")
+            )
+            self._record_buttons[action].configure(
+                state=self._tk.NORMAL if enabled else self._tk.DISABLED,
+                relief=self._tk.SUNKEN if action == record_active else self._tk.RAISED,
+                background=COLORS[
+                    "button_active_background" if action == record_active else "button_background"
+                ],
+            )
+        self._record_path_label.configure(text=status.record_path)
+        self._record_buttons["done_recording"].configure(
+            state=self._tk.NORMAL if (
+                status.record_successful and status.record_state == "stopped"
+            ) else self._tk.DISABLED,
+        )
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
             enabled = not (
