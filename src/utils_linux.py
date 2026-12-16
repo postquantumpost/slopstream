@@ -86,6 +86,60 @@ def desktop_window_image(window: dict[str, int | str]) -> object | None:
         return None
 
 
+def click_desktop_window(
+    window: dict[str, int | str], relative_x: int, relative_y: int,
+) -> None:
+    """Click a client-window point through XTest."""
+    import ctypes
+
+    x11 = ctypes.CDLL("libX11.so.6")
+    xtest = ctypes.CDLL("libXtst.so.6")
+    x11.XOpenDisplay.argtypes = []
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    x11.XCloseDisplay.restype = ctypes.c_int
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XFlush.restype = ctypes.c_int
+    display = x11.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError("can not open the X11 display")
+    try:
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XTranslateCoordinates.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong),
+        ]
+        x11.XTranslateCoordinates.restype = ctypes.c_int
+        xtest.XTestFakeMotionEvent.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong,
+        ]
+        xtest.XTestFakeButtonEvent.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong,
+        ]
+        child_window = ctypes.c_ulong(int(window["handle"]))
+        root_window = ctypes.c_ulong(x11.XDefaultRootWindow(display))
+        origin_x = ctypes.c_int()
+        origin_y = ctypes.c_int()
+        child_return = ctypes.c_ulong()
+        if not x11.XTranslateCoordinates(
+            display, child_window, root_window, 0, 0,
+            ctypes.byref(origin_x), ctypes.byref(origin_y),
+            ctypes.byref(child_return),
+        ):
+            raise RuntimeError("can not translate external-player window coordinates")
+        x = origin_x.value + relative_x
+        y = origin_y.value + relative_y
+        xtest.XTestFakeMotionEvent(display, -1, x, y, 0)
+        xtest.XTestFakeButtonEvent(display, 1, True, 0)
+        xtest.XTestFakeButtonEvent(display, 1, False, 0)
+        x11.XFlush(display)
+    finally:
+        x11.XCloseDisplay(display)
+
+
 def recording_input_arguments(source: str, ffmpeg_executable: str) -> list[str]:
     """FFmpeg input arguments for the PulseAudio default input or monitor."""
     del ffmpeg_executable

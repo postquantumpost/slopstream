@@ -919,8 +919,10 @@ class ControlChainTest(TempDirTestCase):
             captured.append(window["handle"])
             return image if window["handle"] == 11 else None
 
+        clicks = []
         controller = slopstream_xplayer.XPlayerController(
             statuses.put, provide_windows, provide_image,
+            lambda window, x, y: clicks.append((window["handle"], x, y)),
         )
         controller.start()
         self.addCleanup(controller.shutdown)
@@ -949,8 +951,8 @@ class ControlChainTest(TempDirTestCase):
         preview = Image.open(io.BytesIO(base64.b64decode(
             tracked["preview_data_url"].partition(",")[2],
         ))).convert("RGB")
-        self.assertLessEqual(preview.width, 128)
-        self.assertLessEqual(preview.height, 128)
+        self.assertLessEqual(preview.width, 256)
+        self.assertLessEqual(preview.height, 256)
         pixel_source = (
             preview.get_flattened_data() if hasattr(preview, "get_flattened_data")
             else preview.getdata()
@@ -969,6 +971,15 @@ class ControlChainTest(TempDirTestCase):
         selected = statuses.get(timeout=WAIT_SECONDS)
         self.assertEqual(selected.selected, "xplayer1")
         self.assertEqual(selected.preview_data_url, tracked["preview_data_url"])
+        self.assertEqual(selected.playback_state, "playing")
+        controller.control("pause")
+        paused = statuses.get(timeout=WAIT_SECONDS)
+        self.assertEqual(paused.playback_state, "paused")
+        self.assertEqual(len(clicks), 1)
+        controller.control("play")
+        resumed = statuses.get(timeout=WAIT_SECONDS)
+        self.assertEqual(resumed.playback_state, "playing")
+        self.assertEqual(len(clicks), 2)
         controller.scan()
         reset = statuses.get(timeout=WAIT_SECONDS)
         self.assertIsNone(reset.selected)
@@ -1019,6 +1030,49 @@ class ControlChainTest(TempDirTestCase):
             windows = utils_os.desktop_windows()
         self.assertEqual(windows[0]["client"], "cat")
         self.assertEqual(windows[0]["title"], "Fcbgvsl Cerzvhz")
+
+    @unittest.skipUnless(os.name == "posix", "needs Linux X11 coordinate helper")
+    def test_linux_click_translates_client_origin(self):
+        import ctypes
+        import utils_linux
+
+        x = types.SimpleNamespace(value=0)
+        y = types.SimpleNamespace(value=0)
+
+        class Function:
+            def __init__(self, implementation):
+                self.implementation = implementation
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self.implementation(*args)
+
+        motions = []
+        fake_x11 = types.SimpleNamespace(
+            XOpenDisplay=Function(lambda _: 1),
+            XCloseDisplay=Function(lambda display: None),
+            XDefaultRootWindow=Function(lambda display: 100),
+            XTranslateCoordinates=Function(
+                lambda display, source, destination, sx, sy, tx, ty, child:
+                (setattr(tx._obj, "value", 90), setattr(ty._obj, "value", 190), 1)[2]
+            ),
+            XFlush=Function(lambda display: None),
+        )
+        fake_xtest = types.SimpleNamespace(
+            XTestFakeMotionEvent=Function(
+                lambda display, screen, click_x, click_y, delay:
+                motions.append((click_x, click_y))
+            ),
+            XTestFakeButtonEvent=Function(lambda *args: None),
+        )
+        with mock.patch("ctypes.CDLL", side_effect=[fake_x11, fake_xtest]):
+            utils_linux.click_desktop_window(
+                {"handle": 22, "x": 100, "y": 200}, 10, 20,
+            )
+        self.assertEqual(fake_x11.XCloseDisplay.argtypes, [ctypes.c_void_p])
+        self.assertEqual(fake_x11.XFlush.argtypes, [ctypes.c_void_p])
+        self.assertEqual(motions, [(100, 210)])
 
     def test_record_source_selection_is_shared_and_exclusive(self):
         control, waiter = self.start_control()

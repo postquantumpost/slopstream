@@ -121,6 +121,22 @@ def desktop_window_image(window: dict[str, int | str]) -> object | None:
         return None
 
 
+def click_desktop_window(
+    window: dict[str, int | str], relative_x: int, relative_y: int,
+) -> None:
+    """Click a client-window point through Win32."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    handle = int(window["handle"])
+    user32.SetForegroundWindow(handle)
+    x = int(window["x"]) + relative_x
+    y = int(window["y"]) + relative_y
+    point = ctypes.wintypes.POINT(x, y)
+    ctypes.windll.user32.SetCursorPos(point.x, point.y)
+    mouse_event = getattr(ctypes.windll.user32, "mouse_event")
+    mouse_event(0x0002, 0, 0, 0, 0)
+    mouse_event(0x0004, 0, 0, 0, 0)
+
+
 def neighbor_mac(address: str) -> str | None:
     """Look up a directly connected IPv4 or IPv6 neighbor."""
     command = (

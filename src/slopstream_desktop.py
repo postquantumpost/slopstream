@@ -34,6 +34,7 @@ from slopstream_common import (
     TABS,
     TOGGLE_ACTIONS,
     XPLAYER_ACTIONS,
+    XPLAYER_CONTROL_ACTIONS,
     XPLAYER_SCAN_ACTION,
     PlayerStatus,
     find_app_image,
@@ -533,7 +534,8 @@ class DesktopUI:
         xplayer_page.rowconfigure(0, weight=0)
         xplayer_page.rowconfigure(1, weight=0)
         xplayer_page.rowconfigure(2, weight=0)
-        xplayer_page.rowconfigure(3, weight=1)
+        xplayer_page.rowconfigure(3, weight=0)
+        xplayer_page.rowconfigure(4, weight=1)
         self._xplayer_scan_button = tk.Button(
             xplayer_page, text=BUTTON_LABELS[XPLAYER_SCAN_ACTION],
             command=self._control.scan_xplayers,
@@ -555,9 +557,19 @@ class DesktopUI:
             )
             self._xplayer_status_labels[action].pack(side=tk.LEFT)
         self._xplayer_preview_data = ""
+        self._xplayer_control_buttons: dict[str, tk.Button] = {}
+        xplayer_control_line = tk.Frame(xplayer_page)
+        xplayer_control_line.grid(row=3, column=0, sticky="nw", pady=(0, 6))
+        for action in XPLAYER_CONTROL_ACTIONS:
+            button = tk.Button(
+                xplayer_control_line, text=BUTTON_LABELS[action],
+                command=lambda a=action: self._control.perform(a),
+            )
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._xplayer_control_buttons[action] = button
         self._xplayer_preview_photo = None
         self._xplayer_preview_label = tk.Label(xplayer_page, anchor="nw")
-        self._xplayer_preview_label.grid(row=3, column=0, sticky="nw")
+        self._xplayer_preview_label.grid(row=4, column=0, sticky="nw")
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -1587,6 +1599,26 @@ class DesktopUI:
             )
             availability = getattr(status, player + "_availability")
             self._xplayer_status_labels[action].configure(text=availability)
+        xplayer_ready = (
+            status.xplayer_selected is not None
+            and getattr(status, status.xplayer_selected + "_availability") == "available"
+        )
+        for action, button in self._xplayer_control_buttons.items():
+            active = (
+                action == "xplayer_play" and status.xplayer_playback_state == "playing"
+                or action == "xplayer_pause" and status.xplayer_playback_state == "paused"
+            )
+            enabled = xplayer_ready and action != "xplayer_stop" and (
+                action == "xplayer_play" and status.xplayer_playback_state == "paused"
+                or action == "xplayer_pause" and status.xplayer_playback_state == "playing"
+            )
+            button.configure(
+                state=self._tk.NORMAL if enabled else self._tk.DISABLED,
+                relief=self._tk.SUNKEN if active else self._tk.RAISED,
+                background=COLORS[
+                    "button_active_background" if active else "button_background"
+                ],
+            )
         if status.xplayer_preview_data_url != self._xplayer_preview_data:
             self._xplayer_preview_data = status.xplayer_preview_data_url
             self._xplayer_preview_photo = None

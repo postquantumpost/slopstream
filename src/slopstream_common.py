@@ -31,6 +31,7 @@ RECORD_ACTIONS = ("record", "pause_recording", "stop_recording")
 RECORD_COMPLETION_ACTIONS = ("done_recording",)
 XPLAYER_ACTIONS = ("select_xplayer1", "select_xplayer2")
 XPLAYER_SCAN_ACTION = "scan_xplayers"
+XPLAYER_CONTROL_ACTIONS = ("xplayer_play", "xplayer_pause", "xplayer_stop")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -81,6 +82,9 @@ BUTTON_LABELS = {
     "select_xplayer1": "xplayer1",
     "select_xplayer2": "xplayer2",
     "scan_xplayers": "scan",
+    "xplayer_play": "play",
+    "xplayer_pause": "pause",
+    "xplayer_stop": "stop",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -186,6 +190,7 @@ class PlayerStatus:
         "availability unknown"
     )
     xplayer_preview_data_url: str = ""
+    xplayer_playback_state: Literal["unknown", "playing", "paused"] = "unknown"
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -247,6 +252,8 @@ class PlayerStatus:
             "xplayer1_availability": self.xplayer1_availability,
             "xplayer2_availability": self.xplayer2_availability,
             "xplayer_preview_data_url": self.xplayer_preview_data_url,
+            "xplayer_control_actions": list(XPLAYER_CONTROL_ACTIONS),
+            "xplayer_playback_state": self.xplayer_playback_state,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

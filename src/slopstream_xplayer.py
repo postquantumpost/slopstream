@@ -11,7 +11,7 @@ import threading
 from typing import Callable, Literal
 
 from slopstream_common import log
-from utils_os import desktop_window_image, desktop_windows
+from utils_os import click_desktop_window, desktop_window_image, desktop_windows
 
 xplayer1_name = "fcbgvsl"
 xplayer2_name = "iyp"
@@ -28,6 +28,7 @@ class XPlayerStatus:
     )
     detection_started: bool = False
     preview_data_url: str = ""
+    playback_state: Literal["unknown", "playing", "paused"] = "unknown"
 
 
 XPlayerListener = Callable[[XPlayerStatus], None]
@@ -41,6 +42,7 @@ class XPlayerController:
         listener: XPlayerListener,
         window_provider: Callable[[], list[dict[str, int | str]]] = desktop_windows,
         image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
+        click_provider: Callable[[dict[str, int | str], int, int], None] = click_desktop_window,
     ) -> None:
         self._listener = listener
         self._commands: queue.Queue = queue.Queue()
@@ -48,6 +50,7 @@ class XPlayerController:
         self._status = XPlayerStatus()
         self._window_provider = window_provider
         self._image_provider = image_provider
+        self._click_provider = click_provider
         self._detection_started = False
         self._tracked_windows: dict[XPlayerId, dict[str, int | str]] = {}
 
@@ -67,6 +70,9 @@ class XPlayerController:
     def scan(self) -> None:
         self._commands.put(("scan",))
 
+    def control(self, action: Literal["play", "pause", "stop"]) -> None:
+        self._commands.put(("control", action))
+
     def _run(self) -> None:
         while True:
             command = self._commands.get()
@@ -77,12 +83,41 @@ class XPlayerController:
                 self._status = dataclasses.replace(
                     self._status, selected=selected,
                     preview_data_url=self._selected_preview(selected),
+                    playback_state=self._selected_playback_state(selected),
                 )
                 self._listener(self._status)
             elif command[0] == "detect":
                 self._detect()
             elif command[0] == "scan":
                 self._scan()
+            elif command[0] == "control":
+                self._control(command[1])
+
+    def _control(self, action: Literal["play", "pause", "stop"]) -> None:
+        selected = self._status.selected
+        if selected is None or self._status.playback_state == "unknown" or action == "stop":
+            return
+        tracked = self._tracked_windows.get(selected)
+        if tracked is None:
+            return
+        if action == "play" and self._status.playback_state != "paused":
+            return
+        if action == "pause" and self._status.playback_state != "playing":
+            return
+        feature = tracked.get("play_pause_box")
+        if not isinstance(feature, tuple) or len(feature) != 4:
+            return
+        left, top, right, bottom = feature
+        try:
+            self._click_provider(
+                tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
+            )
+        except Exception:
+            log.exception("%s click failed", selected)
+            return
+        next_state = "playing" if action == "play" else "paused"
+        self._status = dataclasses.replace(self._status, playback_state=next_state)
+        self._listener(self._status)
 
     def _detect(self) -> None:
         if self._detection_started:
@@ -115,6 +150,10 @@ class XPlayerController:
                     self._selected_preview(self._status.selected)
                     if self._status.selected is not None else ""
                 ),
+                playback_state=(
+                    self._selected_playback_state(self._status.selected)
+                    if self._status.selected is not None else "unknown"
+                ),
             )
             self._listener(self._status)
 
@@ -127,6 +166,12 @@ class XPlayerController:
 
     def _selected_preview(self, selected: XPlayerId) -> str:
         return str(self._tracked_windows.get(selected, {}).get("preview_data_url", ""))
+
+    def _selected_playback_state(
+        self, selected: XPlayerId,
+    ) -> Literal["unknown", "playing", "paused"]:
+        state = self._tracked_windows.get(selected, {}).get("playback_state", "unknown")
+        return state if state in ("playing", "paused") else "unknown"
 
 
 def _title_window_v1(
@@ -165,7 +210,7 @@ def xplayer1_detector_v1(
             continue
         preview = image.convert("RGB")
         original_size = preview.size
-        preview.thumbnail((128, 128))
+        preview.thumbnail((256, 256))
         from PIL import ImageDraw
 
         scale_x = preview.width / original_size[0]
@@ -183,6 +228,8 @@ def xplayer1_detector_v1(
         output = io.BytesIO()
         preview.save(output, format="PNG")
         matched = dict(window)
+        matched["play_pause_box"] = play_pause_button
+        matched["playback_state"] = _playback_state_v1(image, play_pause_button)
         matched["preview_data_url"] = (
             "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
         )
@@ -276,6 +323,7 @@ def _home_button_v1(
 def _play_pause_button_v1(image: object) -> tuple[int, int, int, int] | None:
     width, height = image.size
     minimum_area = max(16, width * height * 0.000025)
+    candidates = []
     for left, top, right, bottom, area in _color_components(
         image,
         lambda red, green, blue: min(red, green, blue) > 145
@@ -283,7 +331,34 @@ def _play_pause_button_v1(image: object) -> tuple[int, int, int, int] | None:
         (0.32, 0.72, 0.68, 0.99),
     ):
         component_width, component_height = right - left + 1, bottom - top + 1
-        if (area >= minimum_area and 0.55 <= component_width / component_height <= 1.8
-                and component_width >= width * 0.012 and component_height >= height * 0.016):
-            return left, top, right, bottom
-    return None
+        center_x = (left + right) / 2 / width
+        center_y = (top + bottom) / 2 / height
+        if (area >= minimum_area and 0.75 <= component_width / component_height <= 1.25
+                and component_width >= width * 0.012 and component_height >= height * 0.016
+                and 0.43 <= center_x <= 0.57 and center_y >= 0.78):
+            candidates.append((
+                abs(center_x - 0.5) + abs(center_y - 0.94),
+                left, top, right, bottom,
+            ))
+    return min(candidates)[1:] if candidates else None
+
+
+def _playback_state_v1(
+    image: object, button: tuple[int, int, int, int],
+) -> Literal["playing", "paused"]:
+    left, top, right, bottom = button
+    rgb = image.convert("RGB")
+    pixels = rgb.load()
+    width, height = right - left + 1, bottom - top + 1
+    center_left = left + int(width * 0.42)
+    center_right = left + int(width * 0.58)
+    center_top = top + int(height * 0.25)
+    center_bottom = top + int(height * 0.75)
+    center_dark = sum(
+        1 for y in range(center_top, center_bottom)
+        for x in range(center_left, center_right)
+        if max(pixels[x, y]) < 90
+    )
+    # Pause bars leave a clear light gap in the center; a play triangle fills it.
+    total = max(1, (center_right - center_left) * (center_bottom - center_top))
+    return "paused" if center_dark > total * 0.3 else "playing"

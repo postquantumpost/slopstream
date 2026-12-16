@@ -17,7 +17,7 @@ from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
     CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS,
     PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_ACTIONS, RECORD_COMPLETION_ACTIONS, RECORD_SOURCE_ACTIONS,
-    TOGGLE_ACTIONS, XPLAYER_ACTIONS, XPLAYER_SCAN_ACTION,
+    TOGGLE_ACTIONS, XPLAYER_ACTIONS, XPLAYER_SCAN_ACTION, XPLAYER_CONTROL_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
@@ -324,6 +324,8 @@ class ControlCenter:
             self._commands.put(("xplayer_action", action.removeprefix("select_")))
         elif action == XPLAYER_SCAN_ACTION:
             self.scan_xplayers()
+        elif action in XPLAYER_CONTROL_ACTIONS:
+            self._xplayer.control(action.removeprefix("xplayer_"))
         elif action not in (
             *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS,
             *PLAYLIST_SLOT_SWAP_ACTIONS,
@@ -1403,6 +1405,7 @@ class ControlCenter:
             xplayer1_availability=self._xplayer_status.availability[0],
             xplayer2_availability=self._xplayer_status.availability[1],
             xplayer_preview_data_url=self._xplayer_status.preview_data_url,
+            xplayer_playback_state=self._xplayer_status.playback_state,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

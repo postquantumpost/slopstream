@@ -38,7 +38,7 @@ WEB_PAGE = """<!DOCTYPE html>
   #record_sources { margin-top: 0; }
   #page_xplayer { justify-content: flex-start; }
   #xplayer_controls { align-self: flex-start; }
-  #xplayer_preview { max-width: 128px; max-height: 128px; align-self: flex-start; }
+  #xplayer_preview { max-width: 256px; max-height: 256px; align-self: flex-start; }
   .xplayer_row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
@@ -1252,6 +1252,30 @@ function renderXPlayers(s) {
     scan.textContent = s.button_labels.scan_xplayers;
     scan.addEventListener("click", () => perform("scan_xplayers"));
     container.prepend(scan);
+  }
+  let transport = byId("xplayer_transport");
+  if (!transport) {
+    transport = document.createElement("div");
+    transport.id = "xplayer_transport";
+    transport.className = "player_button_row";
+    for (const action of s.xplayer_control_actions) {
+      const button = document.createElement("button");
+      button.dataset.action = action;
+      button.textContent = s.button_labels[action];
+      button.addEventListener("click", () => perform(action));
+      transport.appendChild(button);
+    }
+    container.appendChild(transport);
+  }
+  const available = s.xplayer_selected
+    && s[s.xplayer_selected + "_availability"] === "available";
+  for (const button of transport.children) {
+    const active = (button.dataset.action === "xplayer_play" && s.xplayer_playback_state === "playing")
+      || (button.dataset.action === "xplayer_pause" && s.xplayer_playback_state === "paused");
+    button.classList.toggle("active", active);
+    button.disabled = !available || button.dataset.action === "xplayer_stop"
+      || (button.dataset.action === "xplayer_play" && s.xplayer_playback_state !== "paused")
+      || (button.dataset.action === "xplayer_pause" && s.xplayer_playback_state !== "playing");
   }
   byId("xplayer_preview").src = s.xplayer_preview_data_url;
   byId("xplayer_preview").hidden = !s.xplayer_preview_data_url;
