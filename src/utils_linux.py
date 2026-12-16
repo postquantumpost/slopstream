@@ -89,11 +89,31 @@ def desktop_window_image(window: dict[str, int | str]) -> object | None:
 def click_desktop_window(
     window: dict[str, int | str], relative_x: int, relative_y: int,
 ) -> None:
-    """Click a client-window point through XTest."""
+    """Send a click directly to an X11 client window without moving the pointer."""
     import ctypes
 
     x11 = ctypes.CDLL("libX11.so.6")
-    xtest = ctypes.CDLL("libXtst.so.6")
+    ulong = ctypes.c_ulong
+
+    class XButtonEvent(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int),
+            ("serial", ulong),
+            ("send_event", ctypes.c_int),
+            ("display", ctypes.c_void_p),
+            ("window", ulong),
+            ("root", ulong),
+            ("subwindow", ulong),
+            ("time", ulong),
+            ("x", ctypes.c_int),
+            ("y", ctypes.c_int),
+            ("x_root", ctypes.c_int),
+            ("y_root", ctypes.c_int),
+            ("state", ctypes.c_uint),
+            ("button", ctypes.c_uint),
+            ("same_screen", ctypes.c_int),
+        ]
+
     x11.XOpenDisplay.argtypes = []
     x11.XOpenDisplay.restype = ctypes.c_void_p
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
@@ -106,35 +126,20 @@ def click_desktop_window(
     try:
         x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
         x11.XDefaultRootWindow.restype = ctypes.c_ulong
-        x11.XTranslateCoordinates.argtypes = [
-            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
-            ctypes.c_int, ctypes.c_int,
-            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(ctypes.c_ulong),
+        x11.XSendEvent.argtypes = [
+            ctypes.c_void_p, ulong, ctypes.c_int, ctypes.c_long,
+            ctypes.POINTER(XButtonEvent),
         ]
-        x11.XTranslateCoordinates.restype = ctypes.c_int
-        xtest.XTestFakeMotionEvent.argtypes = [
-            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong,
-        ]
-        xtest.XTestFakeButtonEvent.argtypes = [
-            ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong,
-        ]
-        child_window = ctypes.c_ulong(int(window["handle"]))
-        root_window = ctypes.c_ulong(x11.XDefaultRootWindow(display))
-        origin_x = ctypes.c_int()
-        origin_y = ctypes.c_int()
-        child_return = ctypes.c_ulong()
-        if not x11.XTranslateCoordinates(
-            display, child_window, root_window, 0, 0,
-            ctypes.byref(origin_x), ctypes.byref(origin_y),
-            ctypes.byref(child_return),
-        ):
-            raise RuntimeError("can not translate external-player window coordinates")
-        x = origin_x.value + relative_x
-        y = origin_y.value + relative_y
-        xtest.XTestFakeMotionEvent(display, -1, x, y, 0)
-        xtest.XTestFakeButtonEvent(display, 1, True, 0)
-        xtest.XTestFakeButtonEvent(display, 1, False, 0)
+        x11.XSendEvent.restype = ctypes.c_int
+        client = ulong(int(window["handle"]))
+        root = ulong(x11.XDefaultRootWindow(display))
+        for event_type, mask in ((4, 1 << 2), (5, 1 << 3)):
+            event = XButtonEvent(
+                event_type, 0, 1, display, client, root, client, 0,
+                relative_x, relative_y, 0, 0, 0, 1, 1,
+            )
+            if not x11.XSendEvent(display, client, 1, mask, ctypes.byref(event)):
+                raise RuntimeError("X11 rejected the external-player click")
         x11.XFlush(display)
     finally:
         x11.XCloseDisplay(display)

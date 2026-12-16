@@ -1032,12 +1032,9 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(windows[0]["title"], "Fcbgvsl Cerzvhz")
 
     @unittest.skipUnless(os.name == "posix", "needs Linux X11 coordinate helper")
-    def test_linux_click_translates_client_origin(self):
+    def test_linux_click_sends_events_without_moving_pointer(self):
         import ctypes
         import utils_linux
-
-        x = types.SimpleNamespace(value=0)
-        y = types.SimpleNamespace(value=0)
 
         class Function:
             def __init__(self, implementation):
@@ -1048,31 +1045,24 @@ class ControlChainTest(TempDirTestCase):
             def __call__(self, *args):
                 return self.implementation(*args)
 
-        motions = []
+        sent = []
         fake_x11 = types.SimpleNamespace(
             XOpenDisplay=Function(lambda _: 1),
             XCloseDisplay=Function(lambda display: None),
             XDefaultRootWindow=Function(lambda display: 100),
-            XTranslateCoordinates=Function(
-                lambda display, source, destination, sx, sy, tx, ty, child:
-                (setattr(tx._obj, "value", 90), setattr(ty._obj, "value", 190), 1)[2]
+            XSendEvent=Function(
+                lambda display, window, propagate, mask, event:
+                sent.append((event._obj.type, event._obj.x, event._obj.y, mask)) or 1
             ),
             XFlush=Function(lambda display: None),
         )
-        fake_xtest = types.SimpleNamespace(
-            XTestFakeMotionEvent=Function(
-                lambda display, screen, click_x, click_y, delay:
-                motions.append((click_x, click_y))
-            ),
-            XTestFakeButtonEvent=Function(lambda *args: None),
-        )
-        with mock.patch("ctypes.CDLL", side_effect=[fake_x11, fake_xtest]):
+        with mock.patch("ctypes.CDLL", return_value=fake_x11):
             utils_linux.click_desktop_window(
                 {"handle": 22, "x": 100, "y": 200}, 10, 20,
             )
         self.assertEqual(fake_x11.XCloseDisplay.argtypes, [ctypes.c_void_p])
         self.assertEqual(fake_x11.XFlush.argtypes, [ctypes.c_void_p])
-        self.assertEqual(motions, [(100, 210)])
+        self.assertEqual(sent, [(4, 10, 20, 1 << 2), (5, 10, 20, 1 << 3)])
 
     def test_record_source_selection_is_shared_and_exclusive(self):
         control, waiter = self.start_control()
