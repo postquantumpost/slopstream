@@ -368,6 +368,7 @@ class AudioRecorderTest(TempDirTestCase):
             "import pathlib, sys\n"
             "output = pathlib.Path(sys.argv[-1])\n"
             "if '-filter_complex' in sys.argv:\n"
+            "    assert sys.argv[sys.argv.index('-q:a') + 1] == '0'\n"
             "    output.write_bytes(b'mp3')\n"
             "else:\n"
             "    output.write_bytes(b'wav')\n"

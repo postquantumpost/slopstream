@@ -193,7 +193,7 @@ class AudioRecorder:
                 [
                     self._ffmpeg_executable, "-hide_banner", "-loglevel", "error",
                     *inputs, "-filter_complex", filter_text, "-map", "[out]",
-                    "-codec:a", "libmp3lame", "-q:a", "2", "-y", str(encoded),
+                    "-codec:a", "libmp3lame", "-q:a", "0", "-y", str(encoded),
                 ],
                 stdin=subprocess.DEVNULL, capture_output=True, check=False,
                 creationflags=NO_CONSOLE_WINDOW,

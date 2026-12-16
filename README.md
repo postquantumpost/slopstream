@@ -401,7 +401,7 @@ to deselect it; deselecting a playlist does not change the current playlist.
   and wrap controls for their visible lists, without recursive search.
 - **record**: select **input** or **monitor** as the shared recording source,
   then record, pause, resume, or stop. Stopping encodes the completed recording
-  as `recording_N.mp3` in `./media/recordings/`. The lowest unused integer is
+  as `recording_N.mp3` in `./media/recordings/` using MP3 V0 VBR. The lowest unused integer is
   selected and reserved under an interprocess lock; temporary capture files are
   not shown in the file browser. **done recording** opens the completed file
   in the player tab.
