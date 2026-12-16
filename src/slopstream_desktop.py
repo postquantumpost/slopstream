@@ -505,6 +505,7 @@ class DesktopUI:
             self._record_buttons[action] = button
         self._record_path_label = tk.Label(record_page, anchor="w", justify="left")
         self._record_path_label.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        self._dismissed_record_path = ""
         record_completion_line = tk.Frame(record_page)
         record_completion_line.grid(row=3, column=0, sticky="w", pady=(6, 0))
         for action in RECORD_COMPLETION_ACTIONS:
@@ -727,6 +728,10 @@ class DesktopUI:
 
     def _select_tab(self, tab: str) -> None:
         """Show one tab's page; the choice belongs to this interface alone."""
+        if (tab == "record" and self._selected_tab != "record"
+                and self._control.status().record_successful):
+            self._dismissed_record_path = self._control.status().record_path
+            self._record_path_label.configure(text="")
         if self._selected_tab != tab and self._playlist_editor is not None:
             self._finish_playlist_edit(True)
         if tab in ("playlist", "playlists") and self._selected_tab != tab:
@@ -742,6 +747,8 @@ class DesktopUI:
         self._update_spinner()
 
     def _done_recording(self) -> None:
+        self._dismissed_record_path = self._control.status().record_path
+        self._record_path_label.configure(text="")
         self._control.perform("done_recording")
         self._select_tab("player")
 
@@ -1484,7 +1491,10 @@ class DesktopUI:
                     "button_active_background" if action == record_active else "button_background"
                 ],
             )
-        self._record_path_label.configure(text=status.record_path)
+        displayed_record_path = (
+            "" if status.record_path == self._dismissed_record_path else status.record_path
+        )
+        self._record_path_label.configure(text=displayed_record_path)
         self._record_buttons["done_recording"].configure(
             state=self._tk.NORMAL if (
                 status.record_successful and status.record_state == "stopped"

@@ -340,7 +340,7 @@ class ControlCenter:
                         self._playlist_advance_enabled = False
                         self._playlist_resume_pending = False
                         self._playlist_playback_detached = False
-                        if method == "open_and_play" and self._playlist_path:
+                        if self._playlist_path:
                             self._playlist_playback_detached = not self._playlist_contains_media(args[0])
                     elif method == "stop":
                         self._playlist_advance_enabled = False
@@ -399,7 +399,12 @@ class ControlCenter:
                         self._recorder.stop()
                     elif (action == "done_recording" and self._record_status.successful
                           and self._record_status.state == "stopped" and self._record_status.path):
-                        self._commands.put(("player", "open", (Path(self._record_status.path),)))
+                        path = Path(self._record_status.path)
+                        self._record_status = dataclasses.replace(
+                            self._record_status, path="", successful=False, message="",
+                        )
+                        self._restamp_status()
+                        self._commands.put(("player", "open", (path,)))
             elif kind == "duration":
                 _, cancel, path, duration = command
                 if cancel is self._duration_cancel and not cancel.is_set():
@@ -1260,7 +1265,7 @@ class ControlCenter:
         if self._restore_entry_pending and self._restore_entry_pending.playlist_path != self._playlist_path:
             self._restore_entry_pending = None
         detached = self._playlist_playback_detached or (
-            bool(self._playlist_path) and bool(status.media_path) and status.state in (STATE_PLAYING, STATE_PAUSED)
+            bool(self._playlist_path) and bool(status.media_path)
             and not self._playlist_contains_media(status.media_path)
         )
         visible, position_base_seconds, duration_seconds = self._playlist_timeline(status)

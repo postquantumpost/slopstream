@@ -894,6 +894,7 @@ class ControlChainTest(TempDirTestCase):
                 inner_self.listener = listener
                 inner_self.number = -1
                 inner_self.path = ""
+                inner_self.state = "stopped"
 
             def start(inner_self):
                 pass
@@ -905,24 +906,33 @@ class ControlChainTest(TempDirTestCase):
                 pass
 
             def record(inner_self, source):
-                inner_self.number += 1
-                inner_self.path = str(self.tmp_dir / f"recording_{inner_self.number}.mp3")
-                Path(inner_self.path).write_bytes(b"recording")
+                if inner_self.state != "paused":
+                    inner_self.number += 1
+                    inner_self.path = str(self.tmp_dir / f"recording_{inner_self.number}.mp3")
+                    Path(inner_self.path).write_bytes(b"recording")
+                inner_self.state = "recording"
                 inner_self.listener(slopstream_recorder.RecorderStatus(
                     state="recording", path=inner_self.path,
                 ))
 
             def pause(inner_self):
+                inner_self.state = "paused"
                 inner_self.listener(slopstream_recorder.RecorderStatus(
                     state="paused", path=inner_self.path,
                 ))
 
             def stop(inner_self):
+                inner_self.state = "stopped"
                 inner_self.listener(slopstream_recorder.RecorderStatus(
                     state="stopped", path=inner_self.path, successful=True,
                 ))
 
         control, waiter = self.start_control(recorder_factory=FakeRecorder)
+        playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create_from_files(
+            "Mix", [str(self.media)],
+        )
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
         self.assertEqual(control.status().record_state, "stopped")
         control.perform("record")
         waiter.wait_for(lambda s: s.record_state == "recording")
@@ -934,7 +944,15 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.record_state == "stopped" and s.record_successful)
         completed_path = control.status().record_path
         control.perform("done_recording")
-        waiter.wait_for(lambda s: s.media_path == completed_path and s.state == "stopped")
+        waiter.wait_for(lambda s: (
+            s.media_path == completed_path and s.state == "stopped" and not s.record_path
+        ))
+        self.assertFalse(control.status().record_successful)
+        self.assertTrue(control.status().playlist_playback_detached)
+        self.assertFalse(control.status().to_dict()["playlist_playback_active"])
+        self.assertEqual(
+            control.status().to_dict()["playlist_status_text"], "no playlist selected",
+        )
         control.perform("record")
         control.report("new recording")
         waiter.wait_for(lambda s: "new recording" in s.app_status and s.record_path.endswith("recording_1.mp3"))
@@ -3722,6 +3740,20 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: "input selected" in s.app_status)
             desktop._render(control.status())
             self.assertEqual(str(buttons["select_record_input"]["relief"]), "sunken")
+            completed = self.tmp_dir / "recording_9.mp3"
+            completed.write_bytes(b"recording")
+            control._recorder_status_changed(slopstream_recorder.RecorderStatus(
+                state="stopped", path=str(completed), successful=True,
+            ))
+            waiter.wait_for(lambda s: s.record_successful and s.record_path == str(completed))
+            desktop._render(control.status())
+            self.assertEqual(desktop._record_path_label.cget("text"), str(completed))
+            desktop._select_tab("player")
+            desktop._select_tab("record")
+            self.assertEqual(desktop._record_path_label.cget("text"), "")
+            desktop._record_buttons["done_recording"].invoke()
+            self.assertEqual(desktop._selected_tab, "player")
+            waiter.wait_for(lambda s: not s.record_path and s.media_path == str(completed))
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
@@ -4681,6 +4713,8 @@ const document = {createElement() {
 let selected = "";
 const perform = action => { selected = action; };
 let selectedTab = "";
+let latest = null;
+let dismissedRecordPath = "";
 const selectTab = tab => { selectedTab = tab; };
 """ + page[start:end] + """
 const status = {
@@ -4694,6 +4728,7 @@ const status = {
     record: "record", pause_recording: "pause", stop_recording: "stop",
     done_recording: "done recording"}
 };
+latest = status;
 renderRecordSources(status);
 const sources = byId("record_sources");
 assert.deepEqual(sources.children.map(b => b.attributes["aria-pressed"]), ["true", "false"]);
@@ -4712,6 +4747,7 @@ assert.equal(byId("record_completion").children[0].disabled, false);
 byId("record_completion").children[0].click();
 assert.equal(selected, "done_recording");
 assert.equal(selectedTab, "player");
+assert.equal(byId("record_path").textContent, "");
 """
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

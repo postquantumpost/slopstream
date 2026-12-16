@@ -246,6 +246,7 @@ let audioBlocked = false;  // the browser refused to start audio without a user 
 let closedMessage = "";  // set once this web interface is closed
 let localAppMessage = "";  // this browser's own news for the application status line
 let selectedTab = "";  // each web interface picks its own tab
+let dismissedRecordPath = "";
 let copyFeedbackTimer = null;  // restores the copy button label after a copy
 let browseLocation = null;
 let browseSelected = null;
@@ -518,6 +519,10 @@ function renderTabs(s) {
 
 function selectTab(tab) {
   const previous = selectedTab;
+  if (tab === "record" && previous !== "record" && latest && latest.record_successful) {
+    dismissedRecordPath = latest.record_path;
+    byId("record_path").textContent = "";
+  }
   if (previous !== tab && playlistEdit) { finishPlaylistEdit(true); }
   selectedTab = tab;
   for (const page of byId("tab_panel").children) { page.hidden = page.dataset.tab !== tab; }
@@ -1154,9 +1159,11 @@ function renderRecordSources(s) {
       || (action === "stop_recording" && s.record_state !== "stopped")
     );
   }
-  byId("record_path").textContent = s.record_path;
+  byId("record_path").textContent = s.record_path === dismissedRecordPath ? "" : s.record_path;
   const completion = byId("record_completion");
   renderButtons(completion, s.record_completion_controls, s.button_labels, () => {
+    dismissedRecordPath = latest.record_path;
+    byId("record_path").textContent = "";
     perform("done_recording");
     selectTab("player");
   }, 0);
