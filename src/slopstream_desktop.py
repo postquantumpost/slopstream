@@ -33,6 +33,7 @@ from slopstream_common import (
     TAB_LABELS,
     TABS,
     TOGGLE_ACTIONS,
+    XPLAYER_ACTIONS,
     PlayerStatus,
     find_app_image,
     log,
@@ -526,6 +527,23 @@ class DesktopUI:
                                command=self._done_recording, state=tk.DISABLED)
             self._record_buttons[action] = button
             button.pack(side=tk.LEFT)
+
+        xplayer_page = self._tab_pages["xplayer"]
+        self._xplayer_buttons: dict[str, tk.Button] = {}
+        self._xplayer_status_labels: dict[str, tk.Label] = {}
+        for row, action in enumerate(XPLAYER_ACTIONS):
+            line = tk.Frame(xplayer_page)
+            line.grid(row=row, column=0, sticky="w", pady=(0, 6))
+            button = tk.Button(
+                line, text=BUTTON_LABELS[action],
+                command=lambda a=action: self._control.perform(a),
+            )
+            button.pack(side=tk.LEFT, padx=(0, 8))
+            self._xplayer_buttons[action] = button
+            self._xplayer_status_labels[action] = tk.Label(
+                line, text="availability unknown", anchor="w",
+            )
+            self._xplayer_status_labels[action].pack(side=tk.LEFT)
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -1542,6 +1560,17 @@ class DesktopUI:
                 status.record_successful and status.record_state == "stopped"
             ) else self._tk.DISABLED,
         )
+        for action, button in self._xplayer_buttons.items():
+            player = action.removeprefix("select_")
+            active = status.xplayer_selected == player
+            button.configure(
+                relief=self._tk.SUNKEN if active else self._tk.RAISED,
+                background=COLORS[
+                    "button_active_background" if active else "button_background"
+                ],
+            )
+            availability = getattr(status, player + "_availability")
+            self._xplayer_status_labels[action].configure(text=availability)
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
             enabled = not (

@@ -52,6 +52,7 @@ import slopstream_version  # noqa: E402
 import slopstream_volume  # noqa: E402
 import slopstream_volume_linux  # noqa: E402
 import slopstream_web  # noqa: E402
+import slopstream_xplayer  # noqa: E402
 import utils_os  # noqa: E402
 
 WAIT_SECONDS = 5.0  # seconds to wait for a status change before failing
@@ -877,6 +878,20 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_xplayer_has_no_default_selection_and_uses_worker_thread(self):
+        control, waiter = self.start_control()
+        self.assertIsNone(control.status().xplayer_selected)
+        self.assertEqual(control.status().xplayer1_availability, "availability unknown")
+        self.assertEqual(control.status().xplayer2_availability, "availability unknown")
+        control.perform("select_xplayer2")
+        waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
+        self.assertTrue(control._xplayer._thread.is_alive())
+        self.assertEqual(control._xplayer._thread.name, "XPlayerController")
+        control.perform("select_xplayer1")
+        waiter.wait_for(lambda s: s.xplayer_selected == "xplayer1")
+        self.assertEqual(slopstream_xplayer.xplayer1_name, "fcbgvsl")
+        self.assertEqual(slopstream_xplayer.xplayer2_name, "iyp")
+
     def test_record_source_selection_is_shared_and_exclusive(self):
         control, waiter = self.start_control()
         self.assertEqual(control.status().record_source, "input")
@@ -2955,12 +2970,17 @@ class WebUITest(TempDirTestCase):
         self.assertIn('id="record_completion"', page)
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
-        self.assertEqual(status["tabs"][-2:], ["auth", "record"])
+        self.assertIn('id="page_xplayer" data-tab="xplayer"', page)
+        self.assertEqual(status["tabs"][-3:], ["auth", "record", "xplayer"])
         self.assertEqual(status["record_source"], "input")
         self.assertEqual(status["record_source_controls"], ["select_record_input", "select_record_monitor"])
         self.assertEqual(status["record_controls"], ["record", "pause_recording", "stop_recording"])
         self.assertEqual(status["record_state"], "stopped")
         self.assertEqual(status["record_completion_controls"], ["done_recording"])
+        self.assertEqual(status["xplayer_controls"], ["select_xplayer1", "select_xplayer2"])
+        self.assertIsNone(status["xplayer_selected"])
+        self.assertEqual(status["xplayer1_availability"], "availability unknown")
+        self.assertEqual(status["xplayer2_availability"], "availability unknown")
         for action, source in (("select_record_monitor", "monitor"), ("select_record_input", "input")):
             with self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + action, data=b"", method="POST",
@@ -2970,6 +2990,11 @@ class WebUITest(TempDirTestCase):
             self.waiter.wait_for(lambda s: action in s.app_status)
             with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
                 self.assertEqual(json.load(response)["record_source"], source)
+        with self.urlopen(urllib.request.Request(
+            self.base_url + "/api/select_xplayer2", data=b"", method="POST",
+        ), timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
 
     def read_event(self, events):
         line = events.readline().decode("utf-8")
@@ -3769,13 +3794,24 @@ class DesktopQuitTest(TempDirTestCase):
     def test_record_tab_shows_shared_exclusive_source(self):
         control, waiter, desktop = self.make_desktop()
         try:
-            self.assertEqual(list(desktop._tab_buttons)[-2:], ["auth", "record"])
+            self.assertEqual(list(desktop._tab_buttons)[-3:], ["auth", "record", "xplayer"])
             desktop._select_tab("record")
             desktop._render(control.status())
             buttons = desktop._record_source_buttons
             self.assertEqual(buttons["select_record_input"].cget("text"), "input")
             self.assertEqual(buttons["select_record_monitor"].cget("text"), "monitor")
             self.assertEqual(str(buttons["select_record_input"]["relief"]), "sunken")
+            self.assertIsNone(control.status().xplayer_selected)
+            self.assertEqual(
+                desktop._xplayer_status_labels["select_xplayer1"].cget("text"),
+                "availability unknown",
+            )
+            self.assertEqual(
+                desktop._xplayer_status_labels["select_xplayer2"].cget("text"),
+                "availability unknown",
+            )
+            desktop._xplayer_buttons["select_xplayer2"].invoke()
+            waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
             self.assertEqual(str(buttons["select_record_monitor"]["relief"]), "raised")
             self.assertEqual(desktop._record_buttons["record"]["state"], "normal")
             self.assertEqual(desktop._record_buttons["pause_recording"]["state"], "disabled")

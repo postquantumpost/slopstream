@@ -29,6 +29,7 @@ PLAYLIST_SLOT_SWAP_ACTIONS = ("swap_current_and_a", "swap_current_and_b", "swap_
 RECORD_SOURCE_ACTIONS = ("select_record_input", "select_record_monitor")
 RECORD_ACTIONS = ("record", "pause_recording", "stop_recording")
 RECORD_COMPLETION_ACTIONS = ("done_recording",)
+XPLAYER_ACTIONS = ("select_xplayer1", "select_xplayer2")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -76,6 +77,8 @@ BUTTON_LABELS = {
     "pause_recording": "pause",
     "stop_recording": "stop",
     "done_recording": "done recording",
+    "select_xplayer1": "xplayer1",
+    "select_xplayer2": "xplayer2",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -87,7 +90,7 @@ BUTTON_LABELS = {
 COPIED_FEEDBACK_MILLISECONDS = 1500
 
 # Tabs shown by every user interface, in display order. Each interface picks its own tab.
-TABS = ("player", "playlist", "playlists", "file_browse", "auth", "record")
+TABS = ("player", "playlist", "playlists", "file_browse", "auth", "record", "xplayer")
 TAB_LABELS = {
     "player": "player",
     "playlist": "playlist",
@@ -95,6 +98,7 @@ TAB_LABELS = {
     "file_browse": "file browse",
     "auth": "auth",
     "record": "record",
+    "xplayer": "xplayer",
 }
 # Dark mode colors shared by every user interface: blue text on a black background.
 COLORS = {
@@ -172,6 +176,13 @@ class PlayerStatus:
     record_path: str = ""
     record_successful: bool = False
     record_message: str = ""
+    xplayer_selected: Literal["xplayer1", "xplayer2"] | None = None
+    xplayer1_availability: Literal["availability unknown", "unavailable", "available"] = (
+        "availability unknown"
+    )
+    xplayer2_availability: Literal["availability unknown", "unavailable", "available"] = (
+        "availability unknown"
+    )
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -228,6 +239,10 @@ class PlayerStatus:
             "record_path": self.record_path,
             "record_successful": self.record_successful,
             "record_message": self.record_message,
+            "xplayer_controls": list(XPLAYER_ACTIONS),
+            "xplayer_selected": self.xplayer_selected,
+            "xplayer1_availability": self.xplayer1_availability,
+            "xplayer2_availability": self.xplayer2_availability,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

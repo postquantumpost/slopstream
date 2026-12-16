@@ -405,6 +405,8 @@ to deselect it; deselecting a playlist does not change the current playlist.
   selected and reserved under an interprocess lock; temporary capture files are
   not shown in the file browser. **done recording** opens the completed file
   in the player tab.
+- **xplayer**: select external player 1 or 2. No player is selected by default,
+  and availability remains unknown until external-player checks are added.
 
 ### Playlist files
 

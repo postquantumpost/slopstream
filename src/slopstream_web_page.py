@@ -36,6 +36,7 @@ WEB_PAGE = """<!DOCTYPE html>
   .player_button_row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; margin-top: 6px; }
   #controls { margin-top: 10px; }
   #record_sources { margin-top: 0; }
+  .xplayer_row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
   button:hover:enabled { background: var(--button_hover_background); }
@@ -232,6 +233,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="record_controls" class="player_button_row"></div>
 <div id="record_path" class="tab_message"></div>
 <div id="record_completion" class="player_button_row"></div>
+</div>
+<div class="tab_page" id="page_xplayer" data-tab="xplayer" hidden>
+<div id="xplayer_controls"></div>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -1203,6 +1207,36 @@ function renderRecordSources(s) {
   }
 }
 
+function renderXPlayers(s) {
+  const container = byId("xplayer_controls");
+  const key = s.xplayer_controls.join(",");
+  if (container.dataset.actions !== key) {
+    container.dataset.actions = key;
+    container.replaceChildren();
+    for (const action of s.xplayer_controls) {
+      const row = document.createElement("div");
+      row.className = "xplayer_row";
+      const button = document.createElement("button");
+      button.dataset.action = action;
+      button.textContent = s.button_labels[action];
+      button.addEventListener("click", () => perform(action));
+      const status = document.createElement("span");
+      status.dataset.player = action.slice("select_".length);
+      row.append(button, status);
+      container.appendChild(row);
+    }
+  }
+  for (const row of container.children) {
+    const button = row.children[0];
+    const status = row.children[1];
+    button.classList.toggle("active", button.dataset.action === "select_" + s.xplayer_selected);
+    button.setAttribute(
+      "aria-pressed", String(button.dataset.action === "select_" + s.xplayer_selected),
+    );
+    status.textContent = s[status.dataset.player + "_availability"];
+  }
+}
+
 function render(s) {
   if (closedMessage) { return; }
   latest = s;
@@ -1234,6 +1268,7 @@ function render(s) {
   renderButtons(byId("interface_controls"), s.interface_controls, s.button_labels, interfaceAction, 2);
   renderTabs(s);
   renderRecordSources(s);
+  renderXPlayers(s);
   renderAuth(s.auth);
   renderPlaylists(s);
   byId("add_playlist").textContent = s.button_labels.add_playlist;

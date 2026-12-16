@@ -16,12 +16,14 @@ from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
     CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS,
-    PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_ACTIONS, RECORD_COMPLETION_ACTIONS, RECORD_SOURCE_ACTIONS, TOGGLE_ACTIONS,
+    PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_ACTIONS, RECORD_COMPLETION_ACTIONS, RECORD_SOURCE_ACTIONS,
+    TOGGLE_ACTIONS, XPLAYER_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
 from slopstream_player import MediaPlayer
 from slopstream_recorder import AudioRecorder, RecorderListener, RecorderStatus
+from slopstream_xplayer import XPlayerController, XPlayerListener, XPlayerStatus
 
 if TYPE_CHECKING:
     from slopstream_playlist import PlaylistStore
@@ -32,6 +34,7 @@ NO_INTERFACE_TIMEOUT_SECONDS = 15.0  # seconds without any interface before stop
 
 PlayerFactory = Callable[[StatusListener], MediaPlayer]
 RecorderFactory = Callable[[RecorderListener], AudioRecorder]
+XPlayerFactory = Callable[[XPlayerListener], XPlayerController]
 
 
 class ControlCenter:
@@ -57,6 +60,7 @@ class ControlCenter:
         playlist_store: PlaylistStore | None = None,
         state_store: StateStore | None = None,
         recorder_factory: RecorderFactory = AudioRecorder,
+        xplayer_factory: XPlayerFactory = XPlayerController,
     ) -> None:
         self._commands: queue.Queue = queue.Queue()
         self._lock = threading.Lock()  # guards _status, _listeners and _exit_listeners
@@ -91,6 +95,7 @@ class ControlCenter:
         self._random_play = False
         self._record_source: Literal["input", "monitor"] = "input"
         self._record_status = RecorderStatus()
+        self._xplayer_status = XPlayerStatus()
         self._random_remaining: list[int] | None = None
         self._seek_remaining: list[int] | None = None
         self._repeat_current_allowed = True
@@ -111,6 +116,7 @@ class ControlCenter:
         self._restore_entry_pending: AppState | None = None
         self._player = player_factory(self._player_status_changed)
         self._recorder = recorder_factory(self._recorder_status_changed)
+        self._xplayer = xplayer_factory(self._xplayer_status_changed)
         self._thread = threading.Thread(target=self._run, name="ControlCenter")
 
     # lifecycle
@@ -118,6 +124,7 @@ class ControlCenter:
         self._player.start()
         self._duration_thread.start()
         self._recorder.start()
+        self._xplayer.start()
         if self._playlist_store is not None:
             self._commands.put(("refresh_playlists",))
         self._thread.start()
@@ -128,6 +135,7 @@ class ControlCenter:
         self._commands.put(None)
         self._thread.join()
         self._recorder.shutdown()
+        self._xplayer.shutdown()
         self._player.shutdown()
 
     def request_exit(self, reason: str) -> None:
@@ -306,6 +314,8 @@ class ControlCenter:
             self._commands.put(("record_source", action.removeprefix("select_record_")))
         elif action in RECORD_ACTIONS or action in RECORD_COMPLETION_ACTIONS:
             self._commands.put(("record_action", action))
+        elif action in XPLAYER_ACTIONS:
+            self._commands.put(("xplayer_action", action.removeprefix("select_")))
         elif action not in (
             *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS,
             *PLAYLIST_SLOT_SWAP_ACTIONS,
@@ -320,6 +330,9 @@ class ControlCenter:
 
     def _recorder_status_changed(self, status: RecorderStatus) -> None:
         self._commands.put(("record_status", status))
+
+    def _xplayer_status_changed(self, status: XPlayerStatus) -> None:
+        self._commands.put(("xplayer_status", status))
 
     def _run(self) -> None:
         while True:
@@ -394,6 +407,12 @@ class ControlCenter:
             elif kind == "record_status":
                 self._record_status = command[1]
                 self._restamp_status()
+            elif kind == "xplayer_status":
+                self._xplayer_status = command[1]
+                self._restamp_status()
+            elif kind == "xplayer_action":
+                if not self._exiting:
+                    self._xplayer.select(command[1])
             elif kind == "record_action":
                 if not self._exiting:
                     action = command[1]
@@ -1372,6 +1391,9 @@ class ControlCenter:
             record_source=self._record_source,
             record_state=self._record_status.state, record_path=self._record_status.path,
             record_successful=self._record_status.successful, record_message=self._record_status.message,
+            xplayer_selected=self._xplayer_status.selected,
+            xplayer1_availability=self._xplayer_status.availability[0],
+            xplayer2_availability=self._xplayer_status.availability[1],
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:
