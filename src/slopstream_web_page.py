@@ -38,6 +38,7 @@ WEB_PAGE = """<!DOCTYPE html>
   #record_sources { margin-top: 0; }
   #page_xplayer { justify-content: flex-start; }
   #xplayer_controls { align-self: flex-start; }
+  #xplayer_preview { max-width: 128px; max-height: 128px; align-self: flex-start; }
   .xplayer_row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }
@@ -238,6 +239,7 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 <div class="tab_page" id="page_xplayer" data-tab="xplayer" hidden>
 <div id="xplayer_controls"></div>
+<img id="xplayer_preview" alt="Selected external player capture" hidden>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -1217,10 +1219,12 @@ function renderXPlayers(s) {
   const key = s.xplayer_controls.join(",");
   if (container.dataset.actions !== key) {
     container.dataset.actions = key;
+    container.dataset.scan = "";
     container.replaceChildren();
     for (const action of s.xplayer_controls) {
       const row = document.createElement("div");
       row.className = "xplayer_row";
+      row.dataset.kind = "row";
       const button = document.createElement("button");
       button.dataset.action = action;
       button.textContent = s.button_labels[action];
@@ -1232,6 +1236,7 @@ function renderXPlayers(s) {
     }
   }
   for (const row of container.children) {
+    if (row.dataset.kind !== "row") { continue; }
     const button = row.children[0];
     const status = row.children[1];
     button.classList.toggle("active", button.dataset.action === "select_" + s.xplayer_selected);
@@ -1240,6 +1245,16 @@ function renderXPlayers(s) {
     );
     status.textContent = s[status.dataset.player + "_availability"];
   }
+  if (!container.dataset.scan) {
+    container.dataset.scan = "true";
+    const scan = document.createElement("button");
+    scan.id = "xplayer_scan";
+    scan.textContent = s.button_labels.scan_xplayers;
+    scan.addEventListener("click", () => perform("scan_xplayers"));
+    container.prepend(scan);
+  }
+  byId("xplayer_preview").src = s.xplayer_preview_data_url;
+  byId("xplayer_preview").hidden = !s.xplayer_preview_data_url;
 }
 
 function render(s) {

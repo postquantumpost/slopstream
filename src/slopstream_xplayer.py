@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import codecs
+import base64
+import io
 import queue
 import threading
 from typing import Callable, Literal
@@ -25,6 +27,7 @@ class XPlayerStatus:
         "availability unknown", "availability unknown",
     )
     detection_started: bool = False
+    preview_data_url: str = ""
 
 
 XPlayerListener = Callable[[XPlayerStatus], None]
@@ -61,16 +64,25 @@ class XPlayerController:
     def detect(self) -> None:
         self._commands.put(("detect",))
 
+    def scan(self) -> None:
+        self._commands.put(("scan",))
+
     def _run(self) -> None:
         while True:
             command = self._commands.get()
             if command is None:
                 return
             if command[0] == "select" and command[1] in ("xplayer1", "xplayer2"):
-                self._status = dataclasses.replace(self._status, selected=command[1])
+                selected = command[1]
+                self._status = dataclasses.replace(
+                    self._status, selected=selected,
+                    preview_data_url=self._selected_preview(selected),
+                )
                 self._listener(self._status)
             elif command[0] == "detect":
                 self._detect()
+            elif command[0] == "scan":
+                self._scan()
 
     def _detect(self) -> None:
         if self._detection_started:
@@ -99,8 +111,22 @@ class XPlayerController:
                 self._tracked_windows[player] = match
             self._status = dataclasses.replace(
                 self._status, availability=tuple(availability),
+                preview_data_url=(
+                    self._selected_preview(self._status.selected)
+                    if self._status.selected is not None else ""
+                ),
             )
             self._listener(self._status)
+
+    def _scan(self) -> None:
+        self._detection_started = False
+        self._tracked_windows.clear()
+        self._status = XPlayerStatus()
+        self._listener(self._status)
+        self._detect()
+
+    def _selected_preview(self, selected: XPlayerId) -> str:
+        return str(self._tracked_windows.get(selected, {}).get("preview_data_url", ""))
 
 
 def _title_window_v1(
@@ -131,11 +157,36 @@ def xplayer1_detector_v1(
         blue_circle = _blue_circle_v1(image)
         if blue_circle is None:
             continue
-        if not _home_button_v1(image, blue_circle):
+        home_button = _home_button_v1(image, blue_circle)
+        if home_button is None:
             continue
-        if not _play_pause_button_v1(image):
+        play_pause_button = _play_pause_button_v1(image)
+        if play_pause_button is None:
             continue
-        return window
+        preview = image.convert("RGB")
+        original_size = preview.size
+        preview.thumbnail((128, 128))
+        from PIL import ImageDraw
+
+        scale_x = preview.width / original_size[0]
+        scale_y = preview.height / original_size[1]
+        draw = ImageDraw.Draw(preview)
+        for feature in (blue_circle, home_button, play_pause_button):
+            left, top, right, bottom = feature
+            draw.rectangle(
+                (
+                    round(left * scale_x), round(top * scale_y),
+                    round(right * scale_x), round(bottom * scale_y),
+                ),
+                outline=(0, 255, 0), width=1,
+            )
+        output = io.BytesIO()
+        preview.save(output, format="PNG")
+        matched = dict(window)
+        matched["preview_data_url"] = (
+            "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+        )
+        return matched
     return None
 
 
@@ -200,7 +251,9 @@ def _blue_circle_v1(image: object) -> tuple[int, int, int, int] | None:
     return max(candidates, default=None)[1:] if candidates else None
 
 
-def _home_button_v1(image: object, blue_circle: tuple[int, int, int, int]) -> bool:
+def _home_button_v1(
+    image: object, blue_circle: tuple[int, int, int, int],
+) -> tuple[int, int, int, int] | None:
     width, height = image.size
     circle_top, circle_bottom = blue_circle[1], blue_circle[3]
     tolerance = max(circle_bottom - circle_top + 1, int(height * 0.025))
@@ -216,11 +269,11 @@ def _home_button_v1(image: object, blue_circle: tuple[int, int, int, int]) -> bo
         component_width, component_height = right - left + 1, bottom - top + 1
         if (area >= minimum_area and 0.5 <= component_width / component_height <= 2.0
                 and component_width >= width * 0.006 and component_height >= height * 0.008):
-            return True
-    return False
+            return left, top, right, bottom
+    return None
 
 
-def _play_pause_button_v1(image: object) -> bool:
+def _play_pause_button_v1(image: object) -> tuple[int, int, int, int] | None:
     width, height = image.size
     minimum_area = max(16, width * height * 0.000025)
     for left, top, right, bottom, area in _color_components(
@@ -232,5 +285,5 @@ def _play_pause_button_v1(image: object) -> bool:
         component_width, component_height = right - left + 1, bottom - top + 1
         if (area >= minimum_area and 0.55 <= component_width / component_height <= 1.8
                 and component_width >= width * 0.012 and component_height >= height * 0.016):
-            return True
-    return False
+            return left, top, right, bottom
+    return None

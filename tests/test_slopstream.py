@@ -940,10 +940,47 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(calls, [1, 2])
         tracked = controller._tracked_windows["xplayer1"]
         self.assertEqual((tracked["handle"], tracked["process_id"]), (11, 101))
+        self.assertTrue(tracked["preview_data_url"].startswith("data:image/png;base64,"))
+        import base64
+        import io
+
+        from PIL import Image
+
+        preview = Image.open(io.BytesIO(base64.b64decode(
+            tracked["preview_data_url"].partition(",")[2],
+        ))).convert("RGB")
+        self.assertLessEqual(preview.width, 128)
+        self.assertLessEqual(preview.height, 128)
+        pixel_source = (
+            preview.get_flattened_data() if hasattr(preview, "get_flattened_data")
+            else preview.getdata()
+        )
+        green_pixels = [
+            pixel for pixel in pixel_source
+            if pixel[1] > 200 and pixel[0] < 100 and pixel[2] < 100
+        ]
+        self.assertTrue(green_pixels)
         self.assertEqual(captured, [11])
         controller.detect()
         time.sleep(0.05)
         self.assertEqual(calls, [1, 2])
+
+        controller.select("xplayer1")
+        selected = statuses.get(timeout=WAIT_SECONDS)
+        self.assertEqual(selected.selected, "xplayer1")
+        self.assertEqual(selected.preview_data_url, tracked["preview_data_url"])
+        controller.scan()
+        reset = statuses.get(timeout=WAIT_SECONDS)
+        self.assertIsNone(reset.selected)
+        self.assertEqual(reset.availability, (
+            "availability unknown", "availability unknown",
+        ))
+        self.assertEqual(reset.preview_data_url, "")
+        scanning = statuses.get(timeout=WAIT_SECONDS)
+        self.assertTrue(scanning.detection_started)
+        self.assertEqual(statuses.get(timeout=WAIT_SECONDS).availability[0], "available")
+        self.assertEqual(statuses.get(timeout=WAIT_SECONDS).availability[1], "unavailable")
+        self.assertEqual(calls, [1, 2, 3, 4])
 
     def test_xplayer1_detector_uses_contents_after_title_miss(self):
         from PIL import Image, ImageDraw
@@ -968,7 +1005,7 @@ class ControlChainTest(TempDirTestCase):
         match = slopstream_xplayer.xplayer1_detector_v1(
             windows, slopstream_xplayer.xplayer1_name, image_for,
         )
-        self.assertIs(match, windows[1])
+        self.assertEqual(match["handle"], windows[1]["handle"])
         self.assertEqual(captures, [1, 2])
 
     def test_linux_window_parser_separates_client_from_title(self):
@@ -3072,6 +3109,7 @@ class WebUITest(TempDirTestCase):
         self.assertIsNone(status["xplayer_selected"])
         self.assertEqual(status["xplayer1_availability"], "availability unknown")
         self.assertEqual(status["xplayer2_availability"], "availability unknown")
+        self.assertEqual(status["xplayer_preview_data_url"], "")
         for action, source in (("select_record_monitor", "monitor"), ("select_record_input", "input")):
             with self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + action, data=b"", method="POST",
@@ -3901,6 +3939,7 @@ class DesktopQuitTest(TempDirTestCase):
                 desktop._xplayer_status_labels["select_xplayer2"].cget("text"),
                 "availability unknown",
             )
+            self.assertEqual(desktop._xplayer_scan_button.cget("text"), "scan")
             desktop._select_tab("xplayer")
             desktop._root.update()
             page_height = desktop._tab_pages["xplayer"].winfo_height()

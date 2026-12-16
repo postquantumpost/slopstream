@@ -34,6 +34,7 @@ from slopstream_common import (
     TABS,
     TOGGLE_ACTIONS,
     XPLAYER_ACTIONS,
+    XPLAYER_SCAN_ACTION,
     PlayerStatus,
     find_app_image,
     log,
@@ -531,10 +532,16 @@ class DesktopUI:
         xplayer_page = self._tab_pages["xplayer"]
         xplayer_page.rowconfigure(0, weight=0)
         xplayer_page.rowconfigure(1, weight=0)
-        xplayer_page.rowconfigure(2, weight=1)
+        xplayer_page.rowconfigure(2, weight=0)
+        xplayer_page.rowconfigure(3, weight=1)
+        self._xplayer_scan_button = tk.Button(
+            xplayer_page, text=BUTTON_LABELS[XPLAYER_SCAN_ACTION],
+            command=self._control.scan_xplayers,
+        )
+        self._xplayer_scan_button.grid(row=0, column=0, sticky="nw", pady=(0, 6))
         self._xplayer_buttons: dict[str, tk.Button] = {}
         self._xplayer_status_labels: dict[str, tk.Label] = {}
-        for row, action in enumerate(XPLAYER_ACTIONS):
+        for row, action in enumerate(XPLAYER_ACTIONS, start=1):
             line = tk.Frame(xplayer_page)
             line.grid(row=row, column=0, sticky="nw", pady=(0, 6))
             button = tk.Button(
@@ -547,6 +554,10 @@ class DesktopUI:
                 line, text="availability unknown", anchor="w",
             )
             self._xplayer_status_labels[action].pack(side=tk.LEFT)
+        self._xplayer_preview_data = ""
+        self._xplayer_preview_photo = None
+        self._xplayer_preview_label = tk.Label(xplayer_page, anchor="nw")
+        self._xplayer_preview_label.grid(row=3, column=0, sticky="nw")
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -1576,6 +1587,18 @@ class DesktopUI:
             )
             availability = getattr(status, player + "_availability")
             self._xplayer_status_labels[action].configure(text=availability)
+        if status.xplayer_preview_data_url != self._xplayer_preview_data:
+            self._xplayer_preview_data = status.xplayer_preview_data_url
+            self._xplayer_preview_photo = None
+            if self._xplayer_preview_data.startswith("data:image/png;base64,"):
+                import base64
+                import io
+                from PIL import Image, ImageTk
+
+                payload = base64.b64decode(self._xplayer_preview_data.partition(",")[2])
+                image = Image.open(io.BytesIO(payload))
+                self._xplayer_preview_photo = ImageTk.PhotoImage(image, master=self._root)
+            self._xplayer_preview_label.configure(image=self._xplayer_preview_photo or "")
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
             enabled = not (
