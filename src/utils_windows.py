@@ -89,9 +89,15 @@ def desktop_windows() -> list[dict[str, int | str]]:
         user32.GetWindowTextW(handle, buffer, len(buffer))
         process_id = ctypes.wintypes.DWORD()
         user32.GetWindowThreadProcessId(handle, ctypes.byref(process_id))
+        rectangle = ctypes.wintypes.RECT()
+        user32.GetWindowRect(handle, ctypes.byref(rectangle))
         windows.append({
             "handle": int(handle),
             "process_id": int(process_id.value),
+            "x": int(rectangle.left),
+            "y": int(rectangle.top),
+            "width": int(rectangle.right - rectangle.left),
+            "height": int(rectangle.bottom - rectangle.top),
             "title": buffer.value,
             "detector_platform": "win32",
         })
@@ -99,6 +105,20 @@ def desktop_windows() -> list[dict[str, int | str]]:
 
     user32.EnumWindows(visit, 0)
     return windows
+
+
+def desktop_window_image(window: dict[str, int | str]) -> object | None:
+    """Capture one Win32 window region, returning a Pillow image."""
+    try:
+        from PIL import ImageGrab
+
+        x, y = int(window["x"]), int(window["y"])
+        width, height = int(window["width"]), int(window["height"])
+        if width <= 0 or height <= 0:
+            return None
+        return ImageGrab.grab(bbox=(x, y, x + width, y + height))
+    except (ImportError, KeyError, OSError, ValueError):
+        return None
 
 
 def neighbor_mac(address: str) -> str | None:

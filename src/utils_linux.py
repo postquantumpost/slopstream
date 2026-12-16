@@ -23,7 +23,7 @@ def desktop_windows() -> list[dict[str, int | str]]:
     """Return visible X11 window metadata from the window manager."""
     try:
         result = subprocess.run(
-            ["wmctrl", "-l", "-p"], capture_output=True, text=True, check=False,
+            ["wmctrl", "-l", "-p", "-G"], capture_output=True, text=True, check=False,
             timeout=5, creationflags=NO_CONSOLE_WINDOW,
         )
     except OSError:
@@ -32,21 +32,40 @@ def desktop_windows() -> list[dict[str, int | str]]:
     if result.returncode != 0:
         return windows
     for line in result.stdout.splitlines():
-        columns = line.split(None, 4)
-        if len(columns) != 5:
+        columns = line.split(None, 7)
+        if len(columns) != 8:
             continue
         try:
             handle = int(columns[0], 16)
             process_id = int(columns[2])
+            x, y, width, height = (int(value) for value in columns[3:7])
         except ValueError:
             continue
         windows.append({
             "handle": handle,
             "process_id": process_id,
-            "title": columns[4],
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+            "title": columns[7],
             "detector_platform": "x11",
         })
     return windows
+
+
+def desktop_window_image(window: dict[str, int | str]) -> object | None:
+    """Capture one X11 window region, returning a Pillow image."""
+    try:
+        from PIL import ImageGrab
+
+        x, y = int(window["x"]), int(window["y"])
+        width, height = int(window["width"]), int(window["height"])
+        if width <= 0 or height <= 0:
+            return None
+        return ImageGrab.grab(bbox=(x, y, x + width, y + height), xdisplay="")
+    except (ImportError, KeyError, OSError, ValueError):
+        return None
 
 
 def recording_input_arguments(source: str, ffmpeg_executable: str) -> list[str]:

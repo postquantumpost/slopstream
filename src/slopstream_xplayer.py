@@ -9,7 +9,7 @@ import threading
 from typing import Callable, Literal
 
 from slopstream_common import log
-from utils_os import desktop_windows
+from utils_os import desktop_window_image, desktop_windows
 
 xplayer1_name = "fcbgvsl"
 xplayer2_name = "iyp"
@@ -37,12 +37,14 @@ class XPlayerController:
         self,
         listener: XPlayerListener,
         window_provider: Callable[[], list[dict[str, int | str]]] = desktop_windows,
+        image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
     ) -> None:
         self._listener = listener
         self._commands: queue.Queue = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="XPlayerController")
         self._status = XPlayerStatus()
         self._window_provider = window_provider
+        self._image_provider = image_provider
         self._detection_started = False
         self._tracked_windows: dict[XPlayerId, dict[str, int | str]] = {}
 
@@ -87,6 +89,7 @@ class XPlayerController:
                 match = detector(
                     windows,
                     xplayer1_name if player == "xplayer1" else xplayer2_name,
+                    self._image_provider,
                 )
             except Exception:
                 log.exception("%s detection failed", player)
@@ -112,11 +115,122 @@ def _title_window_v1(
 
 def xplayer1_detector_v1(
     windows: list[dict[str, int | str]], obfuscated_name: str,
+    image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
 ) -> dict[str, int | str] | None:
-    return _title_window_v1(windows, obfuscated_name)
+    player_name = codecs.decode(obfuscated_name, "rot_13").capitalize()
+    title_matches = []
+    other_windows = []
+    for window in windows:
+        title = window.get("title")
+        (title_matches if isinstance(title, str) and title.startswith(player_name)
+         else other_windows).append(window)
+    for window in title_matches + other_windows:
+        image = image_provider(window)
+        if image is None:
+            continue
+        blue_circle = _blue_circle_v1(image)
+        if blue_circle is None:
+            continue
+        if not _home_button_v1(image, blue_circle):
+            continue
+        if not _play_pause_button_v1(image):
+            continue
+        return window
+    return None
 
 
 def xplayer2_detector_v1(
     windows: list[dict[str, int | str]], obfuscated_name: str,
+    image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
 ) -> dict[str, int | str] | None:
+    del image_provider
     return _title_window_v1(windows, obfuscated_name)
+
+
+def _color_components(image: object, condition: Callable[[int, int, int], bool],
+                       bounds: tuple[float, float, float, float]) -> list[tuple[int, int, int, int, int]]:
+    rgb = image.convert("RGB")
+    width, height = rgb.size
+    left, top, right, bottom = (
+        int(width * bounds[0]), int(height * bounds[1]),
+        int(width * bounds[2]), int(height * bounds[3]),
+    )
+    pixels = rgb.load()
+    seen: set[tuple[int, int]] = set()
+    components = []
+    for y in range(top, bottom):
+        for x in range(left, right):
+            start = (x, y)
+            if start in seen or not condition(*pixels[x, y]):
+                continue
+            stack = [start]
+            seen.add(start)
+            points = []
+            while stack:
+                current_x, current_y = stack.pop()
+                points.append((current_x, current_y))
+                for neighbor in (
+                    (current_x - 1, current_y), (current_x + 1, current_y),
+                    (current_x, current_y - 1), (current_x, current_y + 1),
+                ):
+                    nx, ny = neighbor
+                    if (left <= nx < right and top <= ny < bottom
+                            and neighbor not in seen and condition(*pixels[nx, ny])):
+                        seen.add(neighbor)
+                        stack.append(neighbor)
+            xs = [point[0] for point in points]
+            ys = [point[1] for point in points]
+            components.append((min(xs), min(ys), max(xs), max(ys), len(points)))
+    return components
+
+
+def _blue_circle_v1(image: object) -> tuple[int, int, int, int] | None:
+    width, height = image.size
+    minimum_area = max(20, width * height * 0.00008)
+    candidates = []
+    for left, top, right, bottom, area in _color_components(
+        image,
+        lambda red, green, blue: blue > 120 and blue - red > 45 and blue - green > 10,
+        (0.68, 0.0, 1.0, 0.18),
+    ):
+        component_width, component_height = right - left + 1, bottom - top + 1
+        if (area >= minimum_area and 0.5 <= component_width / component_height <= 2.0
+                and component_width >= width * 0.012 and component_height >= height * 0.018):
+            candidates.append((area, left, top, right, bottom))
+    return max(candidates, default=None)[1:] if candidates else None
+
+
+def _home_button_v1(image: object, blue_circle: tuple[int, int, int, int]) -> bool:
+    width, height = image.size
+    circle_top, circle_bottom = blue_circle[1], blue_circle[3]
+    tolerance = max(circle_bottom - circle_top + 1, int(height * 0.025))
+    row_top = max(0, circle_top - tolerance) / height
+    row_bottom = min(height, circle_bottom + tolerance + 1) / height
+    minimum_area = max(8, width * height * 0.000012)
+    for left, top, right, bottom, area in _color_components(
+        image,
+        lambda red, green, blue: min(red, green, blue) > 130
+        and max(red, green, blue) - min(red, green, blue) < 75,
+        (0.08, row_top, 0.65, row_bottom),
+    ):
+        component_width, component_height = right - left + 1, bottom - top + 1
+        if (area >= minimum_area and 0.5 <= component_width / component_height <= 2.0
+                and component_width >= width * 0.006 and component_height >= height * 0.008):
+            return True
+    return False
+
+
+def _play_pause_button_v1(image: object) -> bool:
+    width, height = image.size
+    minimum_area = max(16, width * height * 0.000025)
+    for left, top, right, bottom, area in _color_components(
+        image,
+        lambda red, green, blue: min(red, green, blue) > 145
+        and max(red, green, blue) - min(red, green, blue) < 65,
+        (0.32, 0.72, 0.68, 0.99),
+    ):
+        component_width, component_height = right - left + 1, bottom - top + 1
+        if (area >= minimum_area and 0.55 <= component_width / component_height <= 1.8
+                and component_width >= width * 0.012 and component_height >= height * 0.016):
+            return True
+    return False

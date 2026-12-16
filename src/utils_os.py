@@ -28,6 +28,7 @@ NO_CONSOLE_WINDOW = _platform.NO_CONSOLE_WINDOW
 neighbor_mac = _platform.neighbor_mac
 recording_input_arguments = _platform.recording_input_arguments
 desktop_windows = _platform.desktop_windows
+desktop_window_image = _platform.desktop_window_image
 lock_file = _platform.lock_file
 unlock_file = _platform.unlock_file
 suspend_process = _platform.suspend_process

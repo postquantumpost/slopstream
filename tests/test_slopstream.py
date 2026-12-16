@@ -893,6 +893,8 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(slopstream_xplayer.xplayer2_name, "iyp")
 
     def test_xplayer_detection_runs_sequentially_and_tracks_matching_windows(self):
+        from PIL import Image, ImageDraw
+
         statuses = queue.Queue()
         windows = [
             {"handle": 11, "process_id": 101,
@@ -906,7 +908,20 @@ class ControlChainTest(TempDirTestCase):
             calls.append(len(calls) + 1)
             return windows
 
-        controller = slopstream_xplayer.XPlayerController(statuses.put, provide_windows)
+        image = Image.new("RGB", (800, 700), "black")
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((748, 32, 780, 64), fill=(30, 120, 245))
+        draw.ellipse((150, 35, 174, 59), fill=(240, 240, 240))
+        draw.ellipse((385, 570, 415, 600), fill=(240, 240, 240))
+        captured = []
+
+        def provide_image(window):
+            captured.append(window["handle"])
+            return image if window["handle"] == 11 else None
+
+        controller = slopstream_xplayer.XPlayerController(
+            statuses.put, provide_windows, provide_image,
+        )
         controller.start()
         self.addCleanup(controller.shutdown)
         controller.detect()
@@ -925,9 +940,36 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(calls, [1, 2])
         tracked = controller._tracked_windows["xplayer1"]
         self.assertEqual((tracked["handle"], tracked["process_id"]), (11, 101))
+        self.assertEqual(captured, [11])
         controller.detect()
         time.sleep(0.05)
         self.assertEqual(calls, [1, 2])
+
+    def test_xplayer1_detector_uses_contents_after_title_miss(self):
+        from PIL import Image, ImageDraw
+
+        invalid = Image.new("RGB", (800, 700), "black")
+        draw = ImageDraw.Draw(invalid)
+        draw.ellipse((748, 32, 780, 64), fill=(30, 120, 245))
+        valid = invalid.copy()
+        draw = ImageDraw.Draw(valid)
+        draw.ellipse((150, 35, 174, 59), fill=(240, 240, 240))
+        draw.ellipse((385, 570, 415, 600), fill=(240, 240, 240))
+        windows = [
+            {"handle": 1, "title": "unrelated"},
+            {"handle": 2, "title": "also unrelated"},
+        ]
+        captures = []
+
+        def image_for(window):
+            captures.append(window["handle"])
+            return invalid if window["handle"] == 1 else valid
+
+        match = slopstream_xplayer.xplayer1_detector_v1(
+            windows, slopstream_xplayer.xplayer1_name, image_for,
+        )
+        self.assertIs(match, windows[1])
+        self.assertEqual(captures, [1, 2])
 
     def test_record_source_selection_is_shared_and_exclusive(self):
         control, waiter = self.start_control()
