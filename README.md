@@ -372,6 +372,9 @@ to deselect it; deselecting a playlist does not change the current playlist.
   removed playlist are cleared from the slots and remaining slots move up.
   Playback from a removed playlist finishes the current media, then stops.
   Both buttons are disabled when no playlist is selected or current.
+  The **clear slot** buttons empty slots without deleting playlists. The three
+  **swap** buttons exchange the specified slots, including an empty slot.
+  Swapping the current playlist does not interrupt the playing media.
   The A and B buttons are not implemented yet.
 - **file browse**: a scrollable file and directory picker. Home lists media
   directories, the application's working directory, and the user's home
@@ -503,6 +506,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
 - `POST /api/clear_current_playlist_slot`, `POST /api/clear_a_playlist_slot`,
   `POST /api/clear_b_playlist_slot` - empty a playlist slot without deleting
   the playlist
+- `POST /api/swap_current_and_a`, `POST /api/swap_current_and_b`,
+  `POST /api/swap_a_and_b` - exchange two playlist slots
 - `POST /api/refresh_playlists` - refresh the available playlist names
 - `GET /slopstream.jpeg` - the application image
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)
@@ -601,7 +606,7 @@ queue work, so every interface thread may call them.
 | Group | Methods |
 | --- | --- |
 | player actions | `play()`, `pause()`, `back_10_seconds()`, `forward_10_seconds()`, `stop()`, `open_media(path)`, `open_and_play(path)`, `media_finished(media_id)`, `perform(action)` (controls and toggles by name) |
-| playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `add_to_playlist_a()`, `add_to_playlist_b()`, `clear_current_playlist_slot()`, `clear_a_playlist_slot()`, `clear_b_playlist_slot()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
+| playlist actions | `open_playlist(path)`, `play_playlist(path)`, `remove_playlist(path)`, `create_playlist(source, on_complete=None)`, `rename_playlist(path, name)`, `add_to_playlist()`, `add_to_playlist_a()`, `add_to_playlist_b()`, `clear_current_playlist_slot()`, `clear_a_playlist_slot()`, `clear_b_playlist_slot()`, `swap_current_and_a()`, `swap_current_and_b()`, `swap_a_and_b()`, `play_playlist_entry(path, revision, index)`, `remove_playlist_entry(path, revision, index)`, `randomize_playlist(path, revision, new_list)`, `refresh_playlists()` |
 | interface actions | `quit_all(source)`, `request_exit(reason)` |
 | interface presence | `desktop_opened()`, `desktop_closed()`, `web_client_connected()`, `web_client_disconnected()` |
 | status up | `status()`, `add_listener(listener)`, `remove_listener(listener)`, `report(message)`, `set_web_url(url)` |

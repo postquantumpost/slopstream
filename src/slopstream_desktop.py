@@ -23,6 +23,7 @@ from slopstream_common import (
     NAVIGATION_ACTIONS,
     PLAYLIST_SLOT_ADD_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS,
+    PLAYLIST_SLOT_SWAP_ACTIONS,
     COPIED_FEEDBACK_MILLISECONDS,
     INTERFACE_ACTIONS,
     STATE_PLAYING,
@@ -352,7 +353,14 @@ class DesktopUI:
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
-        self._make_playlist_search("playlists", playlist_page, 5, self._playlist_list, columnspan=2)
+        playlist_swap_actions = tk.Frame(playlist_page)
+        playlist_swap_actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        for action in PLAYLIST_SLOT_SWAP_ACTIONS:
+            button = tk.Button(playlist_swap_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
+                               command=lambda a=action: self._playlist_list_action(a))
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._playlist_list_buttons[action] = button
+        self._make_playlist_search("playlists", playlist_page, 6, self._playlist_list, columnspan=2)
 
         browse_page = self._tab_pages["file_browse"]
         self._browse_location: str | None = None
@@ -786,13 +794,16 @@ class DesktopUI:
             ("clear_current_playlist_slot", bool(status.playlist_path)),
             ("clear_a_playlist_slot", status.playlist_a is not None),
             ("clear_b_playlist_slot", status.playlist_b is not None),
+            ("swap_current_and_a", bool(status.playlist_path) or status.playlist_a is not None),
+            ("swap_current_and_b", bool(status.playlist_path) or status.playlist_b is not None),
+            ("swap_a_and_b", status.playlist_a is not None or status.playlist_b is not None),
         ):
             self._playlist_list_buttons[action].configure(
                 state=self._tk.NORMAL if populated else self._tk.DISABLED,
             )
 
     def _playlist_list_action(self, action: str) -> None:
-        if action in PLAYLIST_SLOT_CLEAR_ACTIONS:
+        if action in (*PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS):
             self._control.perform(action)
             return
         selected = self._playlist_list.curselection()

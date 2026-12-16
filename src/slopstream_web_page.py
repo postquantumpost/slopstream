@@ -89,7 +89,8 @@ WEB_PAGE = """<!DOCTYPE html>
     background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
   #playlist_list, #playlist_file_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
     border: 1px solid var(--button_border); }
-  #playlist_file_actions, #playlist_list_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #playlist_file_actions, #playlist_list_actions, #playlist_slot_swap_actions {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   #page_auth { overflow: auto; gap: 6px; }
   #auth_first_line { display: flex; gap: 6px; align-items: center; }
   #auth_password { flex: 1; min-width: 0; color: var(--text); background: var(--button_background);
@@ -177,6 +178,10 @@ WEB_PAGE = """<!DOCTYPE html>
 <button id="play_playlist" disabled></button><button id="remove_playlist" disabled></button>
 <button id="clear_current_playlist_slot" disabled></button>
 <button id="clear_a_playlist_slot" disabled></button><button id="clear_b_playlist_slot" disabled></button>
+</div>
+<div id="playlist_slot_swap_actions">
+<button id="swap_current_and_a" disabled></button><button id="swap_current_and_b" disabled></button>
+<button id="swap_a_and_b" disabled></button>
 </div>
 <div class="list_search" id="playlist_list_search">
 <input id="playlist_list_search_terms" type="text" aria-label="Search playlists">
@@ -676,6 +681,9 @@ function updatePlaylistListButtons() {
   byId("clear_current_playlist_slot").disabled = !latest || !latest.playlist_path || !!closedMessage;
   byId("clear_a_playlist_slot").disabled = !latest || !latest.playlist_a || !!closedMessage;
   byId("clear_b_playlist_slot").disabled = !latest || !latest.playlist_b || !!closedMessage;
+  byId("swap_current_and_a").disabled = !latest || !(latest.playlist_path || latest.playlist_a) || !!closedMessage;
+  byId("swap_current_and_b").disabled = !latest || !(latest.playlist_path || latest.playlist_b) || !!closedMessage;
+  byId("swap_a_and_b").disabled = !latest || !(latest.playlist_a || latest.playlist_b) || !!closedMessage;
 }
 
 function renderPlaylists(s) {
@@ -697,7 +705,8 @@ function renderPlaylists(s) {
   for (const action of ["play_entry", "remove_entry", "randomize_order", "randomize_new"]) {
     byId(action).textContent = s.button_labels[action];
   }
-  for (const action of ["play_playlist", "remove_playlist", ...s.playlist_slot_clear_controls]) {
+  for (const action of ["play_playlist", "remove_playlist", ...s.playlist_slot_clear_controls,
+                        ...s.playlist_slot_swap_controls]) {
     byId(action).textContent = s.button_labels[action];
   }
   byId("randomize_order").disabled = !s.playlist_path;
@@ -789,7 +798,8 @@ for (const action of ["play_playlist", "remove_playlist"]) {
     }
   });
 }
-for (const action of ["clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot"]) {
+for (const action of ["clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot",
+                      "swap_current_and_a", "swap_current_and_b", "swap_a_and_b"]) {
   byId(action).addEventListener("click", () => perform(action));
 }
 async function playlistFileAction(action, index) {

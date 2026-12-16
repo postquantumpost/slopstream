@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Callable, Literal
 from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
-    CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS, TOGGLE_ACTIONS,
+    CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS,
+    PLAYLIST_SLOT_SWAP_ACTIONS, TOGGLE_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
@@ -262,6 +263,15 @@ class ControlCenter:
     def clear_b_playlist_slot(self) -> None:
         self._commands.put(("clear_playlist_slot", "b"))
 
+    def swap_current_and_a(self) -> None:
+        self._commands.put(("swap_playlist_slots", "current", "a"))
+
+    def swap_current_and_b(self) -> None:
+        self._commands.put(("swap_playlist_slots", "current", "b"))
+
+    def swap_a_and_b(self) -> None:
+        self._commands.put(("swap_playlist_slots", "a", "b"))
+
     def refresh_playlists(self) -> None:
         if self._playlist_store is not None:
             self._commands.put(("refresh_playlists",))
@@ -280,6 +290,7 @@ class ControlCenter:
             self._commands.put(("toggle", action))
         elif action not in (
             *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS,
+            *PLAYLIST_SLOT_SWAP_ACTIONS,
         ):
             raise ValueError(f"unknown action: {action}")
         else:
@@ -411,6 +422,9 @@ class ControlCenter:
             elif kind == "clear_playlist_slot":
                 if not self._exiting:
                     self._clear_playlist_slot(command[1])
+            elif kind == "swap_playlist_slots":
+                if not self._exiting:
+                    self._swap_playlist_slots(command[1], command[2])
             elif kind == "rename_playlist":
                 if not self._exiting:
                     self._rename_playlist(command[1], command[2])
@@ -796,6 +810,43 @@ class ControlCenter:
             self._playlist_b = None
         else:
             raise ValueError(f"unknown playlist slot: {slot}")
+        self._restamp_status()
+
+    def _swap_playlist_slots(self, first: str, second: str) -> None:
+        if first == "a" and second == "b":
+            self._playlist_a, self._playlist_b = self._playlist_b, self._playlist_a
+        elif first == "current" and second in ("a", "b"):
+            other = self._playlist_a if second == "a" else self._playlist_b
+            current = (self._playlist_path, self._playlist_name) if self._playlist_path else None
+            if other:
+                try:
+                    if self._playlist_store is None:
+                        raise ValueError("playlist storage is not configured")
+                    data, revision = self._playlist_store.read_snapshot(Path(other[0]))
+                except (OSError, ValueError) as error:
+                    self._playlist_error(error, "swap_playlist_slots")
+                    return
+                self._playlist_path, self._playlist_name = other[0], data["name"]
+                self._playlist_files, self._playlist_revision = tuple(data["files"]), revision
+            else:
+                self._playlist_path = self._playlist_name = self._playlist_revision = ""
+                self._playlist_files = ()
+            if (self._playing_entry and self._playing_entry[0] == self._playlist_path
+                    and self._playing_entry[3] != self._playlist_revision):
+                self._playing_entry = None
+                self._playlist_playback_detached = True
+                self._app_message = "Playlist changed; playing entry is no longer tracked"
+            elif self._playing_entry:
+                self._playlist_playback_detached = self._playing_entry[0] != self._playlist_path
+            if second == "a":
+                self._playlist_a = current
+            else:
+                self._playlist_b = current
+        else:
+            raise ValueError(f"unknown playlist slots: {first}, {second}")
+        if self._playlist_error_action == "swap_playlist_slots":
+            self._playlist_error_message = ""
+            self._playlist_error_action = ""
         self._restamp_status()
 
     def _create_playlist(self, source: Path) -> str:

@@ -1354,6 +1354,108 @@ class ControlChainTest(TempDirTestCase):
         self.assertTrue(playlist.exists())
         self.assertTrue(self.media.exists())
 
+    def test_swap_playlist_slots_keeps_playback_and_loads_new_current(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        other_media = self.tmp_dir / "Other.mp3"
+        other_media.write_bytes(b"other")
+        first = store.create("First", str(other_media))
+        second = store.create("Second", str(other_media))
+        third = store.create("Third", str(self.media))
+        for playlist in (first, second, third):
+            control.open_playlist(playlist)
+        control.play_playlist(str(third))
+        waiter.wait_for(lambda s: s.playlist_path == str(third) and s.state == "playing")
+        media_id = control.status().media_id
+
+        control.swap_current_and_a()
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.playlist_a == (str(third), "Third"))
+        status = control.status()
+        self.assertEqual(status.playlist_files, (str(other_media),))
+        self.assertTrue(status.playlist_revision)
+        self.assertEqual((status.state, status.media_path, status.media_id), ("playing", str(self.media), media_id))
+
+        control.swap_current_and_b()
+        waiter.wait_for(lambda s: s.playlist_path == str(first) and s.playlist_b == (str(second), "Second"))
+        control.swap_a_and_b()
+        waiter.wait_for(lambda s: s.playlist_a == (str(second), "Second") and s.playlist_b == (str(third), "Third"))
+        self.assertEqual(control.status().playlist_path, str(first))
+        self.assertEqual((control.status().state, control.status().media_id), ("playing", media_id))
+        self.assertTrue(all(path.exists() for path in (first, second, third)))
+
+    def test_swap_with_empty_slots_preserves_playing_media(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create("Mix", str(self.media))
+        control.open_playlist(playlist)
+        control.play_playlist(str(playlist))
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
+        media_id = control.status().media_id
+        control.swap_current_and_a()
+        waiter.wait_for(lambda s: not s.playlist_path and s.playlist_a == (str(playlist), "Mix"))
+        self.assertEqual((control.status().state, control.status().media_id), ("playing", media_id))
+        control.swap_a_and_b()
+        waiter.wait_for(lambda s: s.playlist_a is None and s.playlist_b == (str(playlist), "Mix"))
+        control.swap_current_and_b()
+        control.report("swap complete")
+        waiter.wait_for(lambda s: "swap complete" in s.app_status)
+        status = control.status()
+        self.assertEqual((status.playlist_path, status.playlist_a, status.playlist_b), (str(playlist), None, None))
+        self.assertEqual((status.state, status.media_id), ("playing", media_id))
+
+    def test_swap_with_unavailable_playlist_leaves_slots_unchanged(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        first = store.create("First", str(self.media))
+        second = store.create("Second", str(self.media))
+        control.open_playlist(first)
+        control.open_playlist(second)
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.playlist_a == (str(first), "First"))
+        first.unlink()
+        control.swap_current_and_a()
+        waiter.wait_for(lambda s: "Playlist action failed" in s.app_status)
+        self.assertEqual((control.status().playlist_path, control.status().playlist_a),
+                         (str(second), (str(first), "First")))
+
+    def test_swap_does_not_attribute_playback_to_a_different_playlist_with_same_media(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        first = store.create("First", str(self.media))
+        second = store.create("Second", str(self.media))
+        control.open_playlist(first)
+        control.open_playlist(second)
+        control.play_playlist(str(second))
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "playing")
+        control.swap_current_and_a()
+        waiter.wait_for(lambda s: s.playlist_path == str(first) and s.playlist_a == (str(second), "Second"))
+        self.assertTrue(control.status().playlist_playback_detached)
+        self.assertFalse(control.status().to_dict()["playlist_playback_active"])
+        control.swap_current_and_a()
+        control.report("swap back complete")
+        waiter.wait_for(lambda s: "swap back complete" in s.app_status)
+        self.assertTrue(control.status().to_dict()["playlist_playback_active"])
+
+    def test_swap_back_detaches_playback_if_playlist_changed(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create("Mix", str(self.media))
+        control.open_playlist(playlist)
+        control.play_playlist(str(playlist))
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
+        control.swap_current_and_a()
+        waiter.wait_for(lambda s: not s.playlist_path and s.playlist_a == (str(playlist), "Mix"))
+        store.append(playlist, str(self.media))
+        control.swap_current_and_a()
+        waiter.wait_for(lambda s: "Playlist changed; playing entry is no longer tracked" in s.app_status)
+        self.assertEqual(control.status().playlist_files, (str(self.media), str(self.media)))
+        self.assertTrue(control.status().playlist_playback_detached)
+        self.assertEqual(control.status().state, "playing")
+        control.swap_current_and_a()
+        control.swap_current_and_a()
+        control.report("second swap complete")
+        waiter.wait_for(lambda s: "second swap complete" in s.app_status)
+        self.assertTrue(control.status().playlist_playback_detached)
+
     def test_remove_selected_playlist_and_failed_remove_keep_other_slots(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -2683,6 +2785,71 @@ expectHidden(true);
         self.assertTrue(first.exists())
         self.assertTrue(second.exists())
 
+    def test_swap_playlist_slot_api(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        playlist = store.create("Mix", str(self.media))
+        self.control.open_playlist(playlist)
+        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        for action, expected in (
+            ("swap_current_and_a", (None, (str(playlist), "Mix"), None)),
+            ("swap_a_and_b", (None, None, (str(playlist), "Mix"))),
+            ("swap_current_and_b", (str(playlist), None, None)),
+        ):
+            with self.urlopen(urllib.request.Request(
+                self.base_url + "/api/" + action, data=b"", method="POST",
+            ), timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+            self.control.report(action)
+            self.waiter.wait_for(lambda s: action in s.app_status)
+            status = self.control.status()
+            self.assertEqual((status.playlist_path or None, status.playlist_a, status.playlist_b), expected)
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            status = json.load(response)
+        self.assertEqual(status["playlist_slot_swap_controls"],
+                         ["swap_current_and_a", "swap_current_and_b", "swap_a_and_b"])
+        self.assertEqual(
+            [status["button_labels"][action] for action in status["playlist_slot_swap_controls"]],
+            ["swap current and A", "swap current and B", "swap A and B"],
+        )
+        self.assertEqual(
+            [status["button_labels"][action] for action in status["playlist_slot_clear_controls"]],
+            ["clear slot current", "clear slot A", "clear slot B"],
+        )
+        with self.urlopen(self.base_url, timeout=WAIT_SECONDS) as response:
+            page = response.read().decode("utf-8")
+        swap_row = page.split('<div id="playlist_slot_swap_actions">', 1)[1].split("</div>", 1)[0]
+        for action in status["playlist_slot_swap_controls"]:
+            self.assertIn(f'id="{action}"', swap_row)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web playlist buttons")
+    def test_swap_playlist_buttons_follow_slot_state(self):
+        page = slopstream_web.WEB_PAGE
+        start = page.index("function updatePlaylistListButtons()")
+        end = page.index("\nfunction renderPlaylists", start)
+        script = """
+const assert = require("node:assert/strict");
+const nodes = {};
+const byId = id => nodes[id] ??= {};
+const selectedPlaylistPath = () => "";
+let latest = null;
+let closedMessage = "";
+""" + page[start:end] + """
+function check(current, a, b, expected) {
+  latest = {playlist_path: current, playlist_a: a, playlist_b: b};
+  updatePlaylistListButtons();
+  assert.deepEqual(["swap_current_and_a", "swap_current_and_b", "swap_a_and_b"]
+    .map(id => !byId(id).disabled), expected);
+}
+check("", null, null, [false, false, false]);
+check("current", null, null, [true, true, false]);
+check("", {path: "a"}, null, [true, false, true]);
+check("", null, {path: "b"}, [false, true, true]);
+closedMessage = "closed";
+check("current", {path: "a"}, {path: "b"}, [false, false, false]);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_add_from_browse_api_resolves_directory_and_recursive_files(self):
         self.web._browser = slopstream_browse.FileBrowser([self.tmp_dir])
         nested = self.tmp_dir / "nested"
@@ -3587,6 +3754,34 @@ class DesktopQuitTest(TempDirTestCase):
                                 for button in desktop._playlist_list_buttons.values()))
             self.assertFalse(playlist.exists())
             self.assertTrue(self.media.exists())
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_playlist_slot_swap_buttons(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create("Mix", str(self.media))
+            control.open_playlist(playlist)
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+            desktop._select_tab("playlists")
+            desktop._render(control.status())
+            buttons = desktop._playlist_list_buttons
+            self.assertEqual(buttons["clear_current_playlist_slot"].cget("text"), "clear slot current")
+            self.assertEqual(buttons["clear_a_playlist_slot"].cget("text"), "clear slot A")
+            self.assertEqual(buttons["clear_b_playlist_slot"].cget("text"), "clear slot B")
+            self.assertEqual(buttons["swap_current_and_a"].cget("text"), "swap current and A")
+            self.assertEqual(buttons["swap_current_and_b"].cget("text"), "swap current and B")
+            self.assertEqual(buttons["swap_a_and_b"].cget("text"), "swap A and B")
+            self.assertEqual(len({buttons[action].winfo_parent()
+                                  for action in slopstream_common.PLAYLIST_SLOT_SWAP_ACTIONS}), 1)
+            self.assertEqual(str(buttons["swap_current_and_a"]["state"]), "normal")
+            self.assertEqual(str(buttons["swap_a_and_b"]["state"]), "disabled")
+            buttons["swap_current_and_a"].invoke()
+            waiter.wait_for(lambda s: not s.playlist_path and s.playlist_a == (str(playlist), "Mix"))
+            desktop._render(control.status())
+            self.assertEqual(str(buttons["swap_current_and_b"]["state"]), "disabled")
+            self.assertEqual(str(buttons["swap_a_and_b"]["state"]), "normal")
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

@@ -25,6 +25,7 @@ PLAYLIST_SLOT_ADD_ACTIONS = ("add_to_playlist_a", "add_to_playlist_b")
 PLAYLIST_SLOT_CLEAR_ACTIONS = (
     "clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot",
 )
+PLAYLIST_SLOT_SWAP_ACTIONS = ("swap_current_and_a", "swap_current_and_b", "swap_a_and_b")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -58,9 +59,12 @@ BUTTON_LABELS = {
     "add_playlist": "\u2795 add to current playlist",
     "add_to_playlist_a": "add to A playlist",
     "add_to_playlist_b": "add to B playlist",
-    "clear_current_playlist_slot": "clear current playlist slot",
-    "clear_a_playlist_slot": "clear A playlist slot",
-    "clear_b_playlist_slot": "clear B playlist slot",
+    "clear_current_playlist_slot": "clear slot current",
+    "clear_a_playlist_slot": "clear slot A",
+    "clear_b_playlist_slot": "clear slot B",
+    "swap_current_and_a": "swap current and A",
+    "swap_current_and_b": "swap current and B",
+    "swap_a_and_b": "swap A and B",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -198,6 +202,7 @@ class PlayerStatus:
             "navigation_controls": list(NAVIGATION_ACTIONS),
             "playlist_slot_add_controls": list(PLAYLIST_SLOT_ADD_ACTIONS),
             "playlist_slot_clear_controls": list(PLAYLIST_SLOT_CLEAR_ACTIONS),
+            "playlist_slot_swap_controls": list(PLAYLIST_SLOT_SWAP_ACTIONS),
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),
