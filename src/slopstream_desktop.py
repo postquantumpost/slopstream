@@ -1120,6 +1120,7 @@ class DesktopUI:
         )
 
     def _browse_action(self, action: str) -> None:
+        selected = self._browse_list.curselection()
         if action == "home":
             self._browse_show(None)
             return
@@ -1141,7 +1142,6 @@ class DesktopUI:
             self._browse_recursive = not self._browse_recursive
             self._browse_selection_changed()
             return
-        selected = self._browse_list.curselection()
         if action in ("add_current", "add_a", "add_b"):
             try:
                 files = self._browser.playlist_files(
