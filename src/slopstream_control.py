@@ -262,6 +262,12 @@ class ControlCenter:
     ) -> None:
         self._commands.put(("add_files_to_playlist", target, media_paths))
 
+    def delete_browse_file(
+        self, path: Path, kind: Literal["media", "playlist"],
+        on_complete: Callable[[str], None] | None = None,
+    ) -> None:
+        self._commands.put(("delete_browse_file", Path(path), kind, on_complete))
+
     def clear_current_playlist_slot(self) -> None:
         self._commands.put(("clear_playlist_slot", "current"))
 
@@ -459,6 +465,13 @@ class ControlCenter:
             elif kind == "add_files_to_playlist":
                 if not self._exiting:
                     self._add_files_to_playlist(command[1], command[2])
+            elif kind == "delete_browse_file":
+                if self._exiting:
+                    self._complete_browse_delete(command[3], "application is exiting")
+                else:
+                    self._delete_browse_file(command[1], command[2], command[3])
+            elif kind == "finish_delete_browse_file":
+                self._delete_media_after_close(command[1], command[2])
             elif kind == "clear_playlist_slot":
                 if not self._exiting:
                     self._clear_playlist_slot(command[1])
@@ -978,6 +991,82 @@ class ControlCenter:
         self._playlist_error_action = ""
         self._stop_if_current_playlist_changed(previous_path)
         self._refresh_playlists()
+
+    def _delete_browse_file(
+        self, path: Path, kind: Literal["media", "playlist"],
+        on_complete: Callable[[str], None] | None,
+    ) -> None:
+        if kind not in ("media", "playlist"):
+            self._complete_browse_delete(on_complete, f"Cannot delete unsupported file type: {kind}")
+            return
+        if file_kind(path) != kind:
+            self._complete_browse_delete(
+                on_complete, f"Cannot delete: file is no longer an available {kind} file",
+            )
+            return
+        try:
+            if kind == "playlist":
+                if self._playlist_store is None:
+                    raise ValueError("playlist storage is not configured")
+                self._playlist_store.remove(path)
+                deleted = str(path)
+                previous_path = self._playlist_path
+                if self._playlist_path == deleted:
+                    self._playlist_path = self._playlist_name = self._playlist_revision = ""
+                    self._playlist_files = ()
+                if self._playlist_a and self._playlist_a[0] == deleted:
+                    self._playlist_a = None
+                if self._playlist_b and self._playlist_b[0] == deleted:
+                    self._playlist_b = None
+                if self._playing_entry and self._playing_entry[0] == deleted:
+                    self._playing_entry = None
+                    self._playlist_playback_detached = True
+                    self._playlist_advance_enabled = False
+                    self._playlist_resume_pending = False
+                    self._repeat_current_allowed = False
+                    self._random_remaining = None
+                    self._seek_remaining = None
+                self._stop_if_current_playlist_changed(previous_path)
+                self._refresh_playlists()
+                self._complete_browse_delete(on_complete, "")
+                return
+            if self._status.media_path == str(path):
+                self._playing_entry = None
+                self._playlist_advance_enabled = False
+                self._playlist_resume_pending = False
+                self._repeat_current_allowed = False
+                self._random_remaining = None
+                self._seek_remaining = None
+                self._playlist_playback_detached = True
+                self._player.close_if_open(
+                    lambda: self._commands.put(("finish_delete_browse_file", path, on_complete))
+                )
+                return
+            self._delete_media_after_close(path, on_complete)
+        except (OSError, ValueError) as error:
+            message = f"Cannot delete {path.name}: {error}"
+            log.warning(message)
+            self._complete_browse_delete(on_complete, message)
+
+    def _delete_media_after_close(
+        self, path: Path, on_complete: Callable[[str], None] | None,
+    ) -> None:
+        try:
+            path.unlink()
+            self._restamp_status()
+            error = ""
+        except OSError as error_value:
+            error = f"Cannot delete {path.name}: {error_value}"
+            log.warning(error)
+        self._complete_browse_delete(on_complete, error)
+
+    @staticmethod
+    def _complete_browse_delete(on_complete: Callable[[str], None] | None, error: str) -> None:
+        if on_complete is not None:
+            try:
+                on_complete(error)
+            except Exception:
+                log.exception("browse delete callback failed")
 
     def _rename_playlist(self, path: str, name: str) -> None:
         try:

@@ -74,6 +74,13 @@ class FileBrowser:
             raise ValueError(f"not an available {kind} file: {path}")
         return candidate
 
+    def selected_file(self, location: str | None, selected: str, kind: str) -> Path:
+        if location is None or not any(
+            entry.path == selected and entry.kind == kind for entry in self.list(location)
+        ):
+            raise ValueError(f"selected {kind} file is no longer available")
+        return self.require_file(selected, kind)
+
     def playlist_source(self, location: str | None, selected: str | None) -> Path:
         if location is None:
             for entry in self.list():

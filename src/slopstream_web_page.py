@@ -74,6 +74,7 @@ WEB_PAGE = """<!DOCTYPE html>
   .browse_entry[aria-selected="true"] { background: var(--button_active_background); }
   #browse_error { overflow-wrap: anywhere; }
   #browse_buttons, #browse_add_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #browse_delete_buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   #browse_search, .list_search { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   #browse_search_terms { flex: 1 1 12em; min-width: 0; color: var(--text);
     background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
@@ -209,6 +210,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <button id="browse_search_start"></button><button id="browse_search_start_recursive"></button>
 <button id="browse_search_next" disabled></button><button id="browse_search_prev" disabled></button>
 <button id="browse_search_wrap" aria-pressed="false"></button>
+</div>
+<div id="browse_delete_buttons">
+<button id="browse_delete_media" disabled></button><button id="browse_delete_playlist" disabled></button>
 </div>
 </div>
 <div class="tab_page" id="page_auth" data-tab="auth" hidden>
@@ -913,6 +917,14 @@ function browseButtons() {
     && (!browseSelected || browseSelected.kind !== "directory");
   recursive.classList.toggle("active", browseRecursive);
   recursive.setAttribute("aria-pressed", String(browseRecursive));
+  for (const [id, kind, label] of [
+    ["browse_delete_media", "media", "browse_delete_media"],
+    ["browse_delete_playlist", "playlist", "browse_delete_playlist"]
+  ]) {
+    const button = byId(id);
+    if (latest) { button.textContent = latest.button_labels[label]; }
+    button.disabled = !!closedMessage || !browseSelected || browseSelected.kind !== kind;
+  }
   if (latest) {
     byId("browse_search_start").textContent = latest.button_labels.browse_search;
     byId("browse_search_start_recursive").textContent = latest.button_labels.browse_search_recursive;
@@ -1095,6 +1107,22 @@ async function browseAction(action) {
   }
   const entry = browseSelected;
   if (!entry) { return; }
+  if (action === "delete_media" || action === "delete_playlist") {
+    const kind = action === "delete_media" ? "media" : "playlist";
+    if (entry.kind !== kind) { return; }
+    try {
+      const response = await fetch("/api/delete_from_browse", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({location: browseLocation, path: entry.path, kind})
+      });
+      const result = await response.json();
+      if (!response.ok) { throw new Error(result.error || response.status); }
+      await browseShow(browseLocation);
+    } catch (error) {
+      if (!closedMessage) { byId("browse_error").textContent = "Cannot delete: " + error; }
+    }
+    return;
+  }
   if (action === "select" && entry.kind === "directory") { await browseShow(entry.path); return; }
   if (entry.kind !== action || !["media", "playlist"].includes(action)) { return; }
   try {
@@ -1112,6 +1140,9 @@ for (const action of ["home", "select", "media", "playlist"]) {
   byId("browse_" + action).addEventListener("click", () => browseAction(action));
 }
 for (const action of ["add_current", "add_a", "add_b", "recursive"]) {
+  byId("browse_" + action).addEventListener("click", () => browseAction(action));
+}
+for (const action of ["delete_media", "delete_playlist"]) {
   byId("browse_" + action).addEventListener("click", () => browseAction(action));
 }
 byId("browse_search_start").addEventListener("click", () => startBrowseSearch(false));

@@ -588,6 +588,36 @@ class WebUI:
                     web._control.add_browse_to_playlist(value["target"], files)
                     self._send_json(202, {"accepted": "add_from_browse"})
                     return
+                if self.path == "/api/delete_from_browse":
+                    try:
+                        value = json.loads(body)
+                        if (not isinstance(value, dict)
+                                or not isinstance(value.get("location"), str)
+                                or not isinstance(value.get("path"), str)
+                                or value.get("kind") not in ("media", "playlist")):
+                            raise ValueError("expected a browse location, selected file, and file kind")
+                        path = web._browser.selected_file(
+                            value["location"], value["path"], value["kind"],
+                        )
+                    except (OSError, ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    completed = threading.Event()
+                    errors: list[str] = []
+
+                    def deleted(error: str) -> None:
+                        errors.append(error)
+                        completed.set()
+
+                    web._control.delete_browse_file(path, value["kind"], deleted)
+                    if not completed.wait(CREATE_PLAYLIST_TIMEOUT_SECONDS):
+                        self._send_json(504, {"error": "delete timed out; it may still complete"})
+                        return
+                    if errors[0]:
+                        self._send_json(500, {"error": errors[0]})
+                        return
+                    self._send_json(202, {"accepted": "delete_from_browse"})
+                    return
                 if self.path in ("/api/open_media", "/api/open_playlist"):
                     try:
                         value = json.loads(body)

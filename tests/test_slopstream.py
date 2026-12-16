@@ -950,13 +950,46 @@ class ControlChainTest(TempDirTestCase):
         self.assertFalse(control.status().record_successful)
         self.assertTrue(control.status().playlist_playback_detached)
         self.assertFalse(control.status().to_dict()["playlist_playback_active"])
-        self.assertEqual(
-            control.status().to_dict()["playlist_status_text"], "no playlist selected",
-        )
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
         control.perform("record")
         control.report("new recording")
         waiter.wait_for(lambda s: "new recording" in s.app_status and s.record_path.endswith("recording_1.mp3"))
         self.assertFalse(control.status().record_successful)
+
+    def test_delete_browse_files_updates_current_media_and_playlist_slots(self):
+        control, waiter = self.start_control()
+        playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create_from_files(
+            "Mix", [str(self.media)],
+        )
+        control.open_playlist(playlist)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist))
+        control.play()
+        waiter.wait_for(lambda s: s.state == "playing")
+        completed = threading.Event()
+        errors = []
+        control.delete_browse_file(
+            self.media, "media", lambda error: (errors.append(error), completed.set()),
+        )
+        waiter.wait_for(lambda s: s.state == "no media")
+        self.assertTrue(completed.wait(WAIT_SECONDS))
+        self.assertEqual(errors, [""])
+        self.assertFalse(self.media.exists())
+
+        second = self.tmp_dir / "second.playlist.json"
+        second.write_text('{"name":"Second","files":[]}', encoding="utf-8")
+        control.open_playlist(second)
+        waiter.wait_for(lambda s: s.playlist_path == str(second))
+        completed.clear()
+        errors.clear()
+        control.delete_browse_file(second, "playlist", lambda error: (
+            errors.append(error), completed.set(),
+        ))
+        self.assertTrue(completed.wait(WAIT_SECONDS))
+        self.assertEqual(errors, [""])
+        waiter.wait_for(lambda s: not s.playlist_path)
+        self.assertFalse(second.exists())
+        self.assertFalse(control.status().to_dict()["playlist_playback_active"])
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
 
     def test_restart_and_navigation_follow_random_run_without_known_durations(self):
         paths = [self.media, self.tmp_dir / "second.mp3", self.tmp_dir / "third.mp3"]
@@ -3219,6 +3252,23 @@ check("current", {path: "a"}, {path: "b"}, [false, false, false]);
         self.assertEqual(error.exception.code, 400)
         error.exception.close()
 
+    def test_delete_from_browse_api_removes_selected_file(self):
+        self.web._browser = slopstream_browse.FileBrowser([self.tmp_dir])
+        deletable = self.tmp_dir / "delete.mp3"
+        deletable.write_bytes(b"delete")
+        request = urllib.request.Request(
+            self.base_url + "/api/delete_from_browse",
+            data=json.dumps({
+                "location": str(self.tmp_dir),
+                "path": str(deletable),
+                "kind": "media",
+            }).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with self.urlopen(request, timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 202)
+        self.assertFalse(deletable.exists())
+
     def test_browse_search_api_supports_local_recursive_and_root_scope(self):
         self.web._browser = slopstream_browse.FileBrowser([self.tmp_dir])
         nested = self.tmp_dir / "nested"
@@ -4308,6 +4358,8 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._select_tab("file_browse")
             choose(self.media.name)
             self.assertEqual(str(desktop._browse_buttons["media"]["state"]), "normal")
+            self.assertEqual(str(desktop._browse_buttons["delete_media"]["state"]), "normal")
+            self.assertEqual(str(desktop._browse_buttons["delete_playlist"]["state"]), "disabled")
             desktop._browse_action("media")
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")

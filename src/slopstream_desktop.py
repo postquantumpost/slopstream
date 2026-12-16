@@ -401,6 +401,19 @@ class DesktopUI:
             )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._browse_buttons[action] = button
+        browse_delete_buttons = tk.Frame(browse_page)
+        browse_delete_buttons.grid(row=6, column=0, sticky="w", pady=(6, 0))
+        for action, label in (
+            ("delete_media", "browse_delete_media"),
+            ("delete_playlist", "browse_delete_playlist"),
+        ):
+            button = tk.Button(
+                browse_delete_buttons, text=BUTTON_LABELS[label],
+                command=lambda name=action: self._browse_action(name),
+            )
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._browse_buttons[action] = button
+        self._browse_delete_results: queue.Queue[str] = queue.Queue()
         browse_add_buttons = tk.Frame(browse_page)
         browse_add_buttons.grid(row=4, column=0, sticky="w", pady=(6, 0))
         self._browse_recursive = False
@@ -1095,6 +1108,8 @@ class DesktopUI:
             ("add_a", add_enabled),
             ("add_b", add_enabled),
             ("recursive", self._browse_location is not None or kind == "directory"),
+            ("delete_media", kind == "media"),
+            ("delete_playlist", kind == "playlist"),
         ):
             self._browse_buttons[action].configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
         self._browse_buttons["recursive"].configure(
@@ -1107,6 +1122,20 @@ class DesktopUI:
     def _browse_action(self, action: str) -> None:
         if action == "home":
             self._browse_show(None)
+            return
+        if action in ("delete_media", "delete_playlist"):
+            if not selected:
+                return
+            entry = self._browse_entries[selected[0]]
+            kind = "media" if action == "delete_media" else "playlist"
+            if entry.kind != kind:
+                return
+            try:
+                path = self._browser.require_file(entry.path, kind)
+            except (OSError, ValueError) as error:
+                self._browse_error_label.configure(text=f"Cannot delete: {error}")
+                return
+            self._control.delete_browse_file(path, kind, self._browse_delete_complete)
             return
         if action == "recursive":
             self._browse_recursive = not self._browse_recursive
@@ -1143,6 +1172,10 @@ class DesktopUI:
             else:
                 self._control.open_playlist(path)
                 self._select_tab("playlist")
+
+    def _browse_delete_complete(self, error: str) -> None:
+        self._browse_delete_results.put(error)
+        self._wake()
 
     def _update_browse_search_buttons(self) -> None:
         active = bool(self._browse_search_matches)
@@ -1408,6 +1441,15 @@ class DesktopUI:
             self._volume_percent, message, _ = volume_update
             self._volume_message.configure(text=message)
             self._draw_volume()
+        try:
+            delete_error = self._browse_delete_results.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            if delete_error:
+                self._browse_error_label.configure(text=delete_error)
+            else:
+                self._browse_show(self._browse_location)
         self._render(self._control.status())
 
     def _render(self, status: PlayerStatus) -> None:

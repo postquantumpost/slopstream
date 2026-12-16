@@ -59,6 +59,8 @@ BUTTON_LABELS = {
     "browse_search_next": "next",
     "browse_search_prev": "prev",
     "browse_search_wrap": "wrap",
+    "browse_delete_media": "delete media file",
+    "browse_delete_playlist": "delete playlist",
     "add_playlist": "\u2795 add to current playlist",
     "add_to_playlist_a": "add to A playlist",
     "add_to_playlist_b": "add to B playlist",
