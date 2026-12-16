@@ -2150,7 +2150,7 @@ class AuthWebTest(TempDirTestCase):
         identity = mock.patch.object(self.auth, "identity", return_value=("192.0.2.10", None, False))
         identity.start()
         self.addCleanup(identity.stop)
-        self.web = slopstream_web.WebUI(control, port=0, data_dir=data_dir, auth=self.auth)
+        self.web = slopstream_web.WebUI(control, port=0, data_dir=data_dir, auth=self.auth, http_enabled=True)
         with tarfile.open(data_dir / slopstream_tls.ARCHIVE_NAME, "r:gz") as archive:
             with archive.extractfile(codecs.encode(slopstream_tls.CERTIFICATE_NAME, "rot_13")) as member:
                 certificate = codecs.decode(member.read().decode("ascii"), "rot_13")
@@ -2505,7 +2505,7 @@ class WebUITest(TempDirTestCase):
         super().setUp()
         self.control, self.waiter = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
         data_dir = self.tmp_dir / "app_data"
-        self.web = slopstream_web.WebUI(self.control, port=0, data_dir=data_dir)
+        self.web = slopstream_web.WebUI(self.control, port=0, data_dir=data_dir, http_enabled=True)
         with tarfile.open(data_dir / slopstream_tls.ARCHIVE_NAME, "r:gz") as archive:
             with archive.extractfile(codecs.encode(slopstream_tls.CERTIFICATE_NAME, "rot_13")) as member:
                 certificate = codecs.decode(member.read().decode("ascii"), "rot_13")
@@ -4213,8 +4213,10 @@ class MainTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
             with mock.patch.object(slopstream, "DATA_DIR", Path(directory) / "data"), \
                  mock.patch.object(slopstream, "WebUI") as web:
-                self.assertEqual(slopstream.main(["--no-gui", "--no-http", "--no-https"]), 0)
-                web.assert_not_called()
+                for options in (["--no-https"], ["--http", "--no-http", "--no-https"]):
+                    with self.subTest(options=options):
+                        self.assertEqual(slopstream.main(["--no-gui", *options]), 0)
+                        web.assert_not_called()
 
 
 class WebProtocolsTest(TempDirTestCase):
@@ -4223,7 +4225,7 @@ class WebProtocolsTest(TempDirTestCase):
         server.server_address = ("0.0.0.0", 61617)
         server._tls_context = None
         with mock.patch.object(slopstream_web, "_WebServer", return_value=server) as server_class:
-            web = slopstream_web.WebUI(mock.Mock(), port=61616, https_enabled=False)
+            web = slopstream_web.WebUI(mock.Mock(), port=61616, http_enabled=True, https_enabled=False)
         self.assertEqual(server_class.call_count, 1)
         self.assertEqual(server_class.call_args.args[0][1], 61617)
         self.assertEqual(web.port, 61617)
@@ -4233,7 +4235,7 @@ class WebProtocolsTest(TempDirTestCase):
         control, _ = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
         data_dir = self.tmp_dir / "http_only"
         with mock.patch.object(slopstream_web, "create_server_context") as create_context:
-            web = slopstream_web.WebUI(control, port=0, data_dir=data_dir, https_enabled=False)
+            web = slopstream_web.WebUI(control, port=0, data_dir=data_dir, http_enabled=True, https_enabled=False)
         create_context.assert_not_called()
         web.start()
         self.addCleanup(web.shutdown)
@@ -4243,7 +4245,7 @@ class WebProtocolsTest(TempDirTestCase):
 
     def test_https_only_does_not_create_http_listener(self):
         control, _ = self.start_control(no_interface_timeout_seconds=WAIT_SECONDS * 10)
-        web = slopstream_web.WebUI(control, port=0, data_dir=self.tmp_dir / "tls", http_enabled=False)
+        web = slopstream_web.WebUI(control, port=0, data_dir=self.tmp_dir / "tls")
         web.start()
         self.addCleanup(web.shutdown)
         self.assertEqual(len(web.urls), 1)
@@ -4251,12 +4253,12 @@ class WebProtocolsTest(TempDirTestCase):
 
     def test_http_requires_valid_next_port_and_cleans_up_failed_bind(self):
         with self.assertRaisesRegex(ValueError, "below 65535"):
-            slopstream_web.WebUI(mock.Mock(), port=65535)
+            slopstream_web.WebUI(mock.Mock(), port=65535, http_enabled=True)
         first_server = mock.Mock()
         with mock.patch.object(slopstream_web, "create_server_context"), \
              mock.patch.object(slopstream_web, "_WebServer", side_effect=[first_server, OSError("port in use")]):
             with self.assertRaisesRegex(OSError, "port in use"):
-                slopstream_web.WebUI(mock.Mock(), port=61616)
+                slopstream_web.WebUI(mock.Mock(), port=61616, http_enabled=True)
         first_server.server_close.assert_called_once_with()
 
 
@@ -4302,7 +4304,9 @@ class ConfigTest(TempDirTestCase):
              mock.patch.object(slopstream, "WebUI") as web, \
              mock.patch.object(slopstream.signal, "signal"):
             for options, http_enabled, https_enabled in (
-                ([], True, True), (["--no-http"], False, True), (["--no-https"], True, False),
+                ([], False, True), (["--http"], True, True), (["--no-http"], False, True),
+                (["--http", "--no-http"], False, True), (["--no-http", "--http"], True, True),
+                (["--http", "--no-https"], True, False),
             ):
                 with self.subTest(options=options):
                     self.assertEqual(slopstream.main(["--no-gui", *options]), 0)

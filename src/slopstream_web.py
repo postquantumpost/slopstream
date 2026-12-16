@@ -217,7 +217,7 @@ class WebUI:
     def __init__(
         self, control: ControlCenter, port: int = DEFAULT_PORT, browser: FileBrowser | None = None,
         *, data_dir: Path = DATA_DIR, auth: AuthManager | None = None,
-        http_enabled: bool = True, https_enabled: bool = True,
+        http_enabled: bool = False, https_enabled: bool = True,
     ) -> None:
         if not http_enabled and not https_enabled:
             raise ValueError("at least one web protocol must be enabled")

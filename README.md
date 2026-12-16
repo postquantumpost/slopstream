@@ -63,7 +63,7 @@ Windows notes:
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--no-http] [--no-https] [--dns] [--no-dns]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--http] [--no-http] [--no-https] [--dns] [--no-dns]
 ```
 
 On Windows run it with the interpreter, for example:
@@ -79,16 +79,17 @@ packages that were not present in the original environment.
 - Media directories: `./media/` if present, followed by configured directories
   and every `--mediadir DIR` (may be repeated). Duplicate paths are skipped.
   The first media file of the first media directory is opened stopped.
-- Web interface: `https://<host>:61616/` and `http://<host>:61617/` on all
-  network interfaces. `--port` changes the HTTPS base port; HTTP uses the next
-  port. `--no-http` or `--no-https` disables that service, and disabling both
-  is equivalent to `--no-web`. With HTTP enabled, the base port must be below
+- Web interface: `https://<host>:61616/` on all network interfaces by default.
+  `--http` enables `http://<host>:61617/`; `--no-http` disables it. If both
+  flags are supplied, the last one wins. `--no-https` disables HTTPS; having
+  neither protocol enabled is equivalent to `--no-web`. `--port` changes the
+  HTTPS base port; HTTP uses the next port. With HTTP enabled, the base port must be below
   65535. Port 0 selects an ephemeral HTTPS port and the next port for HTTP; if
   only HTTP is enabled, port 0 selects an ephemeral HTTP port. The web interface
   displays and copies the address used to open it; the desktop displays a
   default network address, preferring HTTPS when available.
   HTTP is unencrypted: passwords, session cookies, media, and other data can be
-  observed or modified on the network. Use `--no-http` on untrusted networks.
+  observed or modified on the network. Do not enable HTTP on untrusted networks.
 - DNS service: answers `slopstream` and `slopstream.<suffix>` with this
   computer's web-interface IP addresses on UDP and TCP port 53. It is disabled
   by default; enable it with `--dns` or disable it with `--no-dns`. If both
@@ -616,7 +617,7 @@ must be created and run on the main thread. `run()` shows the window until it
 closes (quit, window close, or exit); `request_quit()` closes it from any
 thread.
 
-**`WebUI(control, port, *, data_dir=DATA_DIR, http_enabled=True, https_enabled=True)`**
+**`WebUI(control, port, *, data_dir=DATA_DIR, http_enabled=False, https_enabled=True)`**
 (`slopstream_web`) serves the web interface on all network interfaces. HTTPS
 uses the identity stored in `data_dir`; HTTP uses the next port. `start()`
 begins serving and `shutdown()` closes every browser event stream and stops.
