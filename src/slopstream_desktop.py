@@ -529,11 +529,14 @@ class DesktopUI:
             button.pack(side=tk.LEFT)
 
         xplayer_page = self._tab_pages["xplayer"]
+        xplayer_page.rowconfigure(0, weight=0)
+        xplayer_page.rowconfigure(1, weight=0)
+        xplayer_page.rowconfigure(2, weight=1)
         self._xplayer_buttons: dict[str, tk.Button] = {}
         self._xplayer_status_labels: dict[str, tk.Label] = {}
         for row, action in enumerate(XPLAYER_ACTIONS):
             line = tk.Frame(xplayer_page)
-            line.grid(row=row, column=0, sticky="w", pady=(0, 6))
+            line.grid(row=row, column=0, sticky="nw", pady=(0, 6))
             button = tk.Button(
                 line, text=BUTTON_LABELS[action],
                 command=lambda a=action: self._control.perform(a),

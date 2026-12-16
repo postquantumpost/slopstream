@@ -36,6 +36,8 @@ WEB_PAGE = """<!DOCTYPE html>
   .player_button_row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; margin-top: 6px; }
   #controls { margin-top: 10px; }
   #record_sources { margin-top: 0; }
+  #page_xplayer { justify-content: flex-start; }
+  #xplayer_controls { align-self: flex-start; }
   .xplayer_row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); border-radius: 3px; }

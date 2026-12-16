@@ -3847,6 +3847,14 @@ class DesktopQuitTest(TempDirTestCase):
                 desktop._xplayer_status_labels["select_xplayer2"].cget("text"),
                 "availability unknown",
             )
+            desktop._select_tab("xplayer")
+            desktop._root.update()
+            page_height = desktop._tab_pages["xplayer"].winfo_height()
+            first_y = desktop._xplayer_buttons["select_xplayer1"].winfo_rooty()
+            second_y = desktop._xplayer_buttons["select_xplayer2"].winfo_rooty()
+            page_y = desktop._tab_pages["xplayer"].winfo_rooty()
+            self.assertLess(first_y - page_y, page_height / 4)
+            self.assertLess(first_y, second_y)
             desktop._xplayer_buttons["select_xplayer2"].invoke()
             waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
             desktop._select_tab("xplayer")
