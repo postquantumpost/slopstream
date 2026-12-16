@@ -98,6 +98,9 @@ class MediaPlayer(MediaPlayerInterface):
     def stop(self) -> None:
         self._commands.put(("stop", ()))
 
+    def stop_if_open(self, on_complete: Callable[[], None]) -> None:
+        self._commands.put(("stop_if_open", (on_complete,)))
+
     def seek_relative_seconds(self, offset_seconds: float) -> None:
         self._commands.put(("seek_relative_seconds", (offset_seconds,)))
 
@@ -180,6 +183,12 @@ class MediaPlayer(MediaPlayerInterface):
             if (self._backend is not None and status.media_id == args[0]
                     and status.state == STATE_PLAYING and status.duration_seconds is None):
                 self._backend.reached_end()
+        elif name == "stop_if_open":
+            try:
+                if self._backend is not None:
+                    self._backend.stop()
+            finally:
+                args[0]()
         elif self._backend is None:
             self._publish(message=f"can not {name}: no media is open")
         else:

@@ -761,12 +761,29 @@ class ControlCenter:
                 self._cycle_completed.append((files[index], index))
             self._playlist_action("play_entry", path, revision, next_index, automatic=True)
 
+    def _stop_if_current_playlist_changed(self, previous_path: str) -> None:
+        if self._playlist_path == previous_path:
+            return
+        media_path = self._player.status().media_path
+        self._playlist_playback_detached = (
+            self._playlist_playback_detached or self._playing_entry is not None
+            or bool(media_path and not self._playlist_contains_media(media_path))
+        )
+        self._playing_entry = None
+        self._playlist_advance_enabled = False
+        self._playlist_resume_pending = False
+        self._repeat_current_allowed = False
+        self._random_remaining = None
+        self._seek_remaining = None
+        self._player.stop_if_open(lambda: self._commands.put(("save_state",)))
+
     def _open_playlist(self, path: Path) -> bool:
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
             data = self._playlist_store.read(path)
             new_path = str(path.resolve(strict=True))
+            previous_path = self._playlist_path
             if self._playlist_path and new_path != self._playlist_path:
                 self._playlist_b = self._playlist_a
                 self._playlist_a = (self._playlist_path, self._playlist_name)
@@ -779,6 +796,7 @@ class ControlCenter:
             return False
         self._playlist_error_message = ""
         self._playlist_error_action = ""
+        self._stop_if_current_playlist_changed(previous_path)
         self._refresh_playlists()
         return True
 
@@ -786,20 +804,10 @@ class ControlCenter:
         if slot == "current":
             if not self._playlist_path:
                 return
-            cleared_path = self._playlist_path
+            previous_path = self._playlist_path
             self._playlist_path = self._playlist_name = self._playlist_revision = ""
             self._playlist_files = ()
-            if self._playing_entry and self._playing_entry[0] == cleared_path:
-                self._playing_entry = None
-                self._playlist_advance_enabled = False
-                self._playlist_resume_pending = False
-                self._playlist_playback_detached = False
-                self._repeat_current_allowed = False
-                self._random_remaining = None
-                self._seek_remaining = None
-                self._player.close()
-                return
-            self._playlist_playback_detached = False
+            self._stop_if_current_playlist_changed(previous_path)
         elif slot == "a":
             if self._playlist_a is None:
                 return
@@ -817,6 +825,7 @@ class ControlCenter:
             self._playlist_a, self._playlist_b = self._playlist_b, self._playlist_a
         elif first == "current" and second in ("a", "b"):
             other = self._playlist_a if second == "a" else self._playlist_b
+            previous_path = self._playlist_path
             current = (self._playlist_path, self._playlist_name) if self._playlist_path else None
             if other:
                 try:
@@ -842,6 +851,7 @@ class ControlCenter:
                 self._playlist_a = current
             else:
                 self._playlist_b = current
+            self._stop_if_current_playlist_changed(previous_path)
         else:
             raise ValueError(f"unknown playlist slots: {first}, {second}")
         if self._playlist_error_action == "swap_playlist_slots":
@@ -889,6 +899,7 @@ class ControlCenter:
         self._playlist_action("play_entry", self._playlist_path, self._playlist_revision, 0)
 
     def _remove_playlist(self, path: str) -> None:
+        previous_path = self._playlist_path
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
@@ -925,6 +936,7 @@ class ControlCenter:
             return
         self._playlist_error_message = ""
         self._playlist_error_action = ""
+        self._stop_if_current_playlist_changed(previous_path)
         self._refresh_playlists()
 
     def _rename_playlist(self, path: str, name: str) -> None:
@@ -970,6 +982,7 @@ class ControlCenter:
     def _add_files_to_playlist(
         self, target: Literal["current", "a", "b"], media_paths: list[str]
     ) -> None:
+        previous_path = self._playlist_path
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
@@ -1015,6 +1028,7 @@ class ControlCenter:
             return
         self._playlist_error_message = ""
         self._playlist_error_action = ""
+        self._stop_if_current_playlist_changed(previous_path)
         self._refresh_playlists()
 
     def _playlist_action(self, action: str, path: str, revision: str, index: int, automatic: bool = False) -> None:

@@ -370,11 +370,12 @@ to deselect it; deselecting a playlist does not change the current playlist.
   **remove playlist** deletes the selected playlist file, or the current one
   if nothing is selected, without deleting media. All occurrences of the
   removed playlist are cleared from the slots and remaining slots move up.
-  Playback from a removed playlist finishes the current media, then stops.
   Both buttons are disabled when no playlist is selected or current.
   The **clear slot** buttons empty slots without deleting playlists. The three
   **swap** buttons exchange the specified slots, including an empty slot.
-  Swapping the current playlist does not interrupt the playing media.
+  Changing or clearing the current slot stops playback and resets the open media
+  to its beginning. Explicitly playing a different playlist starts that playlist.
+  Renaming a playlist or changing only A and B does not stop playback.
   The A and B buttons are not implemented yet.
 - **file browse**: a scrollable file and directory picker. Home lists media
   directories, the application's working directory, and the user's home
