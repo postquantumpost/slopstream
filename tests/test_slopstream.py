@@ -4213,7 +4213,9 @@ class MainTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
             with mock.patch.object(slopstream, "DATA_DIR", Path(directory) / "data"), \
                  mock.patch.object(slopstream, "WebUI") as web:
-                for options in (["--no-https"], ["--http", "--no-http", "--no-https"]):
+                for options in (
+                    ["--no-https"], ["--http", "--no-http", "--no-https"], ["--https", "--no-https"],
+                ):
                     with self.subTest(options=options):
                         self.assertEqual(slopstream.main(["--no-gui", *options]), 0)
                         web.assert_not_called()
@@ -4307,6 +4309,8 @@ class ConfigTest(TempDirTestCase):
                 ([], False, True), (["--http"], True, True), (["--no-http"], False, True),
                 (["--http", "--no-http"], False, True), (["--no-http", "--http"], True, True),
                 (["--http", "--no-https"], True, False),
+                (["--https"], False, True), (["--no-https", "--https"], False, True),
+                (["--http", "--https", "--no-https"], True, False),
             ):
                 with self.subTest(options=options):
                     self.assertEqual(slopstream.main(["--no-gui", *options]), 0)

@@ -105,7 +105,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--no-web", action="store_true", help="do not start the web interface")
     parser.add_argument("--http", dest="http_enabled", action="store_true", help="start the HTTP service")
     parser.add_argument("--no-http", dest="http_enabled", action="store_false", help="do not start the HTTP service")
-    parser.add_argument("--no-https", action="store_true", help="do not start the HTTPS service")
+    parser.add_argument("--https", dest="https_enabled", action="store_true", default=True, help="start the HTTPS service")
+    parser.add_argument("--no-https", dest="https_enabled", action="store_false", help="do not start the HTTPS service")
     parser.add_argument("--dns", dest="dns_enabled", action="store_true", help="start the DNS service")
     parser.add_argument("--no-dns", dest="dns_enabled", action="store_false", help="do not start the DNS service")
     parser.add_argument("--verbose", action="store_true", help="log debug messages")
@@ -126,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         log.error("The config can't load / its settings remain unread / %s: %s", DATA_DIR, error)
         return 1
-    web_enabled = not args.no_web and (args.http_enabled or not args.no_https)
+    web_enabled = not args.no_web and (args.http_enabled or args.https_enabled)
     if args.no_gui and not web_enabled:
         log.info("No window, no web \u2014 / no one is left to listen / %s rests quietly", APP_NAME)
         return 0
@@ -164,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     if web_enabled:
         try:
             web = WebUI(control, port, browser=browser, data_dir=DATA_DIR, auth=auth,
-                        http_enabled=args.http_enabled, https_enabled=not args.no_https)
+                        http_enabled=args.http_enabled, https_enabled=args.https_enabled)
         except (OSError, ValueError) as error:
             log.error("The web cannot start / check its keys and listening ports / base port %d: %s", port, error)
             control.shutdown()

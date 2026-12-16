@@ -63,7 +63,7 @@ Windows notes:
 ## Running
 
 ```bash
-./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--http] [--no-http] [--no-https] [--dns] [--no-dns]
+./slopstream.py [--mediadir DIR ...] [--port PORT] [--size WIDTHxHEIGHT] [--reconnect-timeout SECONDS | --no-reconnect-timeout] [--no-gui] [--no-web] [--http] [--no-http] [--https] [--no-https] [--dns] [--no-dns]
 ```
 
 On Windows run it with the interpreter, for example:
@@ -81,8 +81,9 @@ packages that were not present in the original environment.
   The first media file of the first media directory is opened stopped.
 - Web interface: `https://<host>:61616/` on all network interfaces by default.
   `--http` enables `http://<host>:61617/`; `--no-http` disables it. If both
-  flags are supplied, the last one wins. `--no-https` disables HTTPS; having
-  neither protocol enabled is equivalent to `--no-web`. `--port` changes the
+  flags are supplied, the last one wins. `--https` enables HTTPS and
+  `--no-https` disables it; the last HTTPS flag wins. Having neither protocol
+  enabled is equivalent to `--no-web`. `--port` changes the
   HTTPS base port; HTTP uses the next port. With HTTP enabled, the base port must be below
   65535. Port 0 selects an ephemeral HTTPS port and the next port for HTTP; if
   only HTTP is enabled, port 0 selects an ephemeral HTTP port. The web interface
