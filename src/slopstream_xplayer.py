@@ -1,4 +1,10 @@
-"""Threaded control state for external media players."""
+"""Threaded control state for external media players.
+
+XPlayer 1 window regions are named by the visible role rather than the
+upstream application's terminology: header, footer, library, main,
+now_playing, and search. Their box coordinates are relative to the captured
+window and use (left, top, right, bottom), with right and bottom exclusive.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +39,10 @@ class XPlayerStatus:
 
 
 XPlayerListener = Callable[[XPlayerStatus], None]
+SectionBox = tuple[int, int, int, int]
+XPLAYER1_SECTION_NAMES = (
+    "header", "footer", "library", "main", "now_playing", "search",
+)
 
 
 class XPlayerController:
@@ -268,6 +278,11 @@ def xplayer1_detector_v1(
         output = io.BytesIO()
         preview.save(output, format="PNG")
         matched = dict(window)
+        layout = _xplayer1_layout_v1(image)
+        matched.update(
+            (f"{name}_box", layout[name])
+            for name in XPLAYER1_SECTION_NAMES if name in layout
+        )
         matched["play_pause_box"] = play_pause_button
         matched["playback_state"] = _playback_state_v1(image, play_pause_button)
         matched["preview_data_url"] = (
@@ -275,6 +290,184 @@ def xplayer1_detector_v1(
         )
         return matched
     return None
+
+
+def _near_black_runs(
+    image: object,
+    axis: Literal["rows", "columns"],
+    start: int,
+    end: int,
+    cross_start: int,
+    cross_end: int,
+) -> list[tuple[int, int]]:
+    pixels = image.convert("RGB").load()
+    good = []
+    for position in range(start, end):
+        cross_length = cross_end - cross_start
+        dark = sum(
+            max(
+                pixels[
+                    (other, position) if axis == "rows" else (position, other)
+                ]
+            ) < 8
+            for other in range(cross_start, cross_end)
+        )
+        good.append(dark / max(1, cross_length) >= 0.9)
+    runs = []
+    run_start = None
+    for index, matches in enumerate([*good, False]):
+        if matches and run_start is None:
+            run_start = start + index
+        elif not matches and run_start is not None:
+            run_end = start + index - 1
+            if run_end - run_start >= 1:
+                runs.append((run_start, run_end))
+            run_start = None
+    return runs
+
+
+def _merge_separator_runs(
+    runs: list[tuple[int, int]], gap: int,
+) -> list[tuple[int, int]]:
+    merged = []
+    for start, end in runs:
+        if merged and start - merged[-1][1] <= gap:
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _search_box_v1(image: object, header_bottom: int) -> SectionBox | None:
+    rgb = image.convert("RGB")
+    width, _height = rgb.size
+    if header_bottom < 12 or width < 12:
+        return None
+    pixels = rgb.load()
+    candidates = []
+    for y in range(max(1, header_bottom // 5), header_bottom):
+        run_start = None
+        for x in range(width + 1):
+            is_background = False
+            if x < width:
+                pixel = pixels[x, y]
+                brightness = sum(pixel) / 3
+                is_background = (
+                    15 <= brightness <= 60
+                    and max(pixel) - min(pixel) < 12
+                )
+            if is_background and run_start is None:
+                run_start = x
+            elif not is_background and run_start is not None:
+                run_width = x - run_start
+                if (
+                    width * 0.2 <= run_width <= width * 0.75
+                    and width * 0.08 <= run_start <= width * 0.6
+                ):
+                    candidates.append((run_width, run_start, x, y))
+                run_start = None
+    if not candidates:
+        return None
+    ordered_rights = sorted(right for _width, _left, right, _y in candidates)
+    right = ordered_rights[len(ordered_rights) // 2]
+    left = min(
+        candidate_left
+        for _width, candidate_left, candidate_right, _y in candidates
+        if candidate_right <= right + max(2, width // 100)
+    )
+    icon_components = _color_components(
+        rgb,
+        lambda red, green, blue: (
+            min(red, green, blue) > 80
+            and max(red, green, blue) - min(red, green, blue) < 90
+        ),
+        (
+            left / width,
+            round(header_bottom * 0.35) / max(1, rgb.height),
+            min(1, (left + (right - left) * 0.4) / width),
+            round(header_bottom * 0.85) / max(1, rgb.height),
+        ),
+    )
+    if not any(
+        component_width >= 12
+        and component_height >= 12
+        and 0.65 <= component_width / component_height <= 1.5
+        for icon_left, icon_top, icon_right, icon_bottom, _area in icon_components
+        for component_width, component_height in (
+            (icon_right - icon_left + 1, icon_bottom - icon_top + 1),
+        )
+    ):
+        return None
+    return (
+        left,
+        round(header_bottom * 0.4),
+        right,
+        round(header_bottom * 0.85),
+    )
+
+
+def _xplayer1_layout_v1(image: object) -> dict[str, SectionBox]:
+    """Locate XPlayer 1's named regions in a captured image."""
+    width, height = image.size
+    horizontal = _merge_separator_runs(
+        _near_black_runs(image, "rows", max(2, height // 25), height, 0, width),
+        max(2, height // 100),
+    )
+    header_runs = [
+        run for run in horizontal
+        if height * 0.04 <= run[0] <= height * 0.35
+    ]
+    footer_runs = [
+        run for run in horizontal
+        if height * 0.65 <= run[0] <= height * 0.95
+    ]
+    if not header_runs or not footer_runs:
+        return {}
+    header_bottom = min(
+        header_runs,
+        key=lambda run: abs((run[0] + run[1]) / 2 - height * 0.1),
+    )[1] + 1
+    footer_top = min(
+        footer_runs,
+        key=lambda run: abs((run[0] + run[1]) / 2 - height * 0.9),
+    )[0]
+    if header_bottom >= footer_top:
+        return {}
+    layout: dict[str, SectionBox] = {
+        "header": (0, 0, width, header_bottom),
+        "footer": (0, footer_top, width, height),
+    }
+    search = _search_box_v1(image, header_bottom)
+    if search is not None:
+        layout["search"] = search
+    columns = _merge_separator_runs(
+        _near_black_runs(
+            image, "columns", 1, width - 1, header_bottom, footer_top,
+        ),
+        max(2, width // 100),
+    )
+    left_runs = [
+        run for run in columns if width * 0.03 <= run[0] <= width * 0.2
+    ]
+    if not left_runs:
+        return layout
+    library_right = min(left_runs, key=lambda run: abs(
+        (run[0] + run[1]) / 2 - width * 0.09
+    ))[1] + 1
+    layout["library"] = (0, header_bottom, library_right, footer_top)
+    right_runs = [
+        run for run in columns
+        if width * 0.35 <= run[0] <= width * 0.85
+    ]
+    if right_runs:
+        main_right = max(right_runs, key=lambda run: (
+            run[1] - run[0], -run[0]
+        ))[1] + 1
+        layout["main"] = (library_right, header_bottom, main_right, footer_top)
+        layout["now_playing"] = (main_right, header_bottom, width, footer_top)
+    else:
+        layout["main"] = (library_right, header_bottom, width, footer_top)
+    return layout
 
 
 def xplayer2_detector_v1(

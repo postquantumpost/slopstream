@@ -1092,11 +1092,42 @@ class ControlChainTest(TempDirTestCase):
             captures.append(window["handle"])
             return invalid if window["handle"] == 1 else valid
 
-        match = slopstream_xplayer.xplayer1_detector_v1(
-            windows, slopstream_xplayer.xplayer1_name, image_for,
-        )
+        with mock.patch.object(
+            slopstream_xplayer, "_xplayer1_layout_v1",
+            return_value={"header": (0, 0, 800, 80)},
+        ):
+            match = slopstream_xplayer.xplayer1_detector_v1(
+                windows, slopstream_xplayer.xplayer1_name, image_for,
+            )
         self.assertEqual(match["handle"], windows[1]["handle"])
         self.assertEqual(captures, [1, 2])
+        self.assertEqual(match["header_box"], (0, 0, 800, 80))
+
+    def test_xplayer1_tracks_named_window_sections_and_optional_now_playing(self):
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGB", (800, 700), (0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 90, 799, 626), fill=(18, 18, 18))
+        draw.rectangle((0, 86, 799, 89), fill=(0, 0, 0))
+        draw.rectangle((0, 627, 799, 630), fill=(0, 0, 0))
+        draw.rectangle((70, 90, 73, 626), fill=(0, 0, 0))
+        draw.rectangle((520, 90, 523, 626), fill=(0, 0, 0))
+        draw.rectangle((270, 34, 579, 74), fill=(31, 31, 31))
+        draw.ellipse((280, 40, 299, 59), outline=(220, 220, 220), width=2)
+
+        layout = slopstream_xplayer._xplayer1_layout_v1(image)
+        self.assertEqual(layout["header"], (0, 0, 800, 90))
+        self.assertEqual(layout["footer"], (0, 627, 800, 700))
+        self.assertEqual(layout["library"], (0, 90, 74, 627))
+        self.assertEqual(layout["main"], (74, 90, 524, 627))
+        self.assertEqual(layout["now_playing"], (524, 90, 800, 627))
+        self.assertIsNotNone(layout["search"])
+
+        draw.rectangle((520, 90, 523, 626), fill=(18, 18, 18))
+        layout_without_now_playing = slopstream_xplayer._xplayer1_layout_v1(image)
+        self.assertNotIn("now_playing", layout_without_now_playing)
+        self.assertEqual(layout_without_now_playing["main"], (74, 90, 800, 627))
 
     def test_linux_window_parser_separates_client_from_title(self):
         listing = (

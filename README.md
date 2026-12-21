@@ -415,7 +415,15 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   and availability remains unknown until external-player checks are run.
   Once selected, the external window preview and play/pause state refresh about
   once per second. If the window closes, the player is unselected and shown as
-  unavailable.
+  unavailable. XPlayer 1 window locations are tracked using these local names:
+  **header** is above the top dark separator; **footer** is below the lower
+  dark separator; **library** is left of the first vertical separator;
+  **main** is between that separator and the right separator; and
+  **now_playing** is to the right of the second separator. The **search**
+  section is the header control identified by its magnifying-glass icon and
+  text-entry area. These boundaries are stored as relative
+  `(left, top, right, bottom)` boxes, with `right` and `bottom` exclusive.
+  Missing sections, such as now-playing when nothing is loaded, are omitted.
 
 ### Playlist files
 
