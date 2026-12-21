@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING, Callable, Literal
 from slopstream_browse import file_kind
 from slopstream_backend import probe_duration_seconds
 from slopstream_common import (
-    CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_CLEAR_ACTIONS,
-    PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_ACTIONS, RECORD_COMPLETION_ACTIONS, RECORD_SOURCE_ACTIONS,
+    CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_APPEND_ACTIONS,
+    PLAYLIST_SLOT_CLEAR_ACTIONS, PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_ACTIONS, RECORD_COMPLETION_ACTIONS,
+    RECORD_SOURCE_ACTIONS,
     TOGGLE_ACTIONS, XPLAYER_ACTIONS, XPLAYER_SCAN_ACTION, XPLAYER_CONTROL_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
@@ -298,6 +299,9 @@ class ControlCenter:
     def swap_a_and_b(self) -> None:
         self._commands.put(("swap_playlist_slots", "a", "b"))
 
+    def append_a_to_showing(self) -> None:
+        self._commands.put(("append_a_to_showing",))
+
     def refresh_playlists(self) -> None:
         if self._playlist_store is not None:
             self._commands.put(("refresh_playlists",))
@@ -331,8 +335,8 @@ class ControlCenter:
         elif action in XPLAYER_CONTROL_ACTIONS:
             self._xplayer.control(action.removeprefix("xplayer_"))
         elif action not in (
-            *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS,
-            *PLAYLIST_SLOT_SWAP_ACTIONS,
+            *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_APPEND_ACTIONS,
+            *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS,
         ):
             raise ValueError(f"unknown action: {action}")
         else:
@@ -513,6 +517,9 @@ class ControlCenter:
             elif kind == "swap_playlist_slots":
                 if not self._exiting:
                     self._swap_playlist_slots(command[1], command[2])
+            elif kind == "append_a_to_showing":
+                if not self._exiting:
+                    self._append_a_to_showing()
             elif kind == "rename_playlist":
                 if not self._exiting:
                     self._rename_playlist(command[1], command[2])
@@ -1178,16 +1185,21 @@ class ControlCenter:
             self._playlist_error(error, "add")
 
     def _add_files_to_playlist(
-        self, target: Literal["current", "a", "b"], media_paths: list[str]
+        self, target: Literal["current", "a", "b"], media_paths: list[str], copy_existing: bool = False,
     ) -> None:
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
-            if not media_paths or any(file_kind(Path(path)) != "media" for path in media_paths):
+            if not copy_existing and (
+                not media_paths or any(file_kind(Path(path)) != "media" for path in media_paths)
+            ):
                 raise ValueError("no media files were selected")
             slot = self._playlist_a if target == "a" else self._playlist_b if target == "b" else None
             playlist_path = self._playlist_path if target == "current" else slot[0] if slot else ""
             if playlist_path:
+                if not media_paths:
+                    self._refresh_playlists()
+                    return
                 old_files = self._playlist_files
                 old_revision = self._playlist_revision
                 data, previous_revision, revision = self._playlist_store.append_files_snapshot(
@@ -1226,6 +1238,18 @@ class ControlCenter:
         self._playlist_error_message = ""
         self._playlist_error_action = ""
         self._refresh_playlists()
+
+    def _append_a_to_showing(self) -> None:
+        if self._playlist_a is None:
+            return
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            data = self._playlist_store.read(Path(self._playlist_a[0]))
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "append_a_to_showing")
+            return
+        self._add_files_to_playlist("current", list(data["files"]), copy_existing=True)
 
     def _playlist_action(self, action: str, path: str, revision: str, index: int, automatic: bool = False) -> None:
         try:

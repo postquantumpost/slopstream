@@ -22,6 +22,7 @@ from slopstream_common import (
     CONTROL_ACTIONS,
     NAVIGATION_ACTIONS,
     PLAYLIST_SLOT_ADD_ACTIONS,
+    PLAYLIST_SLOT_APPEND_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS,
     PLAYLIST_SLOT_SET_ACTIONS,
     PLAYLIST_SLOT_SWAP_ACTIONS,
@@ -370,15 +371,15 @@ class DesktopUI:
             self._playlist_list_buttons[action] = button
         playlist_clear_actions = tk.Frame(playlist_page)
         playlist_clear_actions.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        for action in PLAYLIST_SLOT_CLEAR_ACTIONS:
+        for action in (*PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS):
             button = tk.Button(playlist_clear_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
-        playlist_swap_actions = tk.Frame(playlist_page)
-        playlist_swap_actions.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        for action in PLAYLIST_SLOT_SWAP_ACTIONS:
-            button = tk.Button(playlist_swap_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
+        playlist_append_actions = tk.Frame(playlist_page)
+        playlist_append_actions.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        for action in PLAYLIST_SLOT_APPEND_ACTIONS:
+            button = tk.Button(playlist_append_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
@@ -909,6 +910,7 @@ class DesktopUI:
                 state=self._tk.NORMAL if has_selection or bool(status.playlist_path) else self._tk.DISABLED,
             )
         for action, populated in (
+            ("append_a_to_showing", status.playlist_a is not None),
             ("clear_current_playlist_slot", bool(status.playlist_path)),
             ("clear_a_playlist_slot", status.playlist_a is not None),
             ("clear_b_playlist_slot", status.playlist_b is not None),
@@ -929,7 +931,7 @@ class DesktopUI:
             slot = action.removeprefix("set_slot_")
             self._control.set_playlist_slot(slot, path)
             return
-        if action in (*PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS):
+        if action in (*PLAYLIST_SLOT_APPEND_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS):
             self._control.perform(action)
             return
         selected = self._playlist_list.curselection()

@@ -25,6 +25,7 @@ from slopstream_common import (
     CONTROL_ACTIONS,
     NAVIGATION_ACTIONS,
     PLAYLIST_SLOT_ADD_ACTIONS,
+    PLAYLIST_SLOT_APPEND_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS,
     PLAYLIST_SLOT_SWAP_ACTIONS,
     RECORD_ACTIONS,
@@ -751,7 +752,8 @@ class WebUI:
                     return
                 if not self.path.startswith("/api/") or action not in (
                     *CONTROL_ACTIONS, *TOGGLE_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS,
-                    *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS, *RECORD_SOURCE_ACTIONS,
+                    *PLAYLIST_SLOT_APPEND_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS,
+                    *RECORD_SOURCE_ACTIONS,
                     *RECORD_ACTIONS, *RECORD_COMPLETION_ACTIONS,
                     *XPLAYER_ACTIONS, *XPLAYER_CONTROL_ACTIONS,
                 ):

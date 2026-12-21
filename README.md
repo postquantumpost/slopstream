@@ -376,6 +376,10 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   Both buttons are disabled when no playlist is selected or showing.
   The **clear slot** buttons empty slots without deleting playlists. The three
   **swap** buttons exchange the specified slots, including an empty slot.
+  **append A to showing** appends a copy of every entry in A to the showing
+  playlist. It is available whenever A is populated; if showing is empty it
+  creates an `unnamed` playlist. The selected tab does not change, and the
+  playlist tab reflects the updated contents.
   Changing or clearing the showing slot does not stop playback or change the
   playing-playlist slot. Explicitly playing a different playlist starts that
   playlist. The showing values in this tab and the playlist tab stay synchronized.
@@ -527,6 +531,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   the playlist
 - `POST /api/swap_current_and_a`, `POST /api/swap_current_and_b`,
   `POST /api/swap_a_and_b` - exchange two playlist slots
+- `POST /api/append_a_to_showing` - append the contents of playlist slot A
+  to the showing playlist
 - `POST /api/refresh_playlists` - refresh the available playlist names
 - `GET /slopstream.jpeg` - the application image
 - `GET /media/<media id>/<file name>` - the current media file (byte ranges supported)

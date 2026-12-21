@@ -1911,6 +1911,42 @@ class ControlChainTest(TempDirTestCase):
         self.assertFalse(control.status().playlist_playback_detached)
         self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: Mix")
 
+    def test_append_a_to_showing_creates_or_updates_playlist(self):
+        control, waiter = self.start_control()
+        second = self.tmp_dir / "Second.mp3"
+        second.write_bytes(b"second")
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        a = store.create_from_files("A list", [str(second)])
+        control.set_playlist_slot("a", str(a))
+        waiter.wait_for(lambda s: s.playlist_a == (str(a), "A list"))
+
+        control.append_a_to_showing()
+        waiter.wait_for(lambda s: s.playlist_path and s.playlist_name == "unnamed"
+                        and s.playlist_files == (str(second),))
+        created = Path(control.status().playlist_path)
+        self.assertEqual(store.read(created)["files"], [str(second)])
+        self.assertEqual(control.status().playlist_a, (str(a), "A list"))
+
+        original = store.create("Original", str(self.media))
+        control.open_playlist(original)
+        waiter.wait_for(lambda s: s.playlist_path == str(original))
+        control.set_playlist_slot("a", str(a))
+        waiter.wait_for(lambda s: s.playlist_a == (str(a), "A list"))
+        control.append_a_to_showing()
+        waiter.wait_for(lambda s: s.playlist_files == (str(self.media), str(second)))
+        self.assertEqual(store.read(original)["files"], [str(self.media), str(second)])
+        self.assertEqual(control.status().playlist_a, (str(a), "A list"))
+
+    def test_append_empty_a_to_empty_showing_creates_empty_playlist(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        a = store.create_from_files("Empty A", [])
+        control.set_playlist_slot("a", str(a))
+        waiter.wait_for(lambda s: s.playlist_a == (str(a), "Empty A"))
+        control.append_a_to_showing()
+        waiter.wait_for(lambda s: s.playlist_path and s.playlist_name == "unnamed")
+        self.assertEqual(store.read(Path(control.status().playlist_path))["files"], [])
+
     def test_swap_playlist_slots_changes_showing_without_stopping_playback(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -3440,6 +3476,18 @@ expectHidden(true);
         for action in status["playlist_slot_clear_controls"]:
             self.assertIn(f'id="{action}"', clear_row)
 
+    def test_append_a_to_showing_api(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        a = store.create("A list", str(self.media))
+        self.control.set_playlist_slot("a", str(a))
+        self.waiter.wait_for(lambda s: s.playlist_a == (str(a), "A list"))
+        with self.urlopen(urllib.request.Request(
+            self.base_url + "/api/append_a_to_showing", data=b"", method="POST",
+        ), timeout=WAIT_SECONDS) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.playlist_name == "unnamed"
+                              and s.playlist_files == (str(self.media),))
+
     def test_swap_playlist_slot_api(self):
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         playlist = store.create("Mix", str(self.media))
@@ -3464,6 +3512,7 @@ expectHidden(true);
             status = json.load(response)
         self.assertEqual(status["playlist_slot_swap_controls"],
                          ["swap_current_and_a", "swap_current_and_b", "swap_a_and_b"])
+        self.assertEqual(status["playlist_slot_append_controls"], ["append_a_to_showing"])
         self.assertEqual(
             [status["button_labels"][action] for action in status["playlist_slot_swap_controls"]],
             ["swap showing and A", "swap showing and B", "swap A and B"],
@@ -3474,9 +3523,11 @@ expectHidden(true);
         )
         with self.urlopen(self.base_url, timeout=WAIT_SECONDS) as response:
             page = response.read().decode("utf-8")
-        swap_row = page.split('<div id="playlist_slot_swap_actions">', 1)[1].split("</div>", 1)[0]
+        action_row = page.split('<div id="playlist_slot_clear_actions">', 1)[1].split("</div>", 1)[0]
         for action in status["playlist_slot_swap_controls"]:
-            self.assertIn(f'id="{action}"', swap_row)
+            self.assertIn(f'id="{action}"', action_row)
+        append_row = page.split('<div id="playlist_slot_append_actions">', 1)[1].split("</div>", 1)[0]
+        self.assertIn('id="append_a_to_showing"', append_row)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web playlist buttons")
     def test_swap_playlist_buttons_follow_slot_state(self):
@@ -3503,12 +3554,15 @@ check("", null, null, [false, false, false]);
 check("current", null, null, [true, true, false]);
 check("", {path: "a"}, null, [true, false, true]);
 check("", null, {path: "b"}, [false, true, true]);
+assert.equal(byId("append_a_to_showing").disabled, true);
 assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId(id).disabled),
   [true, true, true]);
 selectedPath = "selected";
 check("", null, null, [false, false, false]);
 assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId(id).disabled),
   [false, false, false]);
+check("", {path: "a"}, null, [true, false, true]);
+assert.equal(byId("append_a_to_showing").disabled, false);
 closedMessage = "closed";
 check("current", {path: "a"}, {path: "b"}, [false, false, false]);
 assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId(id).disabled),
@@ -4564,6 +4618,17 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(buttons["swap_a_and_b"].cget("text"), "swap A and B")
             self.assertEqual(len({buttons[action].winfo_parent()
                                   for action in slopstream_common.PLAYLIST_SLOT_SWAP_ACTIONS}), 1)
+            self.assertEqual(
+                buttons["append_a_to_showing"].cget("text"), "append A to showing",
+            )
+            self.assertNotEqual(
+                buttons["append_a_to_showing"].winfo_parent(),
+                buttons["swap_current_and_a"].winfo_parent(),
+            )
+            self.assertEqual(
+                buttons["swap_current_and_a"].winfo_parent(),
+                buttons["clear_b_playlist_slot"].winfo_parent(),
+            )
             self.assertEqual(str(buttons["swap_current_and_a"]["state"]), "normal")
             self.assertEqual(str(buttons["swap_a_and_b"]["state"]), "disabled")
             buttons["swap_current_and_a"].invoke()
@@ -4572,6 +4637,31 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._render(control.status())
             self.assertEqual(str(buttons["swap_current_and_b"]["state"]), "disabled")
             self.assertEqual(str(buttons["swap_a_and_b"]["state"]), "normal")
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
+
+    def test_append_a_to_showing_button_updates_playlist_tab(self):
+        control, waiter, desktop = self.make_desktop()
+        try:
+            store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+            a = store.create("A list", str(self.media))
+            control.set_playlist_slot("a", str(a))
+            waiter.wait_for(lambda s: s.playlist_a == (str(a), "A list"))
+            desktop._select_tab("playlists")
+            desktop._render(control.status())
+            button = desktop._playlist_list_buttons["append_a_to_showing"]
+            self.assertEqual(str(button["state"]), "normal")
+            button.invoke()
+            waiter.wait_for(lambda s: s.playlist_name == "unnamed"
+                            and s.playlist_files == (str(self.media),))
+            self.assertEqual(desktop._selected_tab, "playlists")
+
+            desktop._select_tab("playlist")
+            desktop._render(control.status())
+            self.assertEqual(
+                desktop._playlist_file_list.get(0, "end"), (self.media.name,),
+            )
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

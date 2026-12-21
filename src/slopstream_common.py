@@ -27,6 +27,7 @@ PLAYLIST_SLOT_CLEAR_ACTIONS = (
     "clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot",
 )
 PLAYLIST_SLOT_SWAP_ACTIONS = ("swap_current_and_a", "swap_current_and_b", "swap_a_and_b")
+PLAYLIST_SLOT_APPEND_ACTIONS = ("append_a_to_showing",)
 RECORD_SOURCE_ACTIONS = ("select_record_input", "select_record_monitor")
 RECORD_ACTIONS = ("record", "pause_recording", "stop_recording")
 RECORD_COMPLETION_ACTIONS = ("done_recording",)
@@ -77,6 +78,7 @@ BUTTON_LABELS = {
     "swap_current_and_a": "swap showing and A",
     "swap_current_and_b": "swap showing and B",
     "swap_a_and_b": "swap A and B",
+    "append_a_to_showing": "append A to showing",
     "select_record_input": "input",
     "select_record_monitor": "monitor",
     "record": "record",
@@ -248,6 +250,7 @@ class PlayerStatus:
             "playlist_slot_set_controls": list(PLAYLIST_SLOT_SET_ACTIONS),
             "playlist_slot_clear_controls": list(PLAYLIST_SLOT_CLEAR_ACTIONS),
             "playlist_slot_swap_controls": list(PLAYLIST_SLOT_SWAP_ACTIONS),
+            "playlist_slot_append_controls": list(PLAYLIST_SLOT_APPEND_ACTIONS),
             "record_source_controls": list(RECORD_SOURCE_ACTIONS),
             "record_source": self.record_source,
             "record_controls": list(RECORD_ACTIONS),
