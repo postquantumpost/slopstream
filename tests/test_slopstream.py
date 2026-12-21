@@ -1146,6 +1146,43 @@ class ControlChainTest(TempDirTestCase):
         self.assertNotIn("now_playing", layout_without_now_playing)
         self.assertEqual(layout_without_now_playing["main"], (74, 90, 800, 627))
 
+    def test_xplayer1_layout_detects_single_pixel_separators_in_large_window(self):
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGB", (2560, 1600), (0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 0, 2559, 119), fill=(18, 18, 18))
+        draw.rectangle((0, 120, 2559, 1459), fill=(18, 18, 18))
+        draw.rectangle((0, 1460, 2559, 1599), fill=(18, 18, 18))
+        draw.line((0, 120, 2559, 120), fill=(0, 0, 0))
+        draw.line((0, 1460, 2559, 1460), fill=(0, 0, 0))
+        draw.line((230, 121, 230, 1459), fill=(0, 0, 0))
+        draw.line((1610, 121, 1610, 1459), fill=(0, 0, 0))
+        draw.rectangle((850, 35, 1500, 100), fill=(31, 31, 31))
+        draw.ellipse((870, 48, 900, 78), outline=(220, 220, 220), width=2)
+
+        layout = slopstream_xplayer._xplayer1_layout_v1(image)
+        self.assertEqual(layout["header"], (0, 0, 2560, 121))
+        self.assertEqual(layout["footer"], (0, 1460, 2560, 1600))
+        self.assertEqual(layout["library"], (0, 121, 231, 1460))
+        self.assertEqual(layout["main"], (231, 121, 1611, 1460))
+        self.assertEqual(layout["now_playing"], (1611, 121, 2560, 1460))
+        self.assertIn("search", layout)
+
+        for scale in (1.5, 2, 3):
+            reference = slopstream_xplayer._xplayer1_layout_v1(
+                Image.open(
+                    "/home/jph/.config/Code/agentSessionData/"
+                    "bf107426-830b-40ad-a112-b90858c8c472/attachments/"
+                    "1714bd61-dc6c-4c51-907b-d36d5cf5c034/lines.png",
+                ).convert("RGB").resize(
+                    (int(845 * scale), int(768 * scale)),
+                ),
+            )
+            self.assertIn("main", reference)
+            self.assertIn("header", reference)
+            self.assertIn("footer", reference)
+
     def test_xplayer_feedback_section_boxes_use_distinct_nonoverlapping_lines(self):
         layout = {
             "header": (0, 0, 800, 100),

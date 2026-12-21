@@ -332,10 +332,10 @@ def _near_black_runs(
                 pixels[
                     (other, position) if axis == "rows" else (position, other)
                 ]
-            ) < 8
+            ) < 12
             for other in range(cross_start, cross_end)
         )
-        good.append(dark / max(1, cross_length) >= 0.9)
+        good.append(dark / max(1, cross_length) >= 0.8)
     runs = []
     run_start = None
     for index, matches in enumerate([*good, False]):
@@ -343,7 +343,7 @@ def _near_black_runs(
             run_start = start + index
         elif not matches and run_start is not None:
             run_end = start + index - 1
-            if run_end - run_start >= 1:
+            if run_end >= run_start:
                 runs.append((run_start, run_end))
             run_start = None
     return runs
@@ -354,7 +354,7 @@ def _merge_separator_runs(
 ) -> list[tuple[int, int]]:
     merged = []
     for start, end in runs:
-        if merged and start - merged[-1][1] <= gap:
+        if merged and start - merged[-1][1] <= max(1, gap):
             merged[-1] = (merged[-1][0], end)
         else:
             merged.append((start, end))
@@ -363,41 +363,9 @@ def _merge_separator_runs(
 
 def _search_box_v1(image: object, header_bottom: int) -> SectionBox | None:
     rgb = image.convert("RGB")
-    width, _height = rgb.size
+    width, height = rgb.size
     if header_bottom < 12 or width < 12:
         return None
-    pixels = rgb.load()
-    candidates = []
-    for y in range(max(1, header_bottom // 5), header_bottom):
-        run_start = None
-        for x in range(width + 1):
-            is_background = False
-            if x < width:
-                pixel = pixels[x, y]
-                brightness = sum(pixel) / 3
-                is_background = (
-                    15 <= brightness <= 60
-                    and max(pixel) - min(pixel) < 12
-                )
-            if is_background and run_start is None:
-                run_start = x
-            elif not is_background and run_start is not None:
-                run_width = x - run_start
-                if (
-                    width * 0.2 <= run_width <= width * 0.75
-                    and width * 0.08 <= run_start <= width * 0.6
-                ):
-                    candidates.append((run_width, run_start, x, y))
-                run_start = None
-    if not candidates:
-        return None
-    ordered_rights = sorted(right for _width, _left, right, _y in candidates)
-    right = ordered_rights[len(ordered_rights) // 2]
-    left = min(
-        candidate_left
-        for _width, candidate_left, candidate_right, _y in candidates
-        if candidate_right <= right + max(2, width // 100)
-    )
     icon_components = _color_components(
         rgb,
         lambda red, green, blue: (
@@ -405,21 +373,58 @@ def _search_box_v1(image: object, header_bottom: int) -> SectionBox | None:
             and max(red, green, blue) - min(red, green, blue) < 90
         ),
         (
-            left / width,
-            round(header_bottom * 0.35) / max(1, rgb.height),
-            min(1, (left + (right - left) * 0.4) / width),
-            round(header_bottom * 0.85) / max(1, rgb.height),
+            0.15,
+            round(header_bottom * 0.2) / max(1, height),
+            0.7,
+            round(header_bottom * 0.9) / max(1, height),
         ),
     )
-    if not any(
-        component_width >= 12
-        and component_height >= 12
-        and 0.65 <= component_width / component_height <= 1.5
-        for icon_left, icon_top, icon_right, icon_bottom, _area in icon_components
-        for component_width, component_height in (
-            (icon_right - icon_left + 1, icon_bottom - icon_top + 1),
+    icons = []
+    for icon_left, icon_top, icon_right, icon_bottom, area in icon_components:
+        component_width = icon_right - icon_left + 1
+        component_height = icon_bottom - icon_top + 1
+        if (
+            max(10, width * 0.01) <= component_width <= width * 0.05
+            and max(10, header_bottom * 0.12) <= component_height <= header_bottom * 0.7
+            and 0.65 <= component_width / component_height <= 1.5
+            and area >= component_width * component_height * 0.1
+        ):
+            icons.append((icon_left, icon_top, icon_right, icon_bottom, area))
+    if not icons:
+        return None
+    icon_left, icon_top, icon_right, icon_bottom, _area = min(
+        icons, key=lambda value: abs((value[0] + value[2]) / 2 - width / 3),
+    )
+    pixels = rgb.load()
+    sample_y = (icon_top + icon_bottom) // 2
+    sample_x = max(0, icon_left - max(2, width // 400))
+    field_color = pixels[sample_x, sample_y]
+    if max(field_color) > 80:
+        return None
+
+    def matches_field(x: int, y: int) -> bool:
+        pixel = pixels[x, y]
+        return (
+            max(abs(pixel[channel] - field_color[channel]) for channel in range(3))
+            <= 3
         )
-    ):
+
+    icon_center = (icon_left + icon_right) // 2
+    field_runs = []
+    for y in range(max(1, round(header_bottom * 0.1)), header_bottom):
+        run_start = None
+        for x in range(width + 1):
+            is_field = x < width and matches_field(x, y)
+            if is_field and run_start is None:
+                run_start = x
+            elif not is_field and run_start is not None:
+                if run_start <= icon_center < x:
+                    field_runs.append((x - run_start, run_start, x))
+                run_start = None
+    if not field_runs:
+        return None
+    field_width, left, right = max(field_runs)
+    if field_width < width * 0.15:
         return None
     return (
         left,
@@ -433,12 +438,12 @@ def _xplayer1_layout_v1(image: object) -> dict[str, SectionBox]:
     """Locate XPlayer 1's named regions in a captured image."""
     width, height = image.size
     horizontal = _merge_separator_runs(
-        _near_black_runs(image, "rows", max(2, height // 25), height, 0, width),
+        _near_black_runs(image, "rows", max(2, height // 50), height, 0, width),
         max(2, height // 100),
     )
     header_runs = [
         run for run in horizontal
-        if height * 0.04 <= run[0] <= height * 0.35
+        if height * 0.02 <= run[0] <= height * 0.35
     ]
     footer_runs = [
         run for run in horizontal
