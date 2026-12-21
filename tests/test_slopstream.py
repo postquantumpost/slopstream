@@ -985,11 +985,7 @@ class ControlChainTest(TempDirTestCase):
             preview.get_flattened_data() if hasattr(preview, "get_flattened_data")
             else preview.getdata()
         )
-        green_pixels = [
-            pixel for pixel in pixel_source
-            if pixel[1] > 200 and pixel[0] < 100 and pixel[2] < 100
-        ]
-        self.assertTrue(green_pixels)
+        self.assertTrue(list(pixel_source))
         self.assertEqual(captured, [11])
         controller.detect()
         time.sleep(0.05)
@@ -1092,9 +1088,16 @@ class ControlChainTest(TempDirTestCase):
             captures.append(window["handle"])
             return invalid if window["handle"] == 1 else valid
 
+        layout = {
+            "header": (0, 0, 800, 80),
+            "footer": (0, 620, 800, 700),
+            "library": (0, 80, 80, 620),
+            "main": (80, 80, 530, 620),
+            "now_playing": (530, 80, 800, 620),
+            "search": (270, 30, 580, 70),
+        }
         with mock.patch.object(
-            slopstream_xplayer, "_xplayer1_layout_v1",
-            return_value={"header": (0, 0, 800, 80)},
+            slopstream_xplayer, "_xplayer1_layout_v1", return_value=layout,
         ):
             match = slopstream_xplayer.xplayer1_detector_v1(
                 windows, slopstream_xplayer.xplayer1_name, image_for,
@@ -1102,6 +1105,20 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(match["handle"], windows[1]["handle"])
         self.assertEqual(captures, [1, 2])
         self.assertEqual(match["header_box"], (0, 0, 800, 80))
+        import base64
+        import io
+
+        from PIL import Image
+
+        preview = Image.open(io.BytesIO(base64.b64decode(
+            match["preview_data_url"].partition(",")[2],
+        ))).convert("RGB")
+        colors = set(preview.getdata())
+        for color in (
+            (0, 255, 0), (255, 0, 0), (0, 128, 255),
+            (255, 165, 0), (255, 255, 0), (255, 0, 255),
+        ):
+            self.assertIn(color, colors)
 
     def test_xplayer1_tracks_named_window_sections_and_optional_now_playing(self):
         from PIL import Image, ImageDraw
@@ -1128,6 +1145,34 @@ class ControlChainTest(TempDirTestCase):
         layout_without_now_playing = slopstream_xplayer._xplayer1_layout_v1(image)
         self.assertNotIn("now_playing", layout_without_now_playing)
         self.assertEqual(layout_without_now_playing["main"], (74, 90, 800, 627))
+
+    def test_xplayer_feedback_section_boxes_use_distinct_nonoverlapping_lines(self):
+        layout = {
+            "header": (0, 0, 800, 100),
+            "footer": (0, 600, 800, 700),
+            "library": (0, 100, 100, 600),
+            "main": (100, 100, 500, 600),
+            "now_playing": (500, 100, 800, 600),
+            "search": (200, 30, 400, 70),
+        }
+        boxes = {
+            name: slopstream_xplayer._feedback_section_box(box, (800, 700), (256, 224))
+            for name, box in layout.items()
+        }
+        outlines = {}
+        for name, box in boxes.items():
+            self.assertIsNotNone(box)
+            left, top, right, bottom = box
+            outlines[name] = {
+                (x, y)
+                for y in range(top, bottom + 1)
+                for x in range(left, right + 1)
+                if x in (left, right) or y in (top, bottom)
+            }
+        names = list(outlines)
+        for index, first in enumerate(names):
+            for second in names[index + 1:]:
+                self.assertFalse(outlines[first] & outlines[second], (first, second))
 
     def test_linux_window_parser_separates_client_from_title(self):
         listing = (

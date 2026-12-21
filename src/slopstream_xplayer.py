@@ -45,6 +45,25 @@ XPLAYER1_SECTION_NAMES = (
 )
 
 
+def _feedback_section_box(
+    box: SectionBox,
+    source_size: tuple[int, int],
+    preview_size: tuple[int, int],
+) -> SectionBox | None:
+    source_width, source_height = source_size
+    preview_width, preview_height = preview_size
+    left, top, right, bottom = box
+    scaled = (
+        min(preview_width - 1, round(left * preview_width / source_width) + 1),
+        min(preview_height - 1, round(top * preview_height / source_height) + 1),
+        max(0, round(right * preview_width / source_width) - 2),
+        max(0, round(bottom * preview_height / source_height) - 2),
+    )
+    if scaled[2] <= scaled[0] or scaled[3] <= scaled[1]:
+        return None
+    return scaled
+
+
 class XPlayerController:
     """Serialize external-player operations on their own worker thread."""
 
@@ -263,22 +282,26 @@ def xplayer1_detector_v1(
         preview.thumbnail((256, 256))
         from PIL import ImageDraw
 
-        scale_x = preview.width / original_size[0]
-        scale_y = preview.height / original_size[1]
         draw = ImageDraw.Draw(preview)
-        for feature in (blue_circle, home_button, play_pause_button):
-            left, top, right, bottom = feature
-            draw.rectangle(
-                (
-                    round(left * scale_x), round(top * scale_y),
-                    round(right * scale_x), round(bottom * scale_y),
-                ),
-                outline=(0, 255, 0), width=1,
-            )
+        layout = _xplayer1_layout_v1(image)
+        section_colors = {
+            "main": (0, 128, 255),
+            "header": (0, 255, 0),
+            "footer": (255, 0, 0),
+            "library": (255, 165, 0),
+            "now_playing": (255, 255, 0),
+            "search": (255, 0, 255),
+        }
+        for name, color in section_colors.items():
+            if name not in layout:
+                continue
+            box = _feedback_section_box(layout[name], original_size, preview.size)
+            if box is None:
+                continue
+            draw.rectangle(box, outline=color, width=1)
         output = io.BytesIO()
         preview.save(output, format="PNG")
         matched = dict(window)
-        layout = _xplayer1_layout_v1(image)
         matched.update(
             (f"{name}_box", layout[name])
             for name in XPLAYER1_SECTION_NAMES if name in layout
