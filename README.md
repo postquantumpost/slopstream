@@ -412,7 +412,10 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   not shown in the file browser. **done recording** opens the completed file
   in the player tab.
 - **xplayer**: select external player 1 or 2. No player is selected by default,
-  and availability remains unknown until external-player checks are added.
+  and availability remains unknown until external-player checks are run.
+  Once selected, the external window preview and play/pause state refresh about
+  once per second. If the window closes, the player is unselected and shown as
+  unavailable.
 
 ### Playlist files
 

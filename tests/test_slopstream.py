@@ -907,6 +907,7 @@ class PlaylistStoreTest(TempDirTestCase):
 class ControlChainTest(TempDirTestCase):
     def test_xplayer_has_no_default_selection_and_uses_worker_thread(self):
         control, waiter = self.start_control()
+        self.assertEqual(slopstream_xplayer.feedback_update_seconds, 1.0)
         self.assertIsNone(control.status().xplayer_selected)
         self.assertEqual(control.status().xplayer1_availability, "availability unknown")
         self.assertEqual(control.status().xplayer2_availability, "availability unknown")
@@ -1019,6 +1020,57 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(statuses.get(timeout=WAIT_SECONDS).availability[0], "available")
         self.assertEqual(statuses.get(timeout=WAIT_SECONDS).availability[1], "unavailable")
         self.assertEqual(calls, [1, 2, 3, 4])
+
+    def test_xplayer_feedback_tracks_closed_window_and_playback_state(self):
+        statuses = queue.Queue()
+        windows = [
+            {"handle": 22, "process_id": 202,
+             "title": codecs.decode(slopstream_xplayer.xplayer2_name, "rot_13").capitalize() + " window"},
+        ]
+        controller = slopstream_xplayer.XPlayerController(
+            statuses.put, lambda: windows,
+        )
+        with mock.patch.object(slopstream_xplayer, "feedback_update_seconds", 0.02):
+            controller.start()
+            self.addCleanup(controller.shutdown)
+            controller.detect()
+            statuses.get(timeout=WAIT_SECONDS)
+            statuses.get(timeout=WAIT_SECONDS)
+            detected = statuses.get(timeout=WAIT_SECONDS)
+            self.assertEqual(detected.availability[1], "available")
+            controller.select("xplayer2")
+            selected = statuses.get(timeout=WAIT_SECONDS)
+            self.assertEqual(selected.selected, "xplayer2")
+            windows.clear()
+            closed = statuses.get(timeout=WAIT_SECONDS)
+            self.assertIsNone(closed.selected)
+            self.assertEqual(closed.availability[1], "unavailable")
+            self.assertEqual(closed.playback_state, "unknown")
+
+    def test_xplayer_feedback_refreshes_playback_state_from_contents(self):
+        statuses = queue.Queue()
+        state = {"playback": "playing"}
+
+        with mock.patch.object(
+            slopstream_xplayer, "xplayer1_detector_v1",
+            side_effect=lambda *args: {
+                "preview_data_url": state["playback"],
+                "playback_state": state["playback"],
+                "play_pause_box": (1, 1, 3, 3),
+            },
+        ):
+            controller = slopstream_xplayer.XPlayerController(
+                statuses.put, lambda: [{"handle": 11}],
+            )
+            with mock.patch.object(slopstream_xplayer, "feedback_update_seconds", 0.02):
+                controller.start()
+                self.addCleanup(controller.shutdown)
+                controller.select("xplayer1")
+                statuses.get(timeout=WAIT_SECONDS)
+                state["playback"] = "paused"
+                updated = statuses.get(timeout=WAIT_SECONDS)
+                self.assertEqual(updated.selected, "xplayer1")
+                self.assertEqual(updated.playback_state, "paused")
 
     def test_xplayer1_detector_uses_contents_after_title_miss(self):
         from PIL import Image, ImageDraw

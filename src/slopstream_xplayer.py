@@ -15,6 +15,7 @@ from utils_os import click_desktop_window, desktop_window_image, desktop_windows
 
 xplayer1_name = "fcbgvsl"
 xplayer2_name = "iyp"
+feedback_update_seconds = 1.0
 
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
@@ -75,7 +76,11 @@ class XPlayerController:
 
     def _run(self) -> None:
         while True:
-            command = self._commands.get()
+            try:
+                command = self._commands.get(timeout=feedback_update_seconds)
+            except queue.Empty:
+                self._update_selected_feedback()
+                continue
             if command is None:
                 return
             if command[0] == "select" and command[1] in ("xplayer1", "xplayer2"):
@@ -92,6 +97,41 @@ class XPlayerController:
                 self._scan()
             elif command[0] == "control":
                 self._control(command[1])
+
+    def _update_selected_feedback(self) -> None:
+        selected = self._status.selected
+        if selected is None:
+            return
+        detector = xplayer1_detector_v1 if selected == "xplayer1" else xplayer2_detector_v1
+        try:
+            match = detector(
+                self._window_provider(),
+                xplayer1_name if selected == "xplayer1" else xplayer2_name,
+                self._image_provider,
+            )
+        except Exception:
+            log.exception("%s feedback update failed", selected)
+            match = None
+        index = 0 if selected == "xplayer1" else 1
+        availability = list(self._status.availability)
+        if match is None:
+            self._tracked_windows.pop(selected, None)
+            availability[index] = "unavailable"
+            updated = dataclasses.replace(
+                self._status, selected=None, availability=tuple(availability),
+                preview_data_url="", playback_state="unknown",
+            )
+        else:
+            self._tracked_windows[selected] = match
+            availability[index] = "available"
+            updated = dataclasses.replace(
+                self._status, availability=tuple(availability),
+                preview_data_url=self._selected_preview(selected),
+                playback_state=self._selected_playback_state(selected),
+            )
+        if updated != self._status:
+            self._status = updated
+            self._listener(self._status)
 
     def _control(self, action: Literal["play", "pause", "stop"]) -> None:
         selected = self._status.selected
