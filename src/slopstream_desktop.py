@@ -313,7 +313,7 @@ class DesktopUI:
 
         playlist_page = self._tab_pages["playlists"]
         playlist_page.rowconfigure(0, weight=0)
-        playlist_page.rowconfigure(3, weight=1)
+        playlist_page.rowconfigure(4, weight=1)
         self._playlist_name_label = None
         self._playlist_slot_labels: dict[str, tk.Label] = {}
         self._playlist_editor: tk.Entry | None = None

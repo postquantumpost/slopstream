@@ -4481,6 +4481,11 @@ class DesktopQuitTest(TempDirTestCase):
                 desktop._playlist_name_label.master.grid_slaves(row=1, column=0)[0].cget("text"),
                 "showing playlist",
             )
+            page = desktop._tab_pages["playlists"]
+            self.assertEqual(page.grid_rowconfigure(0)["weight"], 0)
+            self.assertEqual(page.grid_rowconfigure(2)["weight"], 0)
+            self.assertEqual(page.grid_rowconfigure(3)["weight"], 0)
+            self.assertEqual(page.grid_rowconfigure(4)["weight"], 1)
             self.assertEqual(
                 desktop._playlist_detail_name.master.winfo_children()[0].cget("text"),
                 "showing playlist",
