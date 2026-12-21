@@ -479,8 +479,11 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   the newer clipboard API to https and localhost.
 - **quit** closes only that interface: the desktop window (browsers stay
   connected) or that one browser (other browsers and the desktop stay). The
-  interface-loss rules above still apply. Reload the page to reconnect.
-- **quit all** closes every interface and exits cleanly.
+  interface-loss rules above still apply. The browser tab or window closes
+  when the browser permits `window.close()`; otherwise the closed message
+  remains and the page can be reloaded to reconnect.
+- **quit all** closes every interface and exits cleanly, and web browsers
+  likewise attempt to close their tabs or windows.
 
 ## Web API
 

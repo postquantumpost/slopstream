@@ -1502,6 +1502,7 @@ function closeInterface(message) {
   audio.load();
   for (const button of document.querySelectorAll("button")) { button.disabled = true; }
   renderStatusText();
+  if (typeof window.close === "function") { window.close(); }
 }
 
 function interfaceAction(action) {

@@ -103,11 +103,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="do not open the desktop interface; nothing plays on the desktop speakers",
     )
     parser.add_argument("--http", dest="http_enabled", action="store_true", help="start the HTTP service")
-    parser.add_argument("--no-http", dest="http_enabled", action="store_false", help="do not start the HTTP service")
-    parser.add_argument("--https", dest="https_enabled", action="store_true", default=True, help="start the HTTPS service")
+    parser.add_argument(
+        "--no-http", dest="http_enabled", action="store_false",
+        help="do not start the HTTP service (default)",
+    )
+    parser.add_argument(
+        "--https", dest="https_enabled", action="store_true", default=True,
+        help="start the HTTPS service (default)",
+    )
     parser.add_argument("--no-https", dest="https_enabled", action="store_false", help="do not start the HTTPS service")
     parser.add_argument("--dns", dest="dns_enabled", action="store_true", help="start the DNS service")
-    parser.add_argument("--no-dns", dest="dns_enabled", action="store_false", help="do not start the DNS service")
+    parser.add_argument(
+        "--no-dns", dest="dns_enabled", action="store_false",
+        help="do not start the DNS service (default)",
+    )
     parser.add_argument("--verbose", action="store_true", help="log debug messages")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)

@@ -6,6 +6,7 @@ import dataclasses
 import gc
 import ipaddress
 import http.cookiejar
+import io
 import json
 import os
 import queue
@@ -4028,6 +4029,30 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         events.close()
         self.assertIn("event: close", lines)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to test browser window closing")
+    def test_web_quit_tries_to_close_browser_window_once(self):
+        page = slopstream_web.WEB_PAGE
+        start = page.index("function closeInterface(")
+        end = page.index("\nfunction interfaceAction", start)
+        script = """
+const assert = require("node:assert/strict");
+let closedMessage = "";
+let timelineFrame = null;
+let closeCalls = 0;
+const finishPlaylistEdit = () => {};
+const events = {close() {}};
+const audio = {pause() {}, removeAttribute() {}, load() {}};
+const document = {querySelectorAll() { return [{disabled: false}]; }};
+const renderStatusText = () => {};
+const window = {close() { closeCalls++; }};
+""" + page[start:end] + """
+closeInterface("closed");
+closeInterface("closed again");
+assert.equal(closeCalls, 1);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 @unittest.skipIf(os.name == "nt", "tests the Linux pactl implementation, which needs POSIX pipes")
 class DesktopVolumeTest(unittest.TestCase):
@@ -5369,6 +5394,17 @@ class MainTest(unittest.TestCase):
     def test_removed_no_web_flag_is_rejected(self):
         with self.assertRaises(SystemExit):
             slopstream.parse_args(["--no-web"])
+
+    def test_help_marks_default_options(self):
+        output = io.StringIO()
+        with mock.patch.object(sys, "stdout", output):
+            with self.assertRaises(SystemExit) as caught:
+                slopstream.parse_args(["--help"])
+        self.assertEqual(caught.exception.code, 0)
+        help_text = output.getvalue()
+        for option in ("--no-http", "--https", "--no-dns"):
+            line = next(line for line in help_text.splitlines() if line.lstrip().startswith(option))
+            self.assertTrue(line.endswith("(default)"), line)
 
     def test_disabling_both_protocols_does_not_start_web(self):
         with tempfile.TemporaryDirectory(dir=PROJECT_DIR / "tmp") as directory:
