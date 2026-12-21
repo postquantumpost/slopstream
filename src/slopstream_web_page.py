@@ -173,6 +173,8 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 </div>
 <div class="tab_page" id="page_playlists" data-tab="playlists" hidden>
+<div class="playlist_slot"><button disabled>playing playlist</button>
+<button class="playlist_name" id="playing_playlist_name" disabled>no list selected</button></div>
 <div class="playlist_slot"><button id="current_playlist" class="active">showing playlist</button>
 <button class="playlist_name" id="current_playlist_name" disabled>no list selected</button></div>
 <div class="playlist_slot"><button disabled>A playlist</button>
@@ -727,6 +729,7 @@ function updatePlaylistListButtons() {
 
 function renderPlaylists(s) {
   setupPlaylistSearches();
+  byId("playing_playlist_name").textContent = s.playing_playlist_name || "no list selected";
   const current = s.playlist_path ? {path: s.playlist_path, name: s.playlist_name} : null;
   for (const [id, slot] of [["current_playlist_name", current], ["playlist_detail_name", current],
                             ["playlist_a_name", s.playlist_a], ["playlist_b_name", s.playlist_b]]) {

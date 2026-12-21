@@ -319,15 +319,23 @@ class DesktopUI:
         self._playlist_editor: tk.Entry | None = None
         self._playlist_edit_slot = ""
         self._playlist_edit_value: tuple[str, str] | None = None
+        tk.Button(
+            playlist_page, text="playing playlist", width=16, state=tk.DISABLED,
+        ).grid(row=0, column=0, sticky="w")
+        self._playing_playlist_label = tk.Label(
+            playlist_page, text="no list selected", anchor="w",
+        )
+        self._playing_playlist_label.grid(row=0, column=1, sticky="ew")
         for row, name in enumerate(("showing playlist", "A playlist", "B playlist")):
+            row += 1
             button = tk.Button(playlist_page, text=name, width=16)
             button.grid(row=row, column=0, sticky="w")
             value = tk.Label(playlist_page, text="no list selected", anchor="w")
             value.grid(row=row, column=1, sticky="ew")
-            slot = ("current", "a", "b")[row]
+            slot = ("current", "a", "b")[row - 1]
             value.bind("<Button-1>", lambda event, slot=slot, label=value: self._edit_playlist_name(slot, label))
             self._playlist_slot_labels[slot] = value
-            if row == 0:
+            if row == 1:
                 button.configure(
                     relief=tk.SUNKEN, background=COLORS["button_active_background"],
                     command=self._control.refresh_playlists,
@@ -338,7 +346,7 @@ class DesktopUI:
         playlist_page.columnconfigure(0, weight=0)
         playlist_page.columnconfigure(1, weight=1)
         playlist_list_frame = tk.Frame(playlist_page)
-        playlist_list_frame.grid(row=3, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
+        playlist_list_frame.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
         playlist_list_frame.rowconfigure(0, weight=1)
         playlist_list_frame.columnconfigure(0, weight=1)
         self._playlist_list = tk.Listbox(
@@ -353,7 +361,7 @@ class DesktopUI:
         self._playlist_list.bind("<<ListboxSelect>>", self._playlist_selected)
         self._playlist_list.bind("<Button-1>", self._toggle_selected_list_item)
         playlist_actions = tk.Frame(playlist_page)
-        playlist_actions.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        playlist_actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self._playlist_list_buttons: dict[str, object] = {}
         for action in (*PLAYLIST_SLOT_SET_ACTIONS, "play_playlist", "remove_playlist"):
             button = tk.Button(playlist_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
@@ -361,20 +369,20 @@ class DesktopUI:
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
         playlist_clear_actions = tk.Frame(playlist_page)
-        playlist_clear_actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        playlist_clear_actions.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         for action in PLAYLIST_SLOT_CLEAR_ACTIONS:
             button = tk.Button(playlist_clear_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
         playlist_swap_actions = tk.Frame(playlist_page)
-        playlist_swap_actions.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        playlist_swap_actions.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
         for action in PLAYLIST_SLOT_SWAP_ACTIONS:
             button = tk.Button(playlist_swap_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
-        self._make_playlist_search("playlists", playlist_page, 7, self._playlist_list, columnspan=2)
+        self._make_playlist_search("playlists", playlist_page, 8, self._playlist_list, columnspan=2)
 
         browse_page = self._tab_pages["file_browse"]
         self._browse_location: str | None = None
@@ -1539,6 +1547,9 @@ class DesktopUI:
         )
         self._status_label.configure(text=view["status_text"])
         self._app_status_label.configure(text=view["app_status_text"])
+        self._playing_playlist_label.configure(
+            text=status.playing_playlist_name or "no list selected",
+        )
         playlist_name = view["playlist_name"] if status.playlist_path else "no list selected"
         cursor = "hand2" if status.playlist_path else ""
         self._playlist_name_label.configure(text=playlist_name, cursor=cursor)

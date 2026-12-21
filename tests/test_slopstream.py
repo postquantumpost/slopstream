@@ -3859,6 +3859,8 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         self.assertIn('id="playlist_file_search_terms"', page)
         self.assertIn('id="playlist_list_search_terms"', page)
         self.assertEqual(page.count(">showing playlist</button>"), 2)
+        self.assertIn('id="playing_playlist_name"', page)
+        self.assertEqual(page.count(">playing playlist</button>"), 1)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
@@ -4472,7 +4474,11 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._select_tab("playlists")
             desktop._render(control.status())
             self.assertEqual(
-                desktop._playlist_name_label.master.grid_slaves(row=0, column=0)[0].cget("text"),
+                desktop._playing_playlist_label.master.grid_slaves(row=0, column=0)[0].cget("text"),
+                "playing playlist",
+            )
+            self.assertEqual(
+                desktop._playlist_name_label.master.grid_slaves(row=1, column=0)[0].cget("text"),
                 "showing playlist",
             )
             self.assertEqual(
@@ -4504,6 +4510,8 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.playing_playlist_path == str(playlist)
                             and not s.playlist_path and s.state == "playing")
+            desktop._render(control.status())
+            self.assertEqual(desktop._playing_playlist_label.cget("text"), "Mix")
 
             desktop._select_tab("playlists")
             desktop._render(control.status())
