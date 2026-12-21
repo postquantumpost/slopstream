@@ -95,7 +95,7 @@ WEB_PAGE = """<!DOCTYPE html>
     background: var(--button_background); border: 1px solid var(--button_border); font: inherit; }
   #playlist_list, #playlist_file_list { flex: 1 1 0; min-height: 0; overflow: auto; margin-top: 8px;
     border: 1px solid var(--button_border); }
-  #playlist_file_actions, #playlist_list_actions, #playlist_slot_swap_actions {
+  #playlist_file_actions, #playlist_list_actions, #playlist_slot_clear_actions, #playlist_slot_swap_actions {
     display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   #page_auth { overflow: auto; gap: 6px; }
   #auth_first_line { display: flex; gap: 6px; align-items: center; }
@@ -181,7 +181,11 @@ WEB_PAGE = """<!DOCTYPE html>
 <button class="playlist_name" id="playlist_b_name" disabled>no list selected</button></div>
 <div id="playlist_list" role="listbox" aria-label="Playlists"></div>
 <div id="playlist_list_actions">
+<button id="set_slot_current" disabled></button><button id="set_slot_a" disabled></button>
+<button id="set_slot_b" disabled></button>
 <button id="play_playlist" disabled></button><button id="remove_playlist" disabled></button>
+</div>
+<div id="playlist_slot_clear_actions">
 <button id="clear_current_playlist_slot" disabled></button>
 <button id="clear_a_playlist_slot" disabled></button><button id="clear_b_playlist_slot" disabled></button>
 </div>
@@ -580,6 +584,11 @@ function selectedPlaylistPath() {
   return selected ? selected.dataset.path : (latest ? latest.playlist_path : "");
 }
 
+function selectedPlaylistEntryPath() {
+  const selected = byId("playlist_list").querySelector('[aria-selected="true"]');
+  return selected ? selected.dataset.path : "";
+}
+
 function playlistSearch(name) {
   return {
     list: byId(name === "files" ? "playlist_file_list" : "playlist_list"),
@@ -704,6 +713,9 @@ function setupPlaylistSearches() {
 
 function updatePlaylistListButtons() {
   const enabled = !!selectedPlaylistPath() && !closedMessage;
+  for (const action of ["set_slot_current", "set_slot_a", "set_slot_b"]) {
+    byId(action).disabled = !selectedPlaylistEntryPath() || !!closedMessage;
+  }
   for (const action of ["play_playlist", "remove_playlist"]) { byId(action).disabled = !enabled; }
   byId("clear_current_playlist_slot").disabled = !latest || !latest.playlist_path || !!closedMessage;
   byId("clear_a_playlist_slot").disabled = !latest || !latest.playlist_a || !!closedMessage;
@@ -732,7 +744,8 @@ function renderPlaylists(s) {
   for (const action of ["play_entry", "remove_entry", "randomize_order", "randomize_new"]) {
     byId(action).textContent = s.button_labels[action];
   }
-  for (const action of ["play_playlist", "remove_playlist", ...s.playlist_slot_clear_controls,
+  for (const action of [...s.playlist_slot_set_controls, "play_playlist", "remove_playlist",
+                        ...s.playlist_slot_clear_controls,
                         ...s.playlist_slot_swap_controls]) {
     byId(action).textContent = s.button_labels[action];
   }
@@ -784,21 +797,9 @@ function renderPlaylists(s) {
     item.setAttribute("aria-selected", "false");
     item.dataset.path = playlist.path;
     item.textContent = playlist.name;
-    item.addEventListener("click", async () => {
-      const selected = toggleListItem(list, item);
+    item.addEventListener("click", () => {
+      toggleListItem(list, item);
       updatePlaylistListButtons();
-      if (!selected) { return; }
-      try {
-        const response = await fetch("/api/open_playlist", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({path: playlist.path})
-        });
-        const result = await response.json();
-        if (!response.ok) { throw new Error(result.error || response.status); }
-      } catch (error) {
-        localAppMessage = "Cannot open playlist: " + error;
-        renderStatusText();
-      }
     });
     list.appendChild(item);
   }
@@ -819,6 +820,24 @@ for (const action of ["play_playlist", "remove_playlist"]) {
       const result = await response.json();
       if (!response.ok) { throw new Error(result.error || response.status); }
       if (action === "play_playlist" && !closedMessage) { selectTab("player"); }
+    } catch (error) {
+      localAppMessage = "Playlist action failed: " + error;
+      renderStatusText();
+    }
+  });
+}
+for (const action of ["set_slot_current", "set_slot_a", "set_slot_b"]) {
+  byId(action).addEventListener("click", async () => {
+    const path = selectedPlaylistEntryPath();
+    const slot = action.slice("set_slot_".length);
+    if (!path || closedMessage) { return; }
+    try {
+      const response = await fetch("/api/set_playlist_slot", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({slot, path})
+      });
+      const result = await response.json();
+      if (!response.ok) { throw new Error(result.error || response.status); }
     } catch (error) {
       localAppMessage = "Playlist action failed: " + error;
       renderStatusText();

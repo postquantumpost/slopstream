@@ -636,6 +636,18 @@ class WebUI:
                         web._control.open_playlist(path)
                     self._send_json(202, {"accepted": kind})
                     return
+                if self.path == "/api/set_playlist_slot":
+                    try:
+                        value = json.loads(body)
+                        if (not isinstance(value, dict) or value.get("slot") not in ("current", "a", "b")
+                                or not isinstance(value.get("path"), str) or not value["path"]):
+                            raise ValueError("expected a playlist slot and path")
+                    except (ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    web._control.set_playlist_slot(value["slot"], value["path"])
+                    self._send_json(202, {"accepted": "set_playlist_slot"})
+                    return
                 if self.path in ("/api/seek_media", "/api/seek_playlist"):
                     try:
                         value = json.loads(body)

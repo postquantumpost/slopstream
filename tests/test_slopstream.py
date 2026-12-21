@@ -1846,6 +1846,42 @@ class ControlChainTest(TempDirTestCase):
         self.assertTrue(playlist.exists())
         self.assertTrue(self.media.exists())
 
+    def test_set_playlist_slots_from_playlist_path(self):
+        control, waiter = self.start_control()
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        current = store.create("Current", str(self.media))
+        selected = store.create("Selected", str(self.media))
+        control.open_playlist(current)
+        control.play_playlist(str(current))
+        waiter.wait_for(lambda s: s.playlist_path == str(current) and s.state == "playing")
+
+        control.set_playlist_slot("a", str(selected))
+        control.set_playlist_slot("b", str(selected))
+        waiter.wait_for(lambda s: s.playlist_a == (str(selected), "Selected")
+                        and s.playlist_b == (str(selected), "Selected"))
+        self.assertEqual(control.status().playlist_path, str(current))
+        self.assertEqual(control.status().state, "playing")
+
+        control.set_playlist_slot("current", str(selected))
+        waiter.wait_for(lambda s: s.playlist_path == str(selected) and s.state == "stopped"
+                        and s.playlist_playback_detached)
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertTrue(current.exists())
+        self.assertTrue(selected.exists())
+
+    def test_setting_same_current_playlist_stops_playback(self):
+        control, waiter = self.start_control()
+        playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create(
+            "Mix", str(self.media),
+        )
+        control.open_playlist(playlist)
+        control.play_playlist(str(playlist))
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
+        control.set_playlist_slot("current", str(playlist))
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "stopped"
+                        and s.playlist_playback_detached)
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+
     def test_swap_playlist_slots_stops_playback_and_loads_new_current(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -3334,6 +3370,46 @@ expectHidden(true);
         self.assertTrue(first.exists())
         self.assertTrue(second.exists())
 
+    def test_set_playlist_slot_api_and_controls(self):
+        store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
+        current = store.create("Current", str(self.media))
+        selected = store.create("Selected", str(self.media))
+        self.control.open_playlist(current)
+        self.waiter.wait_for(lambda s: s.playlist_path == str(current))
+
+        def set_slot(slot, path):
+            return self.urlopen(urllib.request.Request(
+                self.base_url + "/api/set_playlist_slot",
+                data=json.dumps({"slot": slot, "path": str(path)}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            ), timeout=WAIT_SECONDS)
+
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            set_slot("invalid", selected)
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+        with set_slot("a", selected) as response:
+            self.assertEqual(response.status, 202)
+        self.waiter.wait_for(lambda s: s.playlist_a == (str(selected), "Selected"))
+        self.assertEqual(self.control.status().playlist_path, str(current))
+
+        with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
+            status = json.load(response)
+        self.assertEqual(status["playlist_slot_set_controls"],
+                         ["set_slot_current", "set_slot_a", "set_slot_b"])
+        self.assertEqual(
+            [status["button_labels"][action] for action in status["playlist_slot_set_controls"]],
+            ["set slot current", "set slot A", "set slot B"],
+        )
+        with self.urlopen(self.base_url, timeout=WAIT_SECONDS) as response:
+            page = response.read().decode("utf-8")
+        first_row = page.split('<div id="playlist_list_actions">', 1)[1].split("</div>", 1)[0]
+        for action in (*status["playlist_slot_set_controls"], "play_playlist"):
+            self.assertIn(f'id="{action}"', first_row)
+        clear_row = page.split('<div id="playlist_slot_clear_actions">', 1)[1].split("</div>", 1)[0]
+        for action in status["playlist_slot_clear_controls"]:
+            self.assertIn(f'id="{action}"', clear_row)
+
     def test_swap_playlist_slot_api(self):
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         playlist = store.create("Mix", str(self.media))
@@ -3383,7 +3459,9 @@ expectHidden(true);
 const assert = require("node:assert/strict");
 const nodes = {};
 const byId = id => nodes[id] ??= {};
-const selectedPlaylistPath = () => "";
+let selectedPath = "";
+const selectedPlaylistPath = () => selectedPath || (latest ? latest.playlist_path : "");
+const selectedPlaylistEntryPath = () => selectedPath;
 let latest = null;
 let closedMessage = "";
 """ + page[start:end] + """
@@ -3397,8 +3475,16 @@ check("", null, null, [false, false, false]);
 check("current", null, null, [true, true, false]);
 check("", {path: "a"}, null, [true, false, true]);
 check("", null, {path: "b"}, [false, true, true]);
+assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId(id).disabled),
+  [true, true, true]);
+selectedPath = "selected";
+check("", null, null, [false, false, false]);
+assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId(id).disabled),
+  [false, false, false]);
 closedMessage = "closed";
 check("current", {path: "a"}, {path: "b"}, [false, false, false]);
+assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId(id).disabled),
+  [true, true, true]);
 """
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4362,7 +4448,12 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._render(control.status())
             index = next(i for i, entry in enumerate(desktop._playlist_entries) if entry[1] == str(playlist))
             desktop._playlist_list.selection_set(index)
-            desktop._update_playlist_list_buttons()
+            desktop._playlist_selected(None)
+            self.assertFalse(control.status().playlist_path)
+            self.assertTrue(all(
+                str(desktop._playlist_list_buttons[action]["state"]) == "normal"
+                for action in slopstream_common.PLAYLIST_SLOT_SET_ACTIONS
+            ))
             self.assertEqual(str(desktop._playlist_list_buttons["play_playlist"]["state"]), "normal")
             self.assertEqual(str(desktop._playlist_list_buttons["remove_playlist"]["state"]), "normal")
             self.assertTrue(all(
@@ -4806,6 +4897,7 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._playlist_file_list.selection_set(0)
             desktop._render(control.status())
             self.assertEqual(desktop._playlist_file_list.curselection(), (0,))
+            current_path = control.status().playlist_path
             other = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create("Other", str(self.media))
             desktop._select_tab("playlists")
             waiter.wait_for(lambda s: len(s.playlists) == 2)
@@ -4813,6 +4905,8 @@ class DesktopQuitTest(TempDirTestCase):
             index = next(i for i, entry in enumerate(desktop._playlist_entries) if entry[1] == str(other))
             desktop._playlist_list.selection_set(index)
             desktop._playlist_selected(None)
+            self.assertEqual(control.status().playlist_path, current_path)
+            desktop._playlist_list_buttons["set_slot_current"].invoke()
             waiter.wait_for(lambda s: s.playlist_path == str(other))
             slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").append(other, "/somewhere/Second.mp4")
             desktop._select_tab("playlist")
@@ -4824,7 +4918,7 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()
 
-    def test_selecting_unrelated_playlist_updates_player_label(self):
+    def test_selecting_unrelated_playlist_does_not_change_current_slot(self):
         control, waiter, desktop = self.make_desktop()
         try:
             playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create_from_files("Empty", [])
@@ -4837,10 +4931,11 @@ class DesktopQuitTest(TempDirTestCase):
             index = next(i for i, entry in enumerate(desktop._playlist_entries) if entry[1] == str(playlist))
             desktop._playlist_list.selection_set(index)
             desktop._playlist_selected(None)
-            waiter.wait_for(lambda s: s.playlist_path == str(playlist))
             desktop._render(control.status())
+            self.assertEqual(control.status().playlist_path, "")
+            self.assertEqual(control.status().state, "playing")
             self.assertEqual(desktop._player_playlist_label.cget("text"), "no playlist selected")
-            self.assertEqual(desktop._playlist_name_label.cget("text"), "Empty")
+            self.assertEqual(desktop._playlist_name_label.cget("text"), "no list selected")
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

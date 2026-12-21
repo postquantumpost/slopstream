@@ -234,6 +234,9 @@ class ControlCenter:
     def open_playlist(self, path: Path) -> None:
         self._commands.put(("playlist", str(path)))
 
+    def set_playlist_slot(self, slot: Literal["current", "a", "b"], path: str) -> None:
+        self._commands.put(("set_playlist_slot", slot, path))
+
     def play_playlist(self, path: str) -> None:
         self._commands.put(("play_playlist", path))
 
@@ -475,6 +478,9 @@ class ControlCenter:
             elif kind == "playlist":
                 if not self._exiting:
                     self._open_playlist(Path(command[1]))
+            elif kind == "set_playlist_slot":
+                if not self._exiting:
+                    self._set_playlist_slot(command[1], command[2])
             elif kind == "play_playlist":
                 if not self._exiting:
                     self._play_playlist(command[1])
@@ -843,8 +849,8 @@ class ControlCenter:
                 self._cycle_completed.append((files[index], index))
             self._playlist_action("play_entry", path, revision, next_index, automatic=True)
 
-    def _stop_if_current_playlist_changed(self, previous_path: str) -> None:
-        if self._playlist_path == previous_path:
+    def _stop_if_current_playlist_changed(self, previous_path: str, force_stop: bool = False) -> None:
+        if self._playlist_path == previous_path and not force_stop:
             return
         media_path = self._player.status().media_path
         self._playlist_playback_detached = (
@@ -859,7 +865,7 @@ class ControlCenter:
         self._seek_remaining = None
         self._player.stop_if_open(lambda: self._commands.put(("save_state",)))
 
-    def _open_playlist(self, path: Path) -> bool:
+    def _open_playlist(self, path: Path, force_stop: bool = False) -> bool:
         try:
             if self._playlist_store is None:
                 raise ValueError("playlist storage is not configured")
@@ -878,9 +884,32 @@ class ControlCenter:
             return False
         self._playlist_error_message = ""
         self._playlist_error_action = ""
-        self._stop_if_current_playlist_changed(previous_path)
+        self._stop_if_current_playlist_changed(previous_path, force_stop)
         self._refresh_playlists()
         return True
+
+    def _set_playlist_slot(self, slot: str, path: str) -> None:
+        if slot == "current":
+            self._open_playlist(Path(path), force_stop=True)
+            return
+        if slot not in ("a", "b"):
+            raise ValueError(f"unknown playlist slot: {slot}")
+        try:
+            if self._playlist_store is None:
+                raise ValueError("playlist storage is not configured")
+            playlist_path = Path(path).resolve(strict=True)
+            data, _ = self._playlist_store.read_snapshot(playlist_path)
+        except (OSError, ValueError) as error:
+            self._playlist_error(error, "set_playlist_slot")
+            return
+        value = (str(playlist_path), data["name"])
+        if slot == "a":
+            self._playlist_a = value
+        else:
+            self._playlist_b = value
+        self._playlist_error_message = ""
+        self._playlist_error_action = ""
+        self._restamp_status()
 
     def _clear_playlist_slot(self, slot: str) -> None:
         if slot == "current":

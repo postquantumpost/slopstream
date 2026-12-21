@@ -22,6 +22,7 @@ CONTROL_ACTIONS = ("play", "pause", "back_10_seconds", "forward_10_seconds", "st
 TOGGLE_ACTIONS = ("loop_song", "loop_playlist", "random_play")
 NAVIGATION_ACTIONS = ("prev", "restart", "next")
 PLAYLIST_SLOT_ADD_ACTIONS = ("add_to_playlist_a", "add_to_playlist_b")
+PLAYLIST_SLOT_SET_ACTIONS = ("set_slot_current", "set_slot_a", "set_slot_b")
 PLAYLIST_SLOT_CLEAR_ACTIONS = (
     "clear_current_playlist_slot", "clear_a_playlist_slot", "clear_b_playlist_slot",
 )
@@ -70,6 +71,9 @@ BUTTON_LABELS = {
     "clear_current_playlist_slot": "clear slot current",
     "clear_a_playlist_slot": "clear slot A",
     "clear_b_playlist_slot": "clear slot B",
+    "set_slot_current": "set slot current",
+    "set_slot_a": "set slot A",
+    "set_slot_b": "set slot B",
     "swap_current_and_a": "swap current and A",
     "swap_current_and_b": "swap current and B",
     "swap_a_and_b": "swap A and B",
@@ -237,6 +241,7 @@ class PlayerStatus:
             "controls": list(CONTROL_ACTIONS),
             "navigation_controls": list(NAVIGATION_ACTIONS),
             "playlist_slot_add_controls": list(PLAYLIST_SLOT_ADD_ACTIONS),
+            "playlist_slot_set_controls": list(PLAYLIST_SLOT_SET_ACTIONS),
             "playlist_slot_clear_controls": list(PLAYLIST_SLOT_CLEAR_ACTIONS),
             "playlist_slot_swap_controls": list(PLAYLIST_SLOT_SWAP_ACTIONS),
             "record_source_controls": list(RECORD_SOURCE_ACTIONS),

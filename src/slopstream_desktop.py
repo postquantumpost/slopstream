@@ -23,6 +23,7 @@ from slopstream_common import (
     NAVIGATION_ACTIONS,
     PLAYLIST_SLOT_ADD_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS,
+    PLAYLIST_SLOT_SET_ACTIONS,
     PLAYLIST_SLOT_SWAP_ACTIONS,
     RECORD_ACTIONS,
     RECORD_COMPLETION_ACTIONS,
@@ -354,19 +355,26 @@ class DesktopUI:
         playlist_actions = tk.Frame(playlist_page)
         playlist_actions.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self._playlist_list_buttons: dict[str, object] = {}
-        for action in ("play_playlist", "remove_playlist", *PLAYLIST_SLOT_CLEAR_ACTIONS):
+        for action in (*PLAYLIST_SLOT_SET_ACTIONS, "play_playlist", "remove_playlist"):
             button = tk.Button(playlist_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
+        playlist_clear_actions = tk.Frame(playlist_page)
+        playlist_clear_actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        for action in PLAYLIST_SLOT_CLEAR_ACTIONS:
+            button = tk.Button(playlist_clear_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
+                               command=lambda a=action: self._playlist_list_action(a))
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            self._playlist_list_buttons[action] = button
         playlist_swap_actions = tk.Frame(playlist_page)
-        playlist_swap_actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        playlist_swap_actions.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         for action in PLAYLIST_SLOT_SWAP_ACTIONS:
             button = tk.Button(playlist_swap_actions, text=BUTTON_LABELS[action], state=tk.DISABLED,
                                command=lambda a=action: self._playlist_list_action(a))
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._playlist_list_buttons[action] = button
-        self._make_playlist_search("playlists", playlist_page, 6, self._playlist_list, columnspan=2)
+        self._make_playlist_search("playlists", playlist_page, 7, self._playlist_list, columnspan=2)
 
         browse_page = self._tab_pages["file_browse"]
         self._browse_location: str | None = None
@@ -878,15 +886,16 @@ class DesktopUI:
         return None
 
     def _playlist_selected(self, _event: object) -> None:
-        selected = self._playlist_list.curselection()
-        if selected and self._playlist_entries:
-            self._control.open_playlist(Path(self._playlist_entries[selected[0]][1]))
         self._update_playlist_list_buttons()
 
     def _update_playlist_list_buttons(self) -> None:
         selected = self._playlist_list.curselection()
         has_selection = bool(selected and self._playlist_entries and selected[0] < len(self._playlist_entries))
         status = self._control.status()
+        for action in PLAYLIST_SLOT_SET_ACTIONS:
+            self._playlist_list_buttons[action].configure(
+                state=self._tk.NORMAL if has_selection else self._tk.DISABLED,
+            )
         for action in ("play_playlist", "remove_playlist"):
             self._playlist_list_buttons[action].configure(
                 state=self._tk.NORMAL if has_selection or bool(status.playlist_path) else self._tk.DISABLED,
@@ -904,6 +913,14 @@ class DesktopUI:
             )
 
     def _playlist_list_action(self, action: str) -> None:
+        if action in PLAYLIST_SLOT_SET_ACTIONS:
+            selected = self._playlist_list.curselection()
+            if not selected or not self._playlist_entries or selected[0] >= len(self._playlist_entries):
+                return
+            path = self._playlist_entries[selected[0]][1]
+            slot = action.removeprefix("set_slot_")
+            self._control.set_playlist_slot(slot, path)
+            return
         if action in (*PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS):
             self._control.perform(action)
             return

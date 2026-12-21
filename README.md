@@ -363,11 +363,13 @@ to deselect it; deselecting a playlist does not change the current playlist.
   can produce the original order.
 - **playlists**: the current, A and B playlist slots, followed by a scrollable
   list of playlists in the data directory. Click a slot's name to rename it.
-  Selecting a list entry or opening a playlist through file browse makes it
-  current, moving the previous current playlist to A and A to B. Selecting the
-  same current playlist does not shift the slots; selecting A or B may create
-  duplicate slots. **play** starts the selected playlist (or the current one
-  when nothing is selected) from its first entry and switches to the player.
+  Selecting a list entry only highlights it. Use **set slot current**, **set
+  slot A**, or **set slot B** to assign the highlighted playlist to a slot.
+  Setting current moves the previous current playlist to A and A to B; selecting
+  the same current playlist does not shift the slots. Slot A or B may contain
+  duplicates. Opening a playlist through file browse makes it current.
+  **play** starts the highlighted playlist (or the current one when nothing is
+  highlighted) from its first entry and switches to the player.
   **remove playlist** deletes the selected playlist file, or the current one
   if nothing is selected, without deleting media. All occurrences of the
   removed playlist are cleared from the slots and remaining slots move up.
@@ -377,7 +379,6 @@ to deselect it; deselecting a playlist does not change the current playlist.
   Changing or clearing the current slot stops playback and resets the open media
   to its beginning. Explicitly playing a different playlist starts that playlist.
   Renaming a playlist or changing only A and B does not stop playback.
-  The A and B buttons are not implemented yet.
 - **file browse**: a scrollable file and directory picker. Home lists media
   directories, the application's working directory, and the user's home
   directory. Select an entry, then use **select** to enter a directory,
@@ -510,6 +511,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   JSON `{"path": "...", "name": "..."}`
 - `POST /api/play_playlist`, `POST /api/remove_playlist` - queue playback or
   deletion of an available playlist using JSON `{"path": "..."}`
+- `POST /api/set_playlist_slot` - assign an available playlist to a slot using
+  JSON `{"slot": "current", "path": "..."}`; slot may also be `a` or `b`
 - `POST /api/play_playlist_entry`, `POST /api/remove_playlist_entry`,
   `POST /api/randomize_playlist`, `POST /api/randomize_playlist_new` - act
   on the current playlist, supplying its path and status revision; the entry

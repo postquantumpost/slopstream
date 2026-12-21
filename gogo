@@ -21,3 +21,4 @@ set -v
 #"${use_python}" ./slopstream.py --no-gui &
 #"${use_python}" ./slopstream.py --no-reconnect-timeout &
 "${use_python}" ./slopstream.py --no-http --no-https &
+#"${use_python}" ./slopstream.py --no-gui &
