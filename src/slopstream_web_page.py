@@ -156,7 +156,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="status_text"></div>
 </div>
 <div class="tab_page" id="page_playlist" data-tab="playlist" hidden>
-<div class="playlist_slot"><button id="current_playlist_detail" class="active">current playlist</button>
+<div class="playlist_slot"><button id="current_playlist_detail" class="active">showing playlist</button>
 <button class="playlist_name" id="playlist_detail_name" disabled>no list selected</button></div>
 <div id="playlist_file_list" role="listbox" aria-label="Playlist media files"></div>
 <div id="playlist_file_actions">
@@ -173,7 +173,7 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 </div>
 <div class="tab_page" id="page_playlists" data-tab="playlists" hidden>
-<div class="playlist_slot"><button id="current_playlist" class="active">current playlist</button>
+<div class="playlist_slot"><button id="current_playlist" class="active">showing playlist</button>
 <button class="playlist_name" id="current_playlist_name" disabled>no list selected</button></div>
 <div class="playlist_slot"><button disabled>A playlist</button>
 <button class="playlist_name" id="playlist_a_name" disabled>no list selected</button></div>

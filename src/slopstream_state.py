@@ -32,14 +32,18 @@ class AppState:
     playlist_entry_index: int | None
     random_order: list[SavedPlaylistEntry] | None = None
     random_position: int | None = None
+    playing_playlist_path: str | None = None
 
 
 def _validate_state(value: object) -> AppState:
-    old_fields = set(AppState.__dataclass_fields__) - {"random_order", "random_position"}
+    old_fields = set(AppState.__dataclass_fields__) - {
+        "random_order", "random_position", "playing_playlist_path",
+    }
     if not isinstance(value, dict) or not old_fields.issubset(value) or set(value) - set(AppState.__dataclass_fields__):
         raise ValueError("state has missing or unexpected fields")
-    for key in ("playlist_path", "media_path"):
-        if value[key] is not None and (not isinstance(value[key], str) or not value[key]):
+    for key in ("playlist_path", "media_path", "playing_playlist_path"):
+        saved_path = value.get(key)
+        if saved_path is not None and (not isinstance(saved_path, str) or not saved_path):
             raise ValueError(f"{key} must be a non-empty path or null")
     for key in ("loop_song", "loop_playlist", "random_play"):
         if type(value[key]) is not bool:
@@ -58,7 +62,9 @@ def _validate_state(value: object) -> AppState:
     index = value["playlist_entry_index"]
     if index is not None and (type(index) is not int or index < 0):
         raise ValueError("playlist_entry_index must be a non-negative integer or null")
-    if index is not None and (value["playlist_path"] is None or value["media_path"] is None):
+    if index is not None and (
+        value.get("playing_playlist_path", value["playlist_path"]) is None or value["media_path"] is None
+    ):
         raise ValueError("playlist entry requires a playlist and media")
     order = value.get("random_order")
     position = value.get("random_position")

@@ -268,17 +268,17 @@ read, web requests fail rather than bypass authentication.
 
 ### Saved playback state
 
-`./data/slopstream_state.json` records the current playlist and media paths
-(or `null`), loop and random toggles, media and playlist offsets in seconds,
+`./data/slopstream_state.json` records the showing, playing playlist, and media
+paths (or `null`), loop and random toggles, media and playlist offsets in seconds,
 and the playlist entry index when playback is linked to an entry. The playlist
 offset is `null` when it cannot be calculated. During random playback, the
 current shuffled order and position are also saved. State is saved when a media
-file opens, the current playlist changes, or an interface closes. It is also
+file opens, the showing playlist changes, or an interface closes. It is also
 saved before a clean application exit resets the player.
 
 On startup, saved media opens stopped at its saved position; playback does not
 start automatically. The playlist and toggles are restored, and playlist
-progress is recalculated from the current playlist. The entry index preserves
+progress is recalculated from the playing playlist. The entry index preserves
 duplicate entries; if it no longer matches, the saved playlist offset is used
 to choose among duplicates when their durations are known. Random playback
 resumes the saved shuffled order; if it no longer matches the playlist, a new
@@ -296,10 +296,10 @@ copy, quit and quit all at its right; then the tabs and an outlined panel with
 the selected tab; then the bottom line with the version and, in the space to
 its right, the application status line. Each interface picks its own tab.
 In the playlist, playlists, and file browse lists, click a selected item again
-to deselect it; deselecting a playlist does not change the current playlist.
+to deselect it; deselecting a playlist does not change the showing playlist.
 
 - **player**: the application image (`src/slopstream.jpeg`), media name,
-  full path, player controls, current playlist line and player status.
+  full path, player controls, playing-playlist line and player status.
   Below the image, a green timeline shows the playback position and duration
   in days:hours:minutes:seconds, with leading zero components omitted. The elapsed time retains the
   spacing needed for the full duration. If the duration is unknown, it shows `--:--:--`
@@ -320,13 +320,11 @@ to deselect it; deselecting a playlist does not change the current playlist.
   shows zero; moving the slider unmutes it. The slider ranges from 0% to 100%,
   so higher system levels are displayed at 100%. If system volume is unavailable,
   the desktop slider is disabled and displays an error.
-  The playlist line reflects the selected playlist when media is selected. If no media is
-  selected, it says "no playlist selected" even if a playlist remains selected in the
-  playlist tabs. If the currently playing playlist entry is
-  removed, a file outside the current playlist is played from file browse,
-  or a playlist that does not contain the playing media is selected, playback
-  continues and the line says "no playlist selected". The current playlist
-  remains selected in the playlist tabs.
+  The **playing playlist** line is display-only and shows the playlist whose
+  entry is playing, or "no list selected". If the currently playing playlist
+  entry is removed or a file outside the playing playlist is opened, playback
+  continues but the line shows "no list selected". Changing the showing
+  playlist does not change this line.
   **-10s** and **+10s** move the playback position by ten seconds, clamped
   to the start and, when its duration is known, the end. Seeking preserves
   playback or pause; reaching the end while playing finishes the item.
@@ -343,48 +341,50 @@ to deselect it; deselecting a playlist does not change the current playlist.
   selected entry; with loop playlist on, it starts a new shuffled cycle.
   These modes do not modify playlist files. Removing a playing playlist still
   stops playback after its current item, even if looping is enabled.
-  **add to current playlist** appends
-  the current media to the current playlist, creating an `unnamed` playlist
+  **add to showing playlist** appends
+  the current media to the showing playlist, creating an `unnamed` playlist
   when none is selected. **add to A playlist** and **add to B playlist**
   append to their respective slots, creating an `unnamed` playlist in the
-  chosen slot if it is empty, without changing the current playlist.
-- **playlist**: the current playlist name and a scrollable list of its media
+  chosen slot if it is empty, without changing the showing playlist.
+- **playlist**: the showing playlist name and a scrollable list of its media
   filenames in order. Click the name to edit it in place; Enter or leaving
   the field saves it, and Escape cancels. Select an entry and press **play**,
   or double-click it, to play from that entry through the end of the playlist.
-  With nothing selected, **play** starts at the first entry. Playback stops at
+  With nothing selected, **play** starts at the first entry. Either play action
+  sets the playing-playlist slot to the showing playlist. Playback stops at
   the end of the list unless looping is enabled, or if a subsequent entry is unavailable or has changed.
   When the duration is unknown, the desktop player or a browser playing the
   media reports its end before the next entry can start.
   Select an entry to remove it from the playlist without deleting the
-  media file. Randomize can shuffle the current list in place or create a
-  shuffled `unnamed` playlist in slot A, moving the previous A to B.
+  media file. Randomize shuffles and saves the showing playlist. Randomize to
+  new list leaves the showing playlist unchanged and creates a shuffled
+  `unnamed` copy in slot A, moving the previous A to B.
   Shuffles use the operating system's cryptographic random source; a shuffle
   can produce the original order.
-- **playlists**: the current, A and B playlist slots, followed by a scrollable
+- **playlists**: the showing, A and B playlist slots, followed by a scrollable
   list of playlists in the data directory. Click a slot's name to rename it.
-  Selecting a list entry only highlights it. Use **set slot current**, **set
+  Selecting a list entry only highlights it. Use **set slot showing**, **set
   slot A**, or **set slot B** to assign the highlighted playlist to a slot.
-  Setting current moves the previous current playlist to A and A to B; selecting
-  the same current playlist does not shift the slots. Slot A or B may contain
+  Setting showing moves the previous showing playlist to A and A to B; selecting
+  the same showing playlist does not shift the slots. Slot A or B may contain
   duplicates. Opening a playlist through file browse makes it current.
-  **play** starts the highlighted playlist (or the current one when nothing is
+  **play** starts the highlighted playlist (or the showing one when nothing is
   highlighted) from its first entry and switches to the player.
-  **remove playlist** deletes the selected playlist file, or the current one
+  **remove playlist** deletes the selected playlist file, or the showing one
   if nothing is selected, without deleting media. All occurrences of the
   removed playlist are cleared from the slots and remaining slots move up.
-  Both buttons are disabled when no playlist is selected or current.
+  Both buttons are disabled when no playlist is selected or showing.
   The **clear slot** buttons empty slots without deleting playlists. The three
   **swap** buttons exchange the specified slots, including an empty slot.
-  Changing or clearing the current slot stops playback and resets the open media
-  to its beginning. Explicitly playing a different playlist starts that playlist.
-  Renaming a playlist or changing only A and B does not stop playback.
+  Changing or clearing the showing slot does not stop playback or change the
+  playing-playlist slot. Explicitly playing a different playlist starts that
+  playlist. The showing values in this tab and the playlist tab stay synchronized.
 - **file browse**: a scrollable file and directory picker. Home lists media
   directories, the application's working directory, and the user's home
   directory. Select an entry, then use **select** to enter a directory,
   **open media** to play a media file, or **open playlist** to select a
   `.playlist.json` file. Double-clicking an entry performs the same action.
-  **add to current playlist**, **add to A playlist**, and **add to B playlist**
+  **add to showing playlist**, **add to A playlist**, and **add to B playlist**
   add a selected media file or directory contents to that slot. If the slot is
   empty, an `unnamed` playlist is created. With no selection, they add the open
   directory. **recursive** also includes media in subdirectories. These actions
@@ -515,7 +515,7 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   JSON `{"slot": "current", "path": "..."}`; slot may also be `a` or `b`
 - `POST /api/play_playlist_entry`, `POST /api/remove_playlist_entry`,
   `POST /api/randomize_playlist`, `POST /api/randomize_playlist_new` - act
-  on the current playlist, supplying its path and status revision; the entry
+  on the showing playlist, supplying its path and status revision; the entry
   actions also require an index. Stale revisions are rejected.
 - `POST /api/add_to_playlist`, `POST /api/add_to_playlist_a`,
   `POST /api/add_to_playlist_b` - add the current media to the chosen slot

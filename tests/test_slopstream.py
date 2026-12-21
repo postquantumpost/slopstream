@@ -493,16 +493,16 @@ class StatePersistenceTest(TempDirTestCase):
         view = control.status().to_dict()
         self.assertEqual(view["display_media_name"], "no media selected")
         self.assertFalse(view["playlist_playback_active"])
-        self.assertEqual(view["playlist_status_text"], "no playlist selected")
+        self.assertEqual(view["playlist_status_text"], "playing playlist: no list selected")
         self.assertEqual(view["playlist_path"], str(playlist))
 
         control.open_media(self.media)
         waiter.wait_for(lambda s: s.state == "stopped" and s.media_path == str(self.media))
         view = control.status().to_dict()
-        self.assertTrue(view["playlist_playback_active"])
-        self.assertEqual(view["playlist_status_text"], "playing from playlist Mix")
+        self.assertFalse(view["playlist_playback_active"])
+        self.assertEqual(view["playlist_status_text"], "playing playlist: no list selected")
 
-    def test_playlist_change_saves_stopped_media_position(self):
+    def test_showing_playlist_change_preserves_playing_media_position(self):
         data_dir = self.tmp_dir / "app_data"
         data_dir.mkdir()
         playlist = slopstream_playlist.PlaylistStore(data_dir).create("Mix", str(self.media))
@@ -514,8 +514,8 @@ class StatePersistenceTest(TempDirTestCase):
         control.forward_10_seconds()
         waiter.wait_for(lambda s: s.state == "playing" and s.position_seconds >= 10)
         control.open_playlist(playlist)
-        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "stopped")
-        store.wait_for(lambda s: s.playlist_path == str(playlist) and s.media_position_seconds == 0)
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
+        store.wait_for(lambda s: s.playlist_path == str(playlist) and s.media_position_seconds >= 10)
 
     def test_saves_and_restores_duplicate_playlist_entry_and_position(self):
         store = self.RecordingStore(self.tmp_dir / "app_data")
@@ -568,6 +568,32 @@ class StatePersistenceTest(TempDirTestCase):
                 restored.forward_10_seconds()
             restored_waiter.wait_for(lambda s: s.media_path == str(last) and s.state == "playing")
             store.wait_for(lambda s: s.media_path == str(last) and s.playlist_entry_index == 3)
+
+    def test_restores_separate_showing_and_playing_playlists(self):
+        store = self.RecordingStore(self.tmp_dir / "app_data")
+        store.path.parent.mkdir()
+        playlist_store = slopstream_playlist.PlaylistStore(store.path.parent)
+        showing = playlist_store.create("Showing", str(self.media))
+        playing = playlist_store.create("Playing", str(self.media))
+        control, waiter = self.make_control(store)
+        control.open_playlist(showing)
+        control.play_playlist(str(playing))
+        waiter.wait_for(lambda s: s.playlist_path == str(showing)
+                        and s.playing_playlist_path == str(playing)
+                        and s.state == "playing")
+        control.save_state()
+        store.wait_for(lambda s: s.playlist_path == str(showing)
+                       and s.playing_playlist_path == str(playing))
+        saved = store.load()
+        self.assertEqual(saved.playlist_path, str(showing))
+        self.assertEqual(saved.playing_playlist_path, str(playing))
+
+        restored, restored_waiter = self.make_control(store)
+        restored.restore_state(saved)
+        restored_waiter.wait_for(lambda s: s.playlist_path == str(showing)
+                                 and s.playing_playlist_path == str(playing)
+                                 and s.playlist_timeline_visible
+                                 and s.state == "stopped")
 
     def test_restores_shuffled_run_including_played_duplicate_entries(self):
         store = self.RecordingStore(self.tmp_dir / "app_data")
@@ -1136,9 +1162,9 @@ class ControlChainTest(TempDirTestCase):
             s.media_path == completed_path and s.state == "stopped" and not s.record_path
         ))
         self.assertFalse(control.status().record_successful)
-        self.assertTrue(control.status().playlist_playback_detached)
+        self.assertFalse(control.status().playlist_playback_detached)
         self.assertFalse(control.status().to_dict()["playlist_playback_active"])
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: no list selected")
         control.perform("record")
         control.report("new recording")
         waiter.wait_for(lambda s: "new recording" in s.app_status and s.record_path.endswith("recording_1.mp3"))
@@ -1177,7 +1203,7 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: not s.playlist_path)
         self.assertFalse(second.exists())
         self.assertFalse(control.status().to_dict()["playlist_playback_active"])
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: no list selected")
 
     def test_restart_and_navigation_follow_random_run_without_known_durations(self):
         paths = [self.media, self.tmp_dir / "second.mp3", self.tmp_dir / "third.mp3"]
@@ -1617,7 +1643,7 @@ class ControlChainTest(TempDirTestCase):
                 waiter.wait_for(lambda s: s.state == "playing" and s.media_id == media_id + 1)
         self.assertEqual(store.read(playlist)["files"], [str(path) for path in files])
 
-    def test_removing_current_playlist_stops_even_with_loop_song(self):
+    def test_removing_playing_playlist_clears_playing_slot(self):
         control, waiter = self.start_control(duration_seconds=None)
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         playlist = store.create("Mix", str(self.media))
@@ -1627,11 +1653,11 @@ class ControlChainTest(TempDirTestCase):
         control.play_playlist(str(playlist))
         waiter.wait_for(lambda s: s.state == "playing" and s.media_id == 2 and s.loop_song)
         control.remove_playlist(str(playlist))
-        waiter.wait_for(lambda s: not s.playlist_path and s.state == "stopped" and s.media_id == 2)
+        waiter.wait_for(lambda s: not s.playlist_path and s.state == "playing" and s.media_id == 2)
         control.media_finished(2)
         control.report("finished checked")
         waiter.wait_for(lambda s: "finished checked" in s.app_status)
-        self.assertEqual(control.status().state, "stopped")
+        self.assertFalse(control.status().playing_playlist_path)
 
     def test_stale_finish_does_not_restart_song_that_is_still_playing(self):
         control, waiter = self.start_control(duration_seconds=None)
@@ -1672,7 +1698,7 @@ class ControlChainTest(TempDirTestCase):
             control.media_finished(4)
             waiter.wait_for(lambda s: s.state == "stopped" and s.media_id == 4 and s.message == "finished")
 
-    def test_play_playlist_selects_and_starts_first_entry(self):
+    def test_play_playlist_keeps_showing_slot_and_starts_first_entry(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         previous = store.create("Previous", str(self.media))
@@ -1680,12 +1706,13 @@ class ControlChainTest(TempDirTestCase):
         control.open_playlist(previous)
         waiter.wait_for(lambda s: s.playlist_path == str(previous))
         control.play_playlist(str(selected))
-        waiter.wait_for(lambda s: s.playlist_path == str(selected) and s.state == "playing")
+        waiter.wait_for(lambda s: s.playing_playlist_path == str(selected) and s.state == "playing")
         status = control.status()
-        self.assertEqual(status.playlist_a, (str(previous), "Previous"))
-        self.assertEqual(status.to_dict()["playlist_status_text"], "playing from playlist Selected")
+        self.assertEqual(status.playlist_path, str(previous))
+        self.assertIsNone(status.playlist_a)
+        self.assertEqual(status.to_dict()["playlist_status_text"], "playing playlist: Selected")
 
-    def test_selecting_current_playlist_stops_unrelated_playback(self):
+    def test_selecting_showing_playlist_keeps_unrelated_playback(self):
         control, waiter = self.start_control()
         playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create(
             "Mix", str(self.media),
@@ -1693,8 +1720,9 @@ class ControlChainTest(TempDirTestCase):
         control.play()
         waiter.wait_for(lambda s: s.state == "playing")
         control.open_playlist(playlist)
-        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "stopped")
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
         self.assertEqual(control.status().media_path, str(self.media))
+        self.assertFalse(control.status().playing_playlist_path)
 
     def test_selecting_playlist_stops_play_already_queued_on_player(self):
         control, waiter = self.start_control()
@@ -1721,7 +1749,7 @@ class ControlChainTest(TempDirTestCase):
             waiter.wait_for(lambda s: "playlist selected" in s.app_status)
             release.set()
             waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
-            waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "stopped"
+            waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing"
                             and "playlist selected" in s.app_status)
 
     def test_selecting_same_current_playlist_does_not_stop_playback(self):
@@ -1747,16 +1775,16 @@ class ControlChainTest(TempDirTestCase):
         self.assertTrue(completed.wait(WAIT_SECONDS))
         reports.assert_not_called()
 
-    def test_creating_current_playlist_stops_playing_media(self):
+    def test_creating_showing_playlist_keeps_playing_media(self):
         control, waiter = self.start_control()
         control.play()
         waiter.wait_for(lambda s: s.state == "playing")
         control.add_to_playlist()
-        waiter.wait_for(lambda s: s.playlist_path and s.state == "stopped")
+        waiter.wait_for(lambda s: s.playlist_path and s.state == "playing")
         self.assertEqual(control.status().playlist_files, (str(self.media),))
         self.assertEqual(control.status().media_path, str(self.media))
 
-    def test_remove_current_playlist_promotes_slots_and_stops_playback(self):
+    def test_remove_showing_playing_playlist_promotes_slots_without_stopping_media(self):
         control, waiter = self.start_control(duration_seconds=0.4)
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         first = store.create("First", str(self.media))
@@ -1768,13 +1796,13 @@ class ControlChainTest(TempDirTestCase):
         control.play_playlist(str(third))
         waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
         control.remove_playlist(str(third))
-        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "stopped"
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "playing"
                         and s.playlist_a == (str(first), "First")
                         and ("Third", str(third)) not in s.playlists)
         status = control.status()
         self.assertIsNone(status.playlist_b)
-        self.assertEqual(status.state, "stopped")
-        self.assertEqual(status.to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(status.state, "playing")
+        self.assertEqual(status.to_dict()["playlist_status_text"], "playing playlist: no list selected")
         self.assertFalse(third.exists())
         self.assertTrue(self.media.exists())
         self.assertNotIn(("Third", str(third)), status.playlists)
@@ -1801,7 +1829,7 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(control.status().playlists, ())
         self.assertFalse(first.exists())
 
-    def test_clear_playlist_slots_preserves_lists_and_stops_current_playlist_media(self):
+    def test_clear_playlist_slots_preserves_lists_and_playback(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         first = store.create("First", str(self.media))
@@ -1822,13 +1850,14 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(control.status().state, "playing")
 
         control.clear_current_playlist_slot()
-        waiter.wait_for(lambda s: not s.playlist_path and s.state == "stopped" and s.media_id > 1)
+        waiter.wait_for(lambda s: not s.playlist_path and s.state == "playing" and s.media_id > 1)
+        self.assertEqual(control.status().playing_playlist_path, str(third))
         self.assertEqual(control.status().media_path, str(self.media))
         self.assertTrue(all(playlist.exists() for playlist in (first, second, third)))
         self.assertEqual({path for _, path in control.status().playlists},
                          {str(first), str(second), str(third)})
 
-    def test_clear_current_playlist_slot_stops_unrelated_media(self):
+    def test_clear_showing_playlist_slot_keeps_unrelated_media(self):
         control, waiter = self.start_control()
         playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create(
             "Mix", str(self.media),
@@ -1840,8 +1869,8 @@ class ControlChainTest(TempDirTestCase):
         control.clear_current_playlist_slot()
         control.report("current slot cleared")
         waiter.wait_for(lambda s: "current slot cleared" in s.app_status and not s.playlist_path
-                        and s.state == "stopped")
-        self.assertEqual(control.status().state, "stopped")
+                        and s.state == "playing")
+        self.assertEqual(control.status().state, "playing")
         self.assertEqual(control.status().media_path, str(self.media))
         self.assertTrue(playlist.exists())
         self.assertTrue(self.media.exists())
@@ -1863,13 +1892,13 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(control.status().state, "playing")
 
         control.set_playlist_slot("current", str(selected))
-        waiter.wait_for(lambda s: s.playlist_path == str(selected) and s.state == "stopped"
-                        and s.playlist_playback_detached)
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+        waiter.wait_for(lambda s: s.playlist_path == str(selected) and s.state == "playing"
+                        and s.playing_playlist_path == str(current))
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: Current")
         self.assertTrue(current.exists())
         self.assertTrue(selected.exists())
 
-    def test_setting_same_current_playlist_stops_playback(self):
+    def test_setting_same_showing_playlist_keeps_playback(self):
         control, waiter = self.start_control()
         playlist = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data").create(
             "Mix", str(self.media),
@@ -1878,11 +1907,11 @@ class ControlChainTest(TempDirTestCase):
         control.play_playlist(str(playlist))
         waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
         control.set_playlist_slot("current", str(playlist))
-        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "stopped"
-                        and s.playlist_playback_detached)
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
+        self.assertFalse(control.status().playlist_playback_detached)
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: Mix")
 
-    def test_swap_playlist_slots_stops_playback_and_loads_new_current(self):
+    def test_swap_playlist_slots_changes_showing_without_stopping_playback(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         other_media = self.tmp_dir / "Other.mp3"
@@ -1897,19 +1926,20 @@ class ControlChainTest(TempDirTestCase):
         media_id = control.status().media_id
 
         control.swap_current_and_a()
-        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "stopped"
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "playing"
                         and s.playlist_a == (str(third), "Third"))
         status = control.status()
         self.assertEqual(status.playlist_files, (str(other_media),))
         self.assertTrue(status.playlist_revision)
-        self.assertEqual((status.state, status.media_path, status.media_id), ("stopped", str(self.media), media_id))
+        self.assertEqual((status.state, status.media_path, status.media_id), ("playing", str(self.media), media_id))
+        self.assertEqual(status.playing_playlist_path, str(third))
 
         control.report("playing after first swap")
         control.play()
         waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "playing"
                         and "playing after first swap" in s.app_status)
         control.swap_current_and_b()
-        waiter.wait_for(lambda s: s.playlist_path == str(first) and s.state == "stopped"
+        waiter.wait_for(lambda s: s.playlist_path == str(first) and s.state == "playing"
                         and s.playlist_b == (str(second), "Second"))
         control.report("playing after second swap")
         control.play()
@@ -1921,7 +1951,7 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual((control.status().state, control.status().media_id), ("playing", media_id))
         self.assertTrue(all(path.exists() for path in (first, second, third)))
 
-    def test_swap_with_empty_current_slot_stops_playback(self):
+    def test_swap_with_empty_showing_slot_keeps_playback(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         playlist = store.create("Mix", str(self.media))
@@ -1930,9 +1960,9 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
         media_id = control.status().media_id
         control.swap_current_and_a()
-        waiter.wait_for(lambda s: not s.playlist_path and s.state == "stopped"
+        waiter.wait_for(lambda s: not s.playlist_path and s.state == "playing"
                         and s.playlist_a == (str(playlist), "Mix"))
-        self.assertEqual((control.status().state, control.status().media_id), ("stopped", media_id))
+        self.assertEqual((control.status().state, control.status().media_id), ("playing", media_id))
         control.report("playing after empty swap")
         control.play()
         waiter.wait_for(lambda s: not s.playlist_path and s.state == "playing"
@@ -1942,11 +1972,11 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(control.status().state, "playing")
         control.swap_current_and_b()
         control.report("swap complete")
-        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "stopped"
+        waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing"
                         and s.playlist_b is None and "swap complete" in s.app_status)
         status = control.status()
         self.assertEqual((status.playlist_path, status.playlist_a, status.playlist_b), (str(playlist), None, None))
-        self.assertEqual((status.state, status.media_id), ("stopped", media_id))
+        self.assertEqual((status.state, status.media_id), ("playing", media_id))
 
     def test_swap_with_unavailable_playlist_leaves_slots_unchanged(self):
         control, waiter = self.start_control()
@@ -1988,14 +2018,14 @@ class ControlChainTest(TempDirTestCase):
         control.play_playlist(str(playlist))
         waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
         control.swap_current_and_a()
-        waiter.wait_for(lambda s: not s.playlist_path and s.state == "stopped"
+        waiter.wait_for(lambda s: not s.playlist_path and s.state == "playing"
                         and s.playlist_a == (str(playlist), "Mix"))
         store.append(playlist, str(self.media))
         control.swap_current_and_a()
         waiter.wait_for(lambda s: s.playlist_path == str(playlist)
                         and s.playlist_files == (str(self.media), str(self.media)))
         self.assertEqual(control.status().playlist_files, (str(self.media), str(self.media)))
-        self.assertEqual(control.status().state, "stopped")
+        self.assertEqual(control.status().state, "playing")
 
     def test_remove_selected_playlist_and_failed_remove_keep_other_slots(self):
         control, waiter = self.start_control()
@@ -2029,7 +2059,7 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
         control.open_playlist(second)
         control.open_playlist(third)
-        waiter.wait_for(lambda s: s.playlist_path == str(third) and s.state == "stopped"
+        waiter.wait_for(lambda s: s.playlist_path == str(third) and s.state == "playing"
                         and s.playlist_b == (str(first), "First"))
         control.report("playing before B removal")
         control.play()
@@ -2060,7 +2090,7 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(control.status().playlist_a, (str(first), "First"))
 
     @unittest.skipUnless(SYMLINKS_AVAILABLE, SYMLINK_SKIP_REASON)
-    def test_selecting_playlist_stops_playing_or_paused_media(self):
+    def test_selecting_showing_playlist_keeps_playing_or_paused_media(self):
         control, waiter = self.start_control()
         store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
         first = store.create("First", str(self.media))
@@ -2076,21 +2106,21 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
 
         control.open_playlist(second)
-        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "stopped")
+        waiter.wait_for(lambda s: s.playlist_path == str(second) and s.state == "playing")
         status = control.status()
-        self.assertEqual(status.state, "stopped")
+        self.assertEqual(status.state, "playing")
         self.assertEqual(status.media_path, str(self.media))
         self.assertEqual(status.playlist_a, (str(first), "First"))
-        self.assertEqual(status.to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(status.to_dict()["playlist_status_text"], "playing playlist: First")
 
         control.play()
         waiter.wait_for(lambda s: s.state == "playing" and s.playlist_path == str(second))
         control.pause()
         waiter.wait_for(lambda s: s.state == "paused" and s.playlist_path == str(second))
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: First")
 
         control.open_playlist(third)
-        waiter.wait_for(lambda s: s.playlist_path == str(third) and s.state == "stopped")
+        waiter.wait_for(lambda s: s.playlist_path == str(third) and s.state == "paused")
         self.assertEqual(control.status().media_path, str(self.media))
 
     def test_starting_media_after_playlist_selection_updates_status(self):
@@ -2101,7 +2131,7 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.playlist_path == str(playlist))
         control.play()
         waiter.wait_for(lambda s: s.state == "playing" and s.playlist_path == str(playlist))
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: no list selected")
 
     def test_create_playlist_from_directory_media_and_playlist_shifts_slots(self):
         control, waiter = self.start_control()
@@ -2150,7 +2180,7 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.media_path == str(second) and s.state == "playing")
         waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing" and s.media_id > 2)
         waiter.wait_for(lambda s: s.media_id > 2 and s.state == "stopped" and s.message == "finished")
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: Mix")
         playing = {s.media_id: s.media_path for s in waiter.history if s.state == "playing"}
         self.assertEqual(list(playing.values()), [str(second), str(self.media)])
 
@@ -2207,7 +2237,7 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
         store.append(playlist, str(self.media))
         waiter.wait_for(lambda s: "playlist changed; refresh it" in s.app_status)
-        self.assertEqual(control.status().state, "stopped")
+        self.assertFalse(control.status().playing_playlist_path)
         self.assertEqual(control.status().media_id, 2)
 
     def test_stale_finish_cannot_advance_a_new_playlist_request(self):
@@ -2229,7 +2259,7 @@ class ControlChainTest(TempDirTestCase):
             open_next.assert_not_called()
 
     @unittest.skipUnless(SYMLINKS_AVAILABLE, SYMLINK_SKIP_REASON)
-    def test_browsed_media_only_shows_playlist_when_it_is_a_member(self):
+    def test_browsed_media_clears_playing_playlist_slot(self):
         control, waiter = self.start_control()
         other = self.tmp_dir / "Other.mp3"
         other.write_bytes(b"other")
@@ -2244,17 +2274,17 @@ class ControlChainTest(TempDirTestCase):
         status = control.status()
         self.assertEqual(status.playlist_path, str(playlist))
         self.assertEqual(status.playlist_files, tuple(files))
-        self.assertEqual(status.to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(status.to_dict()["playlist_status_text"], "playing playlist: no list selected")
 
         control.open_and_play(self.media)
         waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: no list selected")
 
         alias = self.tmp_dir / "alias.mp3"
         alias.symlink_to(self.media)
         control.open_and_play(alias)
         waiter.wait_for(lambda s: s.media_path == str(alias) and s.state == "playing")
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: no list selected")
 
     def test_play_and_remove_duplicate_playlist_entries(self):
         control, waiter = self.start_control()
@@ -2270,14 +2300,14 @@ class ControlChainTest(TempDirTestCase):
         waiter.wait_for(lambda s: s.state == "playing" and s.media_id > 1)
         control.remove_playlist_entry(str(playlist), revision, 0)
         waiter.wait_for(lambda s: s.playlist_files == (str(other), str(self.media)))
-        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Duplicates")
+        self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: Duplicates")
         revision = control.status().to_dict()["playlist_revision"]
         control.remove_playlist_entry(str(playlist), revision, 1)
         waiter.wait_for(lambda s: s.playlist_playback_detached)
         status = control.status()
         self.assertEqual(status.state, "playing")
         self.assertEqual(status.playlist_path, str(playlist))
-        self.assertEqual(status.to_dict()["playlist_status_text"], "no playlist selected")
+        self.assertEqual(status.to_dict()["playlist_status_text"], "playing playlist: no list selected")
         self.assertEqual(store.read(playlist)["files"], [str(other)])
         self.assertTrue(self.media.exists())
 
@@ -3399,7 +3429,7 @@ expectHidden(true);
                          ["set_slot_current", "set_slot_a", "set_slot_b"])
         self.assertEqual(
             [status["button_labels"][action] for action in status["playlist_slot_set_controls"]],
-            ["set slot current", "set slot A", "set slot B"],
+            ["set slot showing", "set slot A", "set slot B"],
         )
         with self.urlopen(self.base_url, timeout=WAIT_SECONDS) as response:
             page = response.read().decode("utf-8")
@@ -3428,8 +3458,6 @@ expectHidden(true);
                 self.assertEqual(response.status, 202)
             self.control.report(action)
             self.waiter.wait_for(lambda s: action in s.app_status)
-            if action == "swap_current_and_a":
-                self.waiter.wait_for(lambda s: action in s.app_status and s.state == "stopped")
             status = self.control.status()
             self.assertEqual((status.playlist_path or None, status.playlist_a, status.playlist_b), expected)
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
@@ -3438,11 +3466,11 @@ expectHidden(true);
                          ["swap_current_and_a", "swap_current_and_b", "swap_a_and_b"])
         self.assertEqual(
             [status["button_labels"][action] for action in status["playlist_slot_swap_controls"]],
-            ["swap current and A", "swap current and B", "swap A and B"],
+            ["swap showing and A", "swap showing and B", "swap A and B"],
         )
         self.assertEqual(
             [status["button_labels"][action] for action in status["playlist_slot_clear_controls"]],
-            ["clear slot current", "clear slot A", "clear slot B"],
+            ["clear slot showing", "clear slot A", "clear slot B"],
         )
         with self.urlopen(self.base_url, timeout=WAIT_SECONDS) as response:
             page = response.read().decode("utf-8")
@@ -3636,10 +3664,13 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         self.assertEqual(error.exception.code, 400)
         with action("play_playlist", str(playlist)) as response:
             self.assertEqual(response.status, 202)
-        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
+        self.waiter.wait_for(lambda s: s.playing_playlist_path == str(playlist)
+                              and not s.playlist_path and s.state == "playing")
         with action("remove_playlist", str(playlist)) as response:
             self.assertEqual(response.status, 202)
-        self.waiter.wait_for(lambda s: not s.playlist_path and s.state == "stopped" and s.media_id > 1)
+        self.control.report("playlist removed")
+        self.waiter.wait_for(lambda s: "playlist removed" in s.app_status
+                              and not s.playing_playlist_path and ("Mix", str(playlist)) not in s.playlists)
         self.assertFalse(playlist.exists())
         self.assertTrue(self.media.exists())
 
@@ -3654,12 +3685,12 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         )
         with self.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
-        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "stopped")
+        self.waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["playlist_path"], str(playlist))
-        self.assertEqual(status["state"], "stopped")
-        self.assertEqual(status["playlist_status_text"], "no playlist selected")
+        self.assertEqual(status["state"], "playing")
+        self.assertEqual(status["playlist_status_text"], "playing playlist: no list selected")
 
     def test_create_playlist_api_for_browse_sources(self):
         self.web._browser = slopstream_browse.FileBrowser([self.tmp_dir])
@@ -3801,7 +3832,7 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertEqual(status["state"], "playing")
-        self.assertEqual(status["playlist_status_text"], "playing from playlist new mix")
+        self.assertEqual(status["playlist_status_text"], "playing playlist: new mix")
 
     def test_page_status_events_and_actions(self):
         with self.urlopen(self.base_url + "/", timeout=WAIT_SECONDS) as response:
@@ -3827,6 +3858,7 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         self.assertIn('id="browse_search_start_recursive"', page)
         self.assertIn('id="playlist_file_search_terms"', page)
         self.assertIn('id="playlist_list_search_terms"', page)
+        self.assertEqual(page.count(">showing playlist</button>"), 2)
         self.assertNotRegex(page, r"/\*[A-Z_]+\*/")  # every placeholder was filled in
 
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
@@ -3835,7 +3867,7 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         self.assertEqual(status["version_text"], f"version {slopstream_version.__version__}")
         self.assertEqual(status["controls"], ["play", "pause", "back_10_seconds", "forward_10_seconds", "stop"])
         self.assertEqual(status["playlist_file_names"], [])
-        self.assertEqual(status["playlist_status_text"], "no playlist selected")
+        self.assertEqual(status["playlist_status_text"], "playing playlist: no list selected")
         self.assertEqual(status["web_url"], self.web.url)
         self.assertTrue(self.web.url.endswith(f":{self.web.port}/"))
 
@@ -3888,7 +3920,7 @@ assert.deepEqual(["set_slot_current", "set_slot_a", "set_slot_b"].map(id => byId
         self.waiter.wait_for(lambda s: s.state == "playing" and s.media_path == str(self.media)
                              and s.playlist_path == str(playlist))
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
-            self.assertEqual(json.load(response)["playlist_status_text"], "no playlist selected")
+            self.assertEqual(json.load(response)["playlist_status_text"], "playing playlist: no list selected")
         request = urllib.request.Request(self.base_url + "/api/add_to_playlist", data=b"", method="POST")
         with self.urlopen(request, timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
@@ -4381,9 +4413,9 @@ class DesktopQuitTest(TempDirTestCase):
                              ["prev", "restart", "next", "-10s", "+10s"])
             self.assertEqual(
                 [button["text"] for button in desktop._add_to_playlist_button.master.winfo_children()],
-                ["➕ add to current playlist", "add to A playlist", "add to B playlist"],
+                ["➕ add to showing playlist", "add to A playlist", "add to B playlist"],
             )
-            self.assertIn("add to current playlist", desktop._add_to_playlist_button["text"])
+            self.assertIn("add to showing playlist", desktop._add_to_playlist_button["text"])
             desktop._buttons["add_to_playlist_a"].invoke()
             waiter.wait_for(lambda s: s.playlist_a is not None)
             desktop._buttons["add_to_playlist_b"].invoke()
@@ -4439,6 +4471,14 @@ class DesktopQuitTest(TempDirTestCase):
         try:
             desktop._select_tab("playlists")
             desktop._render(control.status())
+            self.assertEqual(
+                desktop._playlist_name_label.master.grid_slaves(row=0, column=0)[0].cget("text"),
+                "showing playlist",
+            )
+            self.assertEqual(
+                desktop._playlist_detail_name.master.winfo_children()[0].cget("text"),
+                "showing playlist",
+            )
             self.assertTrue(all(str(button["state"]) == "disabled"
                                 for button in desktop._playlist_list_buttons.values()))
             store = slopstream_playlist.PlaylistStore(self.tmp_dir / "app_data")
@@ -4462,28 +4502,30 @@ class DesktopQuitTest(TempDirTestCase):
             ))
             desktop._playlist_list_buttons["play_playlist"].invoke()
             self.assertEqual(desktop._selected_tab, "player")
-            waiter.wait_for(lambda s: s.playlist_path == str(playlist) and s.state == "playing")
+            waiter.wait_for(lambda s: s.playing_playlist_path == str(playlist)
+                            and not s.playlist_path and s.state == "playing")
 
             desktop._select_tab("playlists")
-            desktop._playlist_list.selection_clear(0, "end")
             desktop._render(control.status())
             self.assertEqual(
-                str(desktop._playlist_list_buttons["clear_current_playlist_slot"]["state"]), "normal",
+                str(desktop._playlist_list_buttons["clear_current_playlist_slot"]["state"]), "disabled",
             )
             self.assertTrue(all(
                 str(desktop._playlist_list_buttons[action]["state"]) == "disabled"
                 for action in ("clear_a_playlist_slot", "clear_b_playlist_slot")
             ))
-            desktop._playlist_list_buttons["play_playlist"].invoke()
-            self.assertEqual(desktop._selected_tab, "player")
-            waiter.wait_for(lambda s: s.media_id > 2 and s.state == "playing")
-            desktop._select_tab("playlists")
-            desktop._render(control.status())
             desktop._playlist_list_buttons["remove_playlist"].invoke()
-            waiter.wait_for(lambda s: not s.playlist_path and s.state == "stopped" and s.media_id > 2)
+            control.report("playlist removed")
+            waiter.wait_for(lambda s: "playlist removed" in s.app_status
+                            and not s.playlist_path and ("Mix", str(playlist)) not in s.playlists)
             desktop._render(control.status())
-            self.assertTrue(all(str(button["state"]) == "disabled"
-                                for button in desktop._playlist_list_buttons.values()))
+            self.assertEqual(
+                [action for action, button in desktop._playlist_list_buttons.items()
+                 if str(button["state"]) == "normal"],
+                [],
+                (desktop._playlist_entries, desktop._playlist_list.curselection(),
+                 control.status().playlists),
+            )
             self.assertFalse(playlist.exists())
             self.assertTrue(self.media.exists())
         finally:
@@ -4501,18 +4543,18 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._select_tab("playlists")
             desktop._render(control.status())
             buttons = desktop._playlist_list_buttons
-            self.assertEqual(buttons["clear_current_playlist_slot"].cget("text"), "clear slot current")
+            self.assertEqual(buttons["clear_current_playlist_slot"].cget("text"), "clear slot showing")
             self.assertEqual(buttons["clear_a_playlist_slot"].cget("text"), "clear slot A")
             self.assertEqual(buttons["clear_b_playlist_slot"].cget("text"), "clear slot B")
-            self.assertEqual(buttons["swap_current_and_a"].cget("text"), "swap current and A")
-            self.assertEqual(buttons["swap_current_and_b"].cget("text"), "swap current and B")
+            self.assertEqual(buttons["swap_current_and_a"].cget("text"), "swap showing and A")
+            self.assertEqual(buttons["swap_current_and_b"].cget("text"), "swap showing and B")
             self.assertEqual(buttons["swap_a_and_b"].cget("text"), "swap A and B")
             self.assertEqual(len({buttons[action].winfo_parent()
                                   for action in slopstream_common.PLAYLIST_SLOT_SWAP_ACTIONS}), 1)
             self.assertEqual(str(buttons["swap_current_and_a"]["state"]), "normal")
             self.assertEqual(str(buttons["swap_a_and_b"]["state"]), "disabled")
             buttons["swap_current_and_a"].invoke()
-            waiter.wait_for(lambda s: not s.playlist_path and s.state == "stopped"
+            waiter.wait_for(lambda s: not s.playlist_path and s.state == "playing"
                             and s.playlist_a == (str(playlist), "Mix"))
             desktop._render(control.status())
             self.assertEqual(str(buttons["swap_current_and_b"]["state"]), "disabled")
@@ -4677,7 +4719,7 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")
             desktop._render(control.status())
-            self.assertEqual(desktop._player_playlist_label.cget("text"), "no playlist selected")
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing playlist: no list selected")
             self.assertEqual(control.status().playlist_path, str(playlist))
             desktop._select_tab("file_browse")
             choose(self.media.name)
@@ -4870,7 +4912,7 @@ class DesktopQuitTest(TempDirTestCase):
         desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         try:
             desktop._render(control.status())
-            self.assertEqual(desktop._player_playlist_label.cget("text"), "no playlist selected")
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing playlist: no list selected")
             self.assertEqual(desktop._playlist_name_label.cget("text"), "no list selected")
             self.assertEqual(desktop._playlist_list.get(0), "no playlists")
             self.assertEqual(desktop._playlist_detail_name.cget("text"), "no list selected")
@@ -4890,7 +4932,7 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: s.playlist_name == "unnamed")
             desktop._render(control.status())
             self.assertEqual(desktop._playlist_name_label.cget("text"), "unnamed")
-            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing from playlist unnamed")
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing playlist: no list selected")
             self.assertEqual(desktop._playlist_list.get(0), "unnamed")
             self.assertEqual(desktop._playlist_detail_name.cget("text"), "unnamed")
             self.assertEqual(desktop._playlist_file_list.get(0, "end"), (self.media.name,))
@@ -4934,7 +4976,7 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._render(control.status())
             self.assertEqual(control.status().playlist_path, "")
             self.assertEqual(control.status().state, "playing")
-            self.assertEqual(desktop._player_playlist_label.cget("text"), "no playlist selected")
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing playlist: no list selected")
             self.assertEqual(desktop._playlist_name_label.cget("text"), "no list selected")
         finally:
             desktop._root.after_idle(desktop._root.quit)
@@ -4985,7 +5027,7 @@ class DesktopQuitTest(TempDirTestCase):
             editor.event_generate("<FocusOut>")
             waiter.wait_for(lambda s: s.playlist_name == "Second renamed")
             desktop._render(control.status())
-            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing from playlist Second renamed")
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing playlist: no list selected")
             desktop._playlist_detail_name.event_generate("<Button-1>")
             editor = desktop._playlist_editor
             editor.delete(0, "end")
@@ -4995,7 +5037,7 @@ class DesktopQuitTest(TempDirTestCase):
             waiter.wait_for(lambda s: s.playlist_path == str(third))
             desktop._render(control.status())
             self.assertIsNone(desktop._playlist_editor)
-            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing from playlist Third")
+            self.assertEqual(desktop._player_playlist_label.cget("text"), "playing playlist: no list selected")
             waiter.wait_for(lambda s: "Playlist changed; rename canceled" in s.app_status)
             self.assertEqual(store.read(third)["name"], "Third")
         finally:
@@ -5047,12 +5089,14 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._playlist_detail_buttons["play_entry"].invoke()
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.media_path == str(self.media) and s.state == "playing")
-            self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing from playlist Mix")
+            self.assertEqual(control.status().to_dict()["playlist_status_text"], "playing playlist: Mix")
+            self.assertEqual(control.status().playing_playlist_path, str(playlist))
             desktop._select_tab("playlist")
             desktop._playlist_file_list.selection_set(1)
             desktop._playlist_detail_buttons["play_entry"].invoke()
             self.assertEqual(desktop._selected_tab, "player")
             waiter.wait_for(lambda s: s.media_path == str(second) and s.state == "playing")
+            self.assertEqual(control.status().playing_playlist_path, str(playlist))
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

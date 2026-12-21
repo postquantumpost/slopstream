@@ -276,7 +276,7 @@ class DesktopUI:
         detail_header = tk.Frame(detail_page)
         detail_header.grid(row=0, column=0, sticky="ew")
         tk.Button(
-            detail_header, text="current playlist", width=16, relief=tk.SUNKEN,
+            detail_header, text="showing playlist", width=16, relief=tk.SUNKEN,
             background=COLORS["button_active_background"], command=self._control.refresh_playlists,
         ).pack(side=tk.LEFT)
         self._playlist_detail_name = tk.Label(detail_header, text="no list selected", anchor="w")
@@ -319,7 +319,7 @@ class DesktopUI:
         self._playlist_editor: tk.Entry | None = None
         self._playlist_edit_slot = ""
         self._playlist_edit_value: tuple[str, str] | None = None
-        for row, name in enumerate(("current playlist", "A playlist", "B playlist")):
+        for row, name in enumerate(("showing playlist", "A playlist", "B playlist")):
             button = tk.Button(playlist_page, text=name, width=16)
             button.grid(row=row, column=0, sticky="w")
             value = tk.Label(playlist_page, text="no list selected", anchor="w")
@@ -1565,6 +1565,7 @@ class DesktopUI:
         entries = status.playlists
         if entries != self._playlist_entries:
             self._playlist_entries = entries
+            self._playlist_list.selection_clear(0, self._tk.END)
             self._playlist_list.delete(0, self._tk.END)
             for name, _ in entries:
                 self._playlist_list.insert(self._tk.END, name)

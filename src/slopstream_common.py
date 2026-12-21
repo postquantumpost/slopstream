@@ -65,17 +65,17 @@ BUTTON_LABELS = {
     "browse_search_wrap": "wrap",
     "browse_delete_media": "delete media file",
     "browse_delete_playlist": "delete playlist",
-    "add_playlist": "\u2795 add to current playlist",
+    "add_playlist": "\u2795 add to showing playlist",
     "add_to_playlist_a": "add to A playlist",
     "add_to_playlist_b": "add to B playlist",
-    "clear_current_playlist_slot": "clear slot current",
+    "clear_current_playlist_slot": "clear slot showing",
     "clear_a_playlist_slot": "clear slot A",
     "clear_b_playlist_slot": "clear slot B",
-    "set_slot_current": "set slot current",
+    "set_slot_current": "set slot showing",
     "set_slot_a": "set slot A",
     "set_slot_b": "set slot B",
-    "swap_current_and_a": "swap current and A",
-    "swap_current_and_b": "swap current and B",
+    "swap_current_and_a": "swap showing and A",
+    "swap_current_and_b": "swap showing and B",
     "swap_a_and_b": "swap A and B",
     "select_record_input": "input",
     "select_record_monitor": "monitor",
@@ -171,6 +171,8 @@ class PlayerStatus:
     playlist_name: str = ""
     playlist_files: tuple[str, ...] = ()
     playlist_revision: str = ""
+    playing_playlist_path: str = ""
+    playing_playlist_name: str = ""
     playlist_playback_detached: bool = False
     playlist_timeline_visible: bool = False
     playlist_previous_available: bool = False
@@ -219,7 +221,9 @@ class PlayerStatus:
 
     def to_dict(self) -> dict:
         """Everything a user interface needs to render, so all interfaces look the same."""
-        playlist_playback_active = bool(self.media_path and self.playlist_path and not self.playlist_playback_detached)
+        playlist_playback_active = bool(
+            self.media_path and self.playing_playlist_path and not self.playlist_playback_detached
+        )
         return {
             "app_name": APP_NAME,
             "version": __version__,
@@ -269,12 +273,16 @@ class PlayerStatus:
             "tab_messages": {},
             "playlist_path": self.playlist_path,
             "playlist_name": self.playlist_name,
+            "playing_playlist_path": self.playing_playlist_path,
+            "playing_playlist_name": self.playing_playlist_name,
             "playlist_playback_active": playlist_playback_active,
             "playlist_previous_available": self.playlist_previous_available,
             "playlist_next_available": self.playlist_next_available,
-            "playlist_status_text": (f"playing from playlist {self.playlist_name}"
-                                     if playlist_playback_active
-                                     else "no playlist selected"),
+            "playlist_status_text": (
+                f"playing playlist: {self.playing_playlist_name}"
+                if playlist_playback_active
+                else "playing playlist: no list selected"
+            ),
             "playlist_timeline_visible": self.playlist_timeline_visible,
             "playlist_duration_seconds": self.playlist_duration_seconds,
             "playlist_duration_calculating": self.playlist_duration_calculating,
