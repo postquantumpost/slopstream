@@ -13,7 +13,10 @@ import os
 import signal
 import struct
 import subprocess
+import sys
 import threading
+import time
+from pathlib import Path
 from typing import IO, Callable
 
 # SIGSTOP freezes a player process in place, so pause does not need a restart.
@@ -141,6 +144,102 @@ def click_desktop_window(
             if not x11.XSendEvent(display, client, 1, mask, ctypes.byref(event)):
                 raise RuntimeError("X11 rejected the external-player click")
         x11.XFlush(display)
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def type_desktop_window(window: dict[str, int | str], text: str) -> None:
+    """Run temporary-focus X11 typing in a clean child process."""
+    script = (
+        "import json,sys;"
+        f"sys.path.insert(0,{str(Path(__file__).resolve().parent)!r});"
+        "from utils_linux import _type_desktop_window_child;"
+        "value=json.load(sys.stdin);"
+        "_type_desktop_window_child(value['window'],value['text'])"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            input=json.dumps({"window": window, "text": text}),
+            capture_output=True, text=True, check=False, timeout=10,
+            creationflags=NO_CONSOLE_WINDOW,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("external-player typing timed out") from error
+    if result.returncode:
+        raise RuntimeError(
+            result.stderr.strip() or f"external-player typing failed ({result.returncode})",
+        )
+
+
+def _type_desktop_window_child(window: dict[str, int | str], text: str) -> None:
+    """Temporarily focus an X11 window, replace search text, and restore focus."""
+    if any(ord(char) > 0x7e or ord(char) < 0x20 for char in text):
+        raise ValueError("xplayer search currently supports printable ASCII text")
+    import ctypes
+
+    x11 = ctypes.CDLL("libX11.so.6")
+    xtst = ctypes.CDLL("libXtst.so.6")
+    display = x11.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError("can not open the X11 display")
+    ulong = ctypes.c_ulong
+    x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ulong]
+    x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XGetInputFocus.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ulong), ctypes.POINTER(ctypes.c_int),
+    ]
+    x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ulong, ctypes.c_int, ulong]
+    xtst.XTestFakeKeyEvent.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ulong,
+    ]
+    shifted = {
+        "~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5",
+        "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "_": "-",
+        "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'",
+        "<": ",", ">": ".", "?": "/",
+    }
+    try:
+        previous_focus = ulong()
+        revert_to = ctypes.c_int()
+        x11.XGetInputFocus(display, ctypes.byref(previous_focus), ctypes.byref(revert_to))
+
+        def key(keysym: int, down: bool) -> None:
+            keycode = x11.XKeysymToKeycode(display, ulong(keysym))
+            if not keycode:
+                raise ValueError("xplayer search text contains an unsupported key")
+            if not xtst.XTestFakeKeyEvent(display, keycode, int(down), 0):
+                raise RuntimeError("could not send an external-player key event")
+
+        def chord(first: int, second: int) -> None:
+            key(first, True)
+            key(second, True)
+            key(second, False)
+            key(first, False)
+
+        x11.XSetInputFocus(display, ulong(int(window["handle"])), 2, 0)
+        try:
+            x11.XFlush(display)
+            time.sleep(0.1)
+            chord(0xffe3, ord("k"))
+            time.sleep(0.2)
+            chord(0xffe3, ord("a"))
+            key(0xffff, True)
+            key(0xffff, False)
+            for char in text:
+                use_shift = char.isupper() or char in shifted
+                keysym = ord(shifted.get(char, char.lower() if char.isupper() else char))
+                if use_shift:
+                    key(0xffe1, True)
+                key(keysym, True)
+                key(keysym, False)
+                if use_shift:
+                    key(0xffe1, False)
+            x11.XFlush(display)
+        finally:
+            x11.XSetInputFocus(display, previous_focus, revert_to.value, 0)
+            x11.XFlush(display)
     finally:
         x11.XCloseDisplay(display)
 

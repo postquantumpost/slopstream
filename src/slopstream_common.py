@@ -199,6 +199,7 @@ class PlayerStatus:
     )
     xplayer_preview_data_url: str = ""
     xplayer_playback_state: Literal["unknown", "playing", "paused"] = "unknown"
+    xplayer_search_available: bool = False
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -266,6 +267,7 @@ class PlayerStatus:
             "xplayer_preview_data_url": self.xplayer_preview_data_url,
             "xplayer_control_actions": list(XPLAYER_CONTROL_ACTIONS),
             "xplayer_playback_state": self.xplayer_playback_state,
+            "xplayer_search_available": self.xplayer_search_available,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

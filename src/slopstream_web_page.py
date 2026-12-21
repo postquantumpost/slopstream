@@ -38,6 +38,9 @@ WEB_PAGE = """<!DOCTYPE html>
   #record_sources { margin-top: 0; }
   #page_xplayer { justify-content: flex-start; }
   #xplayer_controls { align-self: flex-start; }
+  .xplayer_search { display: flex; align-items: center; gap: 6px; align-self: flex-start; margin-bottom: 6px; }
+  .xplayer_search input { color: var(--text); background: var(--button_background);
+    border: 1px solid var(--button_border); font: inherit; }
   #xplayer_preview { max-width: 256px; max-height: 256px; align-self: flex-start; }
   .xplayer_row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
@@ -246,6 +249,8 @@ WEB_PAGE = """<!DOCTYPE html>
 </div>
 <div class="tab_page" id="page_xplayer" data-tab="xplayer" hidden>
 <div id="xplayer_controls"></div>
+<label class="xplayer_search" for="xplayer_search_text">search
+<input id="xplayer_search_text" type="text" disabled></label>
 <img id="xplayer_preview" alt="Selected external player capture" hidden>
 </div>
 </div>
@@ -1302,9 +1307,25 @@ function renderXPlayers(s) {
       || (button.dataset.action === "xplayer_play" && s.xplayer_playback_state !== "paused")
       || (button.dataset.action === "xplayer_pause" && s.xplayer_playback_state !== "playing");
   }
+  byId("xplayer_search_text").disabled = !s.xplayer_search_available || !!closedMessage;
   byId("xplayer_preview").src = s.xplayer_preview_data_url;
   byId("xplayer_preview").hidden = !s.xplayer_preview_data_url;
 }
+
+byId("xplayer_search_text").addEventListener("keydown", async (event) => {
+  if (event.key !== "Enter" || event.currentTarget.disabled) { return; }
+  event.preventDefault();
+  try {
+    const response = await fetch("/api/xplayer_search", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text: event.currentTarget.value})
+    });
+    if (!response.ok) { throw new Error(response.status); }
+  } catch (error) {
+    localAppMessage = "XPlayer search failed: " + error;
+    renderStatusText();
+  }
+});
 
 function render(s) {
   if (closedMessage) { return; }

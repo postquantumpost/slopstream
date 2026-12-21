@@ -552,7 +552,8 @@ class DesktopUI:
         xplayer_page.rowconfigure(1, weight=0)
         xplayer_page.rowconfigure(2, weight=0)
         xplayer_page.rowconfigure(3, weight=0)
-        xplayer_page.rowconfigure(4, weight=1)
+        xplayer_page.rowconfigure(4, weight=0)
+        xplayer_page.rowconfigure(5, weight=1)
         self._xplayer_scan_button = tk.Button(
             xplayer_page, text=BUTTON_LABELS[XPLAYER_SCAN_ACTION],
             command=self._control.scan_xplayers,
@@ -584,9 +585,15 @@ class DesktopUI:
             )
             button.pack(side=tk.LEFT, padx=(0, 6))
             self._xplayer_control_buttons[action] = button
+        xplayer_search_line = tk.Frame(xplayer_page)
+        xplayer_search_line.grid(row=4, column=0, sticky="ew", pady=(0, 6))
+        tk.Label(xplayer_search_line, text="search").pack(side=tk.LEFT, padx=(0, 6))
+        self._xplayer_search_entry = tk.Entry(xplayer_search_line)
+        self._xplayer_search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._xplayer_search_entry.bind("<Return>", self._xplayer_search)
         self._xplayer_preview_photo = None
         self._xplayer_preview_label = tk.Label(xplayer_page, anchor="nw")
-        self._xplayer_preview_label.grid(row=4, column=0, sticky="nw")
+        self._xplayer_preview_label.grid(row=5, column=0, sticky="nw")
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -784,7 +791,10 @@ class DesktopUI:
 
     def _show_images(self) -> None:
         """Fit the image inside each area, keeping its proportions and never enlarging it."""
-        from PIL import Image, ImageTk
+        import base64
+        import io
+
+        from PIL import Image
 
         self._image_resize_job = None
         image_width_pixels, image_height_pixels = self._image_source.size
@@ -795,7 +805,12 @@ class DesktopUI:
             photo = photos.get(size_pixels) or self._image_photos.get(size_pixels)
             if photo is None:
                 resized = self._image_source.resize(size_pixels, Image.LANCZOS)
-                photo = ImageTk.PhotoImage(resized, master=self._root)
+                output = io.BytesIO()
+                resized.save(output, format="PNG")
+                photo = self._tk.PhotoImage(
+                    data=base64.b64encode(output.getvalue()).decode("ascii"),
+                    master=self._root,
+                )
             photos[size_pixels] = photo
             self._image_labels[area].configure(image=photo)
         self._image_photos = photos  # pages share a size, so usually this is one image
@@ -978,6 +993,10 @@ class DesktopUI:
                 self._control.remove_playlist_entry(path, revision, selected[0])
         elif action in ("randomize_order", "randomize_new"):
             self._control.randomize_playlist(path, revision, action == "randomize_new")
+
+    def _xplayer_search(self, _event: object) -> str:
+        self._control.search_xplayer(self._xplayer_search_entry.get())
+        return "break"
 
     @staticmethod
     def _playlist_slot(status: PlayerStatus, slot: str) -> tuple[str, str] | None:
@@ -1654,13 +1673,10 @@ class DesktopUI:
             self._xplayer_preview_data = status.xplayer_preview_data_url
             self._xplayer_preview_photo = None
             if self._xplayer_preview_data.startswith("data:image/png;base64,"):
-                import base64
-                import io
-                from PIL import Image, ImageTk
-
-                payload = base64.b64decode(self._xplayer_preview_data.partition(",")[2])
-                image = Image.open(io.BytesIO(payload))
-                self._xplayer_preview_photo = ImageTk.PhotoImage(image, master=self._root)
+                self._xplayer_preview_photo = self._tk.PhotoImage(
+                    data=self._xplayer_preview_data.partition(",")[2],
+                    master=self._root,
+                )
             self._xplayer_preview_label.configure(image=self._xplayer_preview_photo or "")
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
@@ -1673,6 +1689,9 @@ class DesktopUI:
                 relief=self._tk.SUNKEN if active else self._tk.RAISED,
                 background=COLORS["button_active_background" if active else "button_background"],
             )
+        self._xplayer_search_entry.configure(
+            state=self._tk.NORMAL if status.xplayer_search_available else self._tk.DISABLED,
+        )
         if view["web_url"] != self._web_url:
             self._web_url = view["web_url"]
             self._web_url_label.configure(text=self._web_url)

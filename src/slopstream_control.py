@@ -317,6 +317,9 @@ class ControlCenter:
     def detect_xplayers(self) -> None:
         self._xplayer.detect()
 
+    def search_xplayer(self, text: str) -> None:
+        self._xplayer.search(text)
+
     def scan_xplayers(self) -> None:
         self._xplayer.scan()
 
@@ -1486,6 +1489,7 @@ class ControlCenter:
             xplayer2_availability=self._xplayer_status.availability[1],
             xplayer_preview_data_url=self._xplayer_status.preview_data_url,
             xplayer_playback_state=self._xplayer_status.playback_state,
+            xplayer_search_available=self._xplayer_status.search_available,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

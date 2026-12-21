@@ -1068,6 +1068,95 @@ class ControlChainTest(TempDirTestCase):
                 self.assertEqual(updated.selected, "xplayer1")
                 self.assertEqual(updated.playback_state, "paused")
 
+    def test_xplayer_feedback_keeps_selection_when_window_changes_state(self):
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None,
+            lambda: [{"handle": 22}],
+        )
+        controller._tracked_windows["xplayer1"] = {
+            "handle": 22, "search_box": (100, 20, 500, 60),
+            "preview_data_url": "preview", "playback_state": "paused",
+        }
+        controller._status = dataclasses.replace(
+            controller._status, selected="xplayer1",
+            preview_data_url="preview", playback_state="paused", search_available=True,
+        )
+        with mock.patch.object(
+            slopstream_xplayer, "xplayer1_detector_v1", return_value=None,
+        ):
+            controller._update_selected_feedback()
+        self.assertEqual(controller._status.selected, "xplayer1")
+        self.assertTrue(controller._status.search_available)
+        self.assertEqual(controller._status.availability[0], "available")
+
+    def test_xplayer_search_replaces_existing_text_without_submitting(self):
+        statuses = queue.Queue()
+        clicks = []
+        typed = []
+        completed = threading.Event()
+        controller = slopstream_xplayer.XPlayerController(
+            statuses.put,
+            lambda: [],
+            click_provider=lambda window, x, y: clicks.append((window["handle"], x, y)),
+            type_provider=lambda window, text: (
+                typed.append((window["handle"], text)), completed.set(),
+            ),
+        )
+        controller._tracked_windows["xplayer1"] = {
+            "handle": 11, "search_box": (100, 20, 500, 60),
+            "preview_data_url": "", "playback_state": "paused",
+        }
+        controller.start()
+        self.addCleanup(controller.shutdown)
+        controller.select("xplayer1")
+        selected = statuses.get(timeout=WAIT_SECONDS)
+        self.assertTrue(selected.search_available)
+        controller.search("Controller Query 901")
+        self.assertTrue(completed.wait(WAIT_SECONDS))
+        self.assertEqual(clicks, [])
+        self.assertEqual(typed, [(11, "Controller Query 901")])
+
+    def test_linux_type_briefly_focuses_target_then_restores_focus(self):
+        import utils_linux
+
+        class Function:
+            def __init__(self, implementation):
+                self.implementation = implementation
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self.implementation(*args)
+
+        keys = []
+        focused = []
+        fake_x11 = types.SimpleNamespace(
+            XOpenDisplay=Function(lambda display_name: 1),
+            XCloseDisplay=Function(lambda display: None),
+            XKeysymToKeycode=Function(lambda display, keysym: keysym.value & 0xff),
+            XGetInputFocus=Function(lambda display, focus, revert: (
+                setattr(focus._obj, "value", 44) or 1
+            )),
+            XSetInputFocus=Function(
+                lambda display, window, revert, time:
+                focused.append(window.value) or 1
+            ),
+            XFlush=Function(lambda display: None),
+        )
+        fake_xtst = types.SimpleNamespace(
+            XTestFakeKeyEvent=Function(
+                lambda display, keycode, down, delay:
+                keys.append((keycode, down)) or 1
+            ),
+        )
+        with mock.patch(
+            "ctypes.CDLL",
+            side_effect=lambda name: fake_xtst if name == "libXtst.so.6" else fake_x11,
+        ):
+            utils_linux._type_desktop_window_child({"handle": 22}, "A")
+        self.assertTrue(keys)
+        self.assertEqual(focused, [22, 44])
+
     def test_xplayer1_detector_uses_contents_after_title_miss(self):
         from PIL import Image, ImageDraw
 
@@ -3437,6 +3526,17 @@ class WebUITest(TempDirTestCase):
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
 
+    def test_xplayer_search_api(self):
+        with mock.patch.object(self.control, "search_xplayer") as search:
+            request = urllib.request.Request(
+                self.base_url + "/api/xplayer_search",
+                data=json.dumps({"text": "API Query 902"}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with self.urlopen(request, timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+            search.assert_called_once_with("API Query 902")
+
     def read_event(self, events):
         line = events.readline().decode("utf-8")
         events.readline()  # blank line that ends the event
@@ -4348,6 +4448,21 @@ class DesktopQuitTest(TempDirTestCase):
                 "availability unknown",
             )
             self.assertEqual(desktop._xplayer_scan_button.cget("text"), "scan")
+            self.assertEqual(str(desktop._xplayer_search_entry["state"]), "disabled")
+            desktop._show_images()
+            with mock.patch.object(
+                desktop._control,
+                "status",
+                return_value=dataclasses.replace(
+                    control.status(),
+                    xplayer_preview_data_url=(
+                        "data:image/png;base64,"
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    ),
+                ),
+            ):
+                desktop._render(desktop._control.status())
+            self.assertIsNotNone(desktop._xplayer_preview_photo)
             desktop._select_tab("xplayer")
             desktop._root.update()
             page_height = desktop._tab_pages["xplayer"].winfo_height()
@@ -4358,6 +4473,17 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertLess(first_y, second_y)
             desktop._xplayer_buttons["select_xplayer2"].invoke()
             waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
+            with mock.patch.object(control, "search_xplayer") as search:
+                desktop._xplayer_search_entry.configure(state=desktop._tk.NORMAL)
+                desktop._xplayer_search_entry.delete(0, "end")
+                desktop._xplayer_search_entry.insert(0, "Desktop Query 903")
+                desktop._xplayer_search_entry.focus_force()
+                desktop._root.update()
+                with mock.patch.object(desktop._root, "quit") as quit_window:
+                    desktop._xplayer_search_entry.event_generate("<Return>")
+                    desktop._root.update()
+                    quit_window.assert_not_called()
+                search.assert_called_once_with("Desktop Query 903")
             desktop._select_tab("xplayer")
             waiter.wait_for(lambda s: s.xplayer1_availability != "availability unknown"
                             and s.xplayer2_availability != "availability unknown")

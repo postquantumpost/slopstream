@@ -17,7 +17,7 @@ import threading
 from typing import Callable, Literal
 
 from slopstream_common import log
-from utils_os import click_desktop_window, desktop_window_image, desktop_windows
+from utils_os import click_desktop_window, desktop_window_image, desktop_windows, type_desktop_window
 
 xplayer1_name = "fcbgvsl"
 xplayer2_name = "iyp"
@@ -36,6 +36,7 @@ class XPlayerStatus:
     detection_started: bool = False
     preview_data_url: str = ""
     playback_state: Literal["unknown", "playing", "paused"] = "unknown"
+    search_available: bool = False
 
 
 XPlayerListener = Callable[[XPlayerStatus], None]
@@ -73,6 +74,7 @@ class XPlayerController:
         window_provider: Callable[[], list[dict[str, int | str]]] = desktop_windows,
         image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
         click_provider: Callable[[dict[str, int | str], int, int], None] = click_desktop_window,
+        type_provider: Callable[[dict[str, int | str], str], None] = type_desktop_window,
     ) -> None:
         self._listener = listener
         self._commands: queue.Queue = queue.Queue()
@@ -81,6 +83,7 @@ class XPlayerController:
         self._window_provider = window_provider
         self._image_provider = image_provider
         self._click_provider = click_provider
+        self._type_provider = type_provider
         self._detection_started = False
         self._tracked_windows: dict[XPlayerId, dict[str, int | str]] = {}
 
@@ -103,6 +106,9 @@ class XPlayerController:
     def control(self, action: Literal["play", "pause", "stop"]) -> None:
         self._commands.put(("control", action))
 
+    def search(self, text: str) -> None:
+        self._commands.put(("search", text.replace("\r", "").replace("\n", "")))
+
     def _run(self) -> None:
         while True:
             try:
@@ -118,6 +124,7 @@ class XPlayerController:
                     self._status, selected=selected,
                     preview_data_url=self._selected_preview(selected),
                     playback_state=self._selected_playback_state(selected),
+                    search_available=self._selected_search_available(selected),
                 )
                 self._listener(self._status)
             elif command[0] == "detect":
@@ -126,6 +133,8 @@ class XPlayerController:
                 self._scan()
             elif command[0] == "control":
                 self._control(command[1])
+            elif command[0] == "search":
+                self._search(command[1])
 
     def _update_selected_feedback(self) -> None:
         selected = self._status.selected
@@ -133,8 +142,9 @@ class XPlayerController:
             return
         detector = xplayer1_detector_v1 if selected == "xplayer1" else xplayer2_detector_v1
         try:
+            windows = self._window_provider()
             match = detector(
-                self._window_provider(),
+                windows,
                 xplayer1_name if selected == "xplayer1" else xplayer2_name,
                 self._image_provider,
             )
@@ -144,11 +154,29 @@ class XPlayerController:
         index = 0 if selected == "xplayer1" else 1
         availability = list(self._status.availability)
         if match is None:
+            tracked = self._tracked_windows.get(selected)
+            if (
+                tracked is not None
+                and any(window.get("handle") == tracked.get("handle") for window in windows)
+            ):
+                availability[index] = "available"
+                updated = dataclasses.replace(
+                    self._status,
+                    availability=tuple(availability),
+                    preview_data_url=self._selected_preview(selected),
+                    playback_state=self._selected_playback_state(selected),
+                    search_available=self._selected_search_available(selected),
+                )
+                if updated != self._status:
+                    self._status = updated
+                    self._listener(self._status)
+                return
             self._tracked_windows.pop(selected, None)
             availability[index] = "unavailable"
             updated = dataclasses.replace(
                 self._status, selected=None, availability=tuple(availability),
-                preview_data_url="", playback_state="unknown",
+                preview_data_url="",                 playback_state="unknown",
+                search_available=False,
             )
         else:
             self._tracked_windows[selected] = match
@@ -157,6 +185,7 @@ class XPlayerController:
                 self._status, availability=tuple(availability),
                 preview_data_url=self._selected_preview(selected),
                 playback_state=self._selected_playback_state(selected),
+                search_available=self._selected_search_available(selected),
             )
         if updated != self._status:
             self._status = updated
@@ -187,6 +216,19 @@ class XPlayerController:
         next_state = "playing" if action == "play" else "paused"
         self._status = dataclasses.replace(self._status, playback_state=next_state)
         self._listener(self._status)
+
+    def _search(self, text: str) -> None:
+        # This fallback briefly focuses the external player because Chromium
+        # ignores focus-free synthetic text, then restores focus immediately.
+        # Never move the mouse pointer.
+        selected = self._status.selected
+        tracked = self._tracked_windows.get(selected) if selected else None
+        if tracked is None or not isinstance(tracked.get("search_box"), tuple):
+            return
+        try:
+            self._type_provider(tracked, text)
+        except Exception:
+            log.exception("%s search input failed", selected)
 
     def _detect(self) -> None:
         if self._detection_started:
@@ -223,6 +265,10 @@ class XPlayerController:
                     self._selected_playback_state(self._status.selected)
                     if self._status.selected is not None else "unknown"
                 ),
+                search_available=(
+                    self._selected_search_available(self._status.selected)
+                    if self._status.selected is not None else False
+                ),
             )
             self._listener(self._status)
 
@@ -241,6 +287,9 @@ class XPlayerController:
     ) -> Literal["unknown", "playing", "paused"]:
         state = self._tracked_windows.get(selected, {}).get("playback_state", "unknown")
         return state if state in ("playing", "paused") else "unknown"
+
+    def _selected_search_available(self, selected: XPlayerId) -> bool:
+        return isinstance(self._tracked_windows.get(selected, {}).get("search_box"), tuple)
 
 
 def _title_window_v1(

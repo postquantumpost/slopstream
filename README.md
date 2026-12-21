@@ -424,6 +424,12 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   text-entry area. These boundaries are stored as relative
   `(left, top, right, bottom)` boxes, with `right` and `bottom` exclusive.
   Missing sections, such as now-playing when nothing is loaded, are omitted.
+  Below the transport controls, the **search** field is enabled when the
+  selected player has a detected search box. Press Enter to replace the
+  external player's existing search text; the external player does not receive
+  Enter and does not submit the search. On Electron/Chromium players, focus is
+  transferred to the player only for the typing operation and then restored
+  immediately. The mouse pointer is never moved.
 
 ### Playlist files
 

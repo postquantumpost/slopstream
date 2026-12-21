@@ -750,6 +750,17 @@ class WebUI:
                     web._control.scan_xplayers()
                     self._send_json(202, {"accepted": "scan_xplayers"})
                     return
+                if self.path == "/api/xplayer_search":
+                    try:
+                        value = json.loads(body)
+                        if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+                            raise ValueError("expected search text")
+                    except (ValueError, UnicodeDecodeError) as error:
+                        self._send_json(400, {"error": str(error)})
+                        return
+                    web._control.search_xplayer(value["text"])
+                    self._send_json(202, {"accepted": "xplayer_search"})
+                    return
                 if not self.path.startswith("/api/") or action not in (
                     *CONTROL_ACTIONS, *TOGGLE_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS,
                     *PLAYLIST_SLOT_APPEND_ACTIONS, *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS,

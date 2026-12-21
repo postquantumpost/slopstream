@@ -134,6 +134,53 @@ def click_desktop_window(
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def type_desktop_window(window: dict[str, int | str], text: str) -> None:
+    """Temporarily focus a Win32 window, replace search text, and restore focus."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    handle = int(window["handle"])
+    previous_focus = user32.GetForegroundWindow()
+    user32.SetForegroundWindow(handle)
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", ctypes.wintypes.WORD), ("wScan", ctypes.wintypes.WORD),
+            ("dwFlags", ctypes.wintypes.DWORD), ("time", ctypes.wintypes.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulonglong)),
+        ]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", ctypes.wintypes.DWORD), ("value", _INPUTUNION)]
+
+    def send(vk: int = 0, scan: int = 0, flags: int = 0) -> None:
+        union = _INPUTUNION()
+        union.ki = _KEYBDINPUT(vk, scan, flags, 0, None)
+        item = _INPUT()
+        item.type = 1
+        item.value = union
+        if user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(_INPUT)) != 1:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    try:
+        for vk, flags in (
+            (0x11, 0), (0x4b, 0), (0x4b, 0x0002), (0x11, 0x0002),
+            (0x11, 0), (0x41, 0), (0x41, 0x0002), (0x11, 0x0002),
+            (0x2e, 0), (0x2e, 0x0002),
+        ):
+            send(vk=vk, flags=flags)
+        for char in text:
+            encoded = char.encode("utf-16-le", "surrogatepass")
+            for offset in range(0, len(encoded), 2):
+                scan = int.from_bytes(encoded[offset:offset + 2], "little")
+                send(scan=scan, flags=0x0004)
+                send(scan=scan, flags=0x0004 | 0x0002)
+    finally:
+        if previous_focus:
+            user32.SetForegroundWindow(previous_focus)
+
+
 def neighbor_mac(address: str) -> str | None:
     """Look up a directly connected IPv4 or IPv6 neighbor."""
     command = (
