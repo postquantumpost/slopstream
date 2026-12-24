@@ -37,13 +37,17 @@ search_overlay_wait_seconds = 4.0
 search_result_wait_seconds = 2.0
 navigation_wait_seconds = 0.75
 navigation_click_limit = 20
+record_cycle_poll_seconds = 0.1
 
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
 XPlayer1State = Literal[
-    "unknown", "base", "search_overlay", "album", "single", "compilation", "ep",
+    "unknown", "base", "search_overlay", "album", "single", "compilation",
+    "ep", "public_playlist",
 ]
-XPlayer1PanelState = Literal["album", "single", "compilation", "ep"]
+XPlayer1PanelState = Literal[
+    "album", "single", "compilation", "ep", "public_playlist",
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -65,7 +69,7 @@ XPlayerListener = Callable[[XPlayerStatus], None]
 SectionBox = tuple[int, int, int, int]
 XPLAYER1_SECTION_NAMES = (
     "header", "footer", "library", "main", "now_playing", "search",
-    "album", "single", "compilation", "ep",
+    "album", "single", "compilation", "ep", "public_playlist",
 )
 
 
@@ -141,8 +145,24 @@ def _xplayer1_panel_marker(
         ),
     )
     for text, box, confidence in ep_words:
-        if text.casefold() == "ep" and confidence >= 50:
+        if confidence < 50:
+            continue
+        normalized = " ".join((text.casefold(),))
+        if normalized == "ep":
             return "ep", box
+        if normalized == "public":
+            public_playlist = next((
+                (other_text, other_box)
+                for other_text, other_box, other_confidence in ep_words
+                if other_text.casefold() == "playlist"
+                and other_confidence >= 50
+                and abs(other_box[1] - box[1]) <= 6
+            ), None)
+            if public_playlist is not None:
+                return "public_playlist", (
+                    box[0], min(box[1], public_playlist[1][1]),
+                    public_playlist[1][2], max(box[3], public_playlist[1][3]),
+                )
     words = _ocr_text_boxes(
         image,
         (
@@ -485,22 +505,22 @@ class XPlayerController:
 
     def _wait_for_track_cycle(self) -> bool:
         observed_progress = False
+        tracked = self._tracked_windows.get("xplayer1")
+        if tracked is None:
+            return False
         while not self._shutdown.is_set():
-            match = self._refresh_selected_feedback("xplayer1")
-            if match is None:
-                return False
-            image = self._image_provider(match)
+            image = self._image_provider(tracked)
             if image is None:
                 return False
             elapsed = _xplayer1_elapsed_seconds(image)
             if elapsed is None:
-                time.sleep(0.25)
+                time.sleep(record_cycle_poll_seconds)
                 continue
             if elapsed > 0:
                 observed_progress = True
             elif observed_progress:
                 return True
-            time.sleep(0.25)
+            time.sleep(record_cycle_poll_seconds)
         return False
 
     def _pause_for_search(
@@ -598,7 +618,8 @@ class XPlayerController:
     def _match_xplayer1_state(match: dict[str, int | str] | None) -> XPlayer1State:
         state = match.get("xplayer1_state") if match is not None else "unknown"
         return state if state in (
-            "base", "search_overlay", "album", "single", "compilation", "ep",
+            "base", "search_overlay", "album", "single", "compilation",
+            "ep", "public_playlist",
         ) else "unknown"
 
     def _set_input_active(self, active: bool) -> None:
@@ -656,7 +677,7 @@ class XPlayerController:
             if (
                 match is not None
                 and self._match_xplayer1_state(match)
-                in ("album", "single", "compilation", "ep")
+                in ("album", "single", "compilation", "ep", "public_playlist")
             ):
                 return match
             if time.monotonic() >= deadline:
@@ -724,6 +745,7 @@ class XPlayerController:
                     return match
                 if match is None or state not in (
                     "album", "single", "compilation", "ep",
+                    "public_playlist",
                 ):
                     return None
                 image = self._image_provider(match)
@@ -887,6 +909,7 @@ def _xplayer1_match(
         "single": (238, 130, 238),
         "compilation": (238, 130, 238),
         "ep": (238, 130, 238),
+        "public_playlist": (238, 130, 238),
     }
     for name, color in section_colors.items():
         if name not in layout:

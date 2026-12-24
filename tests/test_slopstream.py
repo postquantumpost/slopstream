@@ -1354,7 +1354,7 @@ class ControlChainTest(TempDirTestCase):
             "main": (80, 80, 530, 620),
             "search": (270, 30, 580, 70),
         }
-        for state in ("album", "single", "compilation", "ep"):
+        for state in ("album", "single", "compilation", "ep", "public_playlist"):
             with self.subTest(state=state), mock.patch.object(
                 slopstream_xplayer, "_xplayer1_panel_marker",
                 return_value=(state, (210, 130, 300, 145)),
@@ -1375,14 +1375,31 @@ class ControlChainTest(TempDirTestCase):
                 ))).convert("RGB")
                 self.assertIn((238, 130, 238), set(preview.getdata()))
 
+    def test_xplayer1_detects_public_playlist_marker_words(self):
+        from PIL import Image
+
+        with mock.patch.object(
+            slopstream_xplayer, "_ocr_text_boxes",
+            return_value=[
+                ("Public", (293, 127, 330, 137), 94),
+                ("Playlist", (334, 127, 378, 140), 95),
+            ],
+        ):
+            state, box = slopstream_xplayer._xplayer1_panel_marker(
+                Image.new("RGB", (1140, 1002)),
+            )
+        self.assertEqual(state, "public_playlist")
+        self.assertEqual(box, (293, 127, 378, 140))
+
     def test_xplayer1_operation_backs_out_of_panel_states(self):
         from PIL import Image
 
         window = {"handle": 11}
-        ep = {
-            **window, "xplayer1_state": "ep",
+        public_playlist = {
+            **window, "xplayer1_state": "public_playlist",
             "play_pause_box": (40, 60, 60, 80), "playback_state": "paused",
         }
+        ep = {**public_playlist, "xplayer1_state": "ep"}
         compilation = {**ep, "xplayer1_state": "compilation"}
         single = {**ep, "xplayer1_state": "single"}
         album = {**ep, "xplayer1_state": "album"}
@@ -1399,7 +1416,7 @@ class ControlChainTest(TempDirTestCase):
         with (
             mock.patch.object(
                 slopstream_xplayer, "xplayer1_detector",
-                side_effect=[ep, compilation, single, album, base],
+                side_effect=[public_playlist, ep, compilation, single, album, base],
             ),
             mock.patch.object(
                 slopstream_xplayer, "_xplayer1_back_button_bright",
@@ -1409,7 +1426,9 @@ class ControlChainTest(TempDirTestCase):
         ):
             prepared = controller._prepare_operation("xplayer1")
         self.assertEqual(prepared["xplayer1_state"], "base")
-        self.assertEqual(clicks, [(107, 32), (107, 32), (107, 32), (107, 32)])
+        self.assertEqual(
+            clicks, [(107, 32), (107, 32), (107, 32), (107, 32), (107, 32)],
+        )
 
     def test_xplayer1_operation_dismisses_overlay_before_control(self):
         statuses = []
@@ -1684,18 +1703,32 @@ class ControlChainTest(TempDirTestCase):
         controller._tracked_windows["xplayer1"] = {"handle": 11}
         with (
             mock.patch.object(
-                slopstream_xplayer, "xplayer1_detector",
-                side_effect=[
-                    {"handle": 11}, {"handle": 11}, {"handle": 11},
-                ],
-            ),
-            mock.patch.object(
                 slopstream_xplayer, "_xplayer1_elapsed_seconds",
                 side_effect=[0, 1, 0],
             ),
             mock.patch.object(slopstream_xplayer.time, "sleep"),
         ):
             self.assertTrue(controller._wait_for_track_cycle())
+
+    def test_xplayer1_record_poll_avoids_full_panel_detector(self):
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None,
+            image_provider=lambda _window: object(),
+        )
+        controller._tracked_windows["xplayer1"] = {"handle": 11}
+        with (
+            mock.patch.object(
+                slopstream_xplayer, "xplayer1_detector",
+                side_effect=AssertionError("full detector must not run"),
+            ),
+            mock.patch.object(
+                slopstream_xplayer, "_xplayer1_elapsed_seconds",
+                side_effect=[1, 0],
+            ),
+            mock.patch.object(slopstream_xplayer.time, "sleep") as sleep,
+        ):
+            self.assertTrue(controller._wait_for_track_cycle())
+        sleep.assert_called_with(slopstream_xplayer.record_cycle_poll_seconds)
 
     def test_xplayer1_elapsed_time_ocr(self):
         from PIL import Image, ImageDraw, ImageFont

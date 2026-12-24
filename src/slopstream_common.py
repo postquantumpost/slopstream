@@ -204,7 +204,8 @@ class PlayerStatus:
     xplayer_playback_state: Literal["unknown", "playing", "paused"] = "unknown"
     xplayer_search_available: bool = False
     xplayer1_state: Literal[
-        "unknown", "base", "search_overlay", "album", "single", "compilation", "ep",
+        "unknown", "base", "search_overlay", "album", "single", "compilation",
+        "ep", "public_playlist",
     ] = "unknown"
     xplayer_input_active: bool = False
     xplayer_search_clear_revision: int = 0

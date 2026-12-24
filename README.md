@@ -417,14 +417,18 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   XPlayer 1 first uses its normal-window recognizer, then falls back to a
   search-overlay recognizer that checks the bright search field and dimmed
   player controls. Its tracked state is `unknown`, `base`, `search_overlay`,
-  `album`, `single`, `compilation`, or `ep`. Album, single, compilation, and
-  EP panels are outlined in violet in the feedback image. Operations on any panel use
-  the bright header back button until the normal base panel returns.
+  `album`, `single`, `compilation`, `ep`, or `public_playlist`. Album, single,
+  compilation, EP, and Public Playlist panels are outlined in violet in the feedback image.
+  Operations on any panel use the bright header back button until the normal
+  base panel returns.
   The recognized state appears below the feedback image. The record button
   after stop pauses the track, checks whether elapsed time is already `0:00`,
   and restarts it with Previous only when needed, then selects monitor
   recording when available, starts playback, waits for the elapsed time to
   cycle back to `0:00`, pauses playback, and then stops recording.
+  During playback, elapsed time is OCR-read directly from the footer every
+  100 ms plus the OCR execution time; zero is accepted only after a positive
+  elapsed time was observed.
   A submitted search waits for the overlay, OCRs the right-side result labels
   from top to bottom, and selects the first result labeled `Track`. If XPlayer
   1 is playing, Slopstream pauses it before typing. When the
