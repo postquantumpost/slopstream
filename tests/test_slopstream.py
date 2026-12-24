@@ -1619,6 +1619,7 @@ class ControlChainTest(TempDirTestCase):
         recording = []
         controller = slopstream_xplayer.XPlayerController(
             lambda _status: None,
+            image_provider=lambda _window: object(),
             click_provider=lambda _window, x, y: clicks.append((x, y)),
         )
         controller.set_record_callbacks(
@@ -1637,12 +1638,45 @@ class ControlChainTest(TempDirTestCase):
             ),
             mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
             mock.patch.object(controller, "_wait", return_value=True),
+            mock.patch.object(
+                slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=10,
+            ),
         ):
             controller._record_track()
         self.assertEqual(clicks, [(522, 946), (569, 945), (569, 945)])
         self.assertEqual(recording, ["start", "stop"])
         self.assertFalse(controller._recording_active)
         self.assertFalse(controller._status.input_active)
+
+    def test_xplayer1_record_skips_previous_when_elapsed_time_is_zero(self):
+        paused = {
+            "handle": 11, "width": 1140, "height": 1002,
+            "xplayer1_state": "base", "search_box": (366, 26, 830, 54),
+            "play_pause_box": (554, 930, 585, 961),
+            "playback_state": "paused", "preview_data_url": "paused",
+        }
+        clicks = []
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None,
+            image_provider=lambda _window: object(),
+            click_provider=lambda _window, x, y: clicks.append((x, y)),
+        )
+        controller.set_record_callbacks(lambda: None, lambda: None)
+        controller._tracked_windows["xplayer1"] = paused
+        controller._status = dataclasses.replace(
+            controller._status, selected="xplayer1", playback_state="paused",
+        )
+        with (
+            mock.patch.object(controller, "_prepare_operation", return_value=paused),
+            mock.patch.object(controller, "_pause_for_search", return_value=paused),
+            mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
+            mock.patch.object(controller, "_wait", return_value=True),
+            mock.patch.object(
+                slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=0,
+            ),
+        ):
+            controller._record_track()
+        self.assertEqual(clicks, [(569, 945), (569, 945)])
 
     def test_xplayer1_record_elapsed_time_requires_observed_progress(self):
         controller = slopstream_xplayer.XPlayerController(

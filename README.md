@@ -421,7 +421,8 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   EP panels are outlined in violet in the feedback image. Operations on any panel use
   the bright header back button until the normal base panel returns.
   The recognized state appears below the feedback image. The record button
-  after stop pauses the track, restarts it with Previous, selects monitor
+  after stop pauses the track, checks whether elapsed time is already `0:00`,
+  and restarts it with Previous only when needed, then selects monitor
   recording when available, records one second of silence before playback,
   waits for the elapsed time to cycle back to `0:00`, pauses playback, records
   one second of trailing silence, and then stops recording.

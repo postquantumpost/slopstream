@@ -445,14 +445,19 @@ class XPlayerController:
             tracked = self._pause_for_search("xplayer1", tracked)
             if tracked is None:
                 return
-            width, height = int(tracked["width"]), int(tracked["height"])
-            self._click_provider(
-                tracked, round(width * 0.458), round(height * 0.944),
-            )
-            time.sleep(navigation_wait_seconds)
-            tracked = self._refresh_selected_feedback("xplayer1")
-            if tracked is None:
+            image = self._image_provider(tracked)
+            if image is None:
                 return
+            elapsed = _xplayer1_elapsed_seconds(image)
+            if elapsed != 0:
+                width, height = int(tracked["width"]), int(tracked["height"])
+                self._click_provider(
+                    tracked, round(width * 0.458), round(height * 0.944),
+                )
+                time.sleep(navigation_wait_seconds)
+                tracked = self._refresh_selected_feedback("xplayer1")
+                if tracked is None:
+                    return
             self._record_start()
             recording_started = True
             if not self._wait(record_lead_silence_seconds):
