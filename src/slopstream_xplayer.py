@@ -40,9 +40,9 @@ navigation_click_limit = 20
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
 XPlayer1State = Literal[
-    "unknown", "base", "search_overlay", "album", "single", "compilation",
+    "unknown", "base", "search_overlay", "album", "single", "compilation", "ep",
 ]
-XPlayer1PanelState = Literal["album", "single", "compilation"]
+XPlayer1PanelState = Literal["album", "single", "compilation", "ep"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -64,7 +64,7 @@ XPlayerListener = Callable[[XPlayerStatus], None]
 SectionBox = tuple[int, int, int, int]
 XPLAYER1_SECTION_NAMES = (
     "header", "footer", "library", "main", "now_playing", "search",
-    "album", "single", "compilation",
+    "album", "single", "compilation", "ep",
 )
 
 
@@ -132,14 +132,28 @@ def _xplayer1_panel_marker(
     image: object,
 ) -> tuple[XPlayer1PanelState | None, SectionBox | None]:
     width, height = image.size
+    ep_words = _ocr_text_boxes(
+        image,
+        (
+            round(width * 0.21), round(height * 0.1),
+            round(width * 0.35), round(height * 0.17),
+        ),
+    )
+    for text, box, confidence in ep_words:
+        if text.casefold() == "ep" and confidence >= 50:
+            return "ep", box
     words = _ocr_text_boxes(
         image,
         (
-            round(width * 0.21), round(height * 0.13),
+            round(width * 0.21), round(height * 0.1),
             round(width * 0.42), round(height * 0.25),
         ),
     )
-    markers = {"album": "album", "single": "single", "compilation": "compilation"}
+    markers = {
+        "album": "album",
+        "single": "single",
+        "compilation": "compilation",
+    }
     for text, box, confidence in sorted(words, key=lambda row: row[2], reverse=True):
         if confidence < 50:
             continue
@@ -463,7 +477,7 @@ class XPlayerController:
     def _match_xplayer1_state(match: dict[str, int | str] | None) -> XPlayer1State:
         state = match.get("xplayer1_state") if match is not None else "unknown"
         return state if state in (
-            "base", "search_overlay", "album", "single", "compilation",
+            "base", "search_overlay", "album", "single", "compilation", "ep",
         ) else "unknown"
 
     def _set_input_active(self, active: bool) -> None:
@@ -521,7 +535,7 @@ class XPlayerController:
             if (
                 match is not None
                 and self._match_xplayer1_state(match)
-                in ("album", "single", "compilation")
+                in ("album", "single", "compilation", "ep")
             ):
                 return match
             if time.monotonic() >= deadline:
@@ -587,7 +601,9 @@ class XPlayerController:
             for _attempt in range(navigation_click_limit):
                 if state == "base":
                     return match
-                if match is None or state not in ("album", "single", "compilation"):
+                if match is None or state not in (
+                    "album", "single", "compilation", "ep",
+                ):
                     return None
                 image = self._image_provider(match)
                 if image is None:
@@ -749,6 +765,7 @@ def _xplayer1_match(
         "album": (238, 130, 238),
         "single": (238, 130, 238),
         "compilation": (238, 130, 238),
+        "ep": (238, 130, 238),
     }
     for name, color in section_colors.items():
         if name not in layout:

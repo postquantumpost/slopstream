@@ -1354,7 +1354,7 @@ class ControlChainTest(TempDirTestCase):
             "main": (80, 80, 530, 620),
             "search": (270, 30, 580, 70),
         }
-        for state in ("album", "single", "compilation"):
+        for state in ("album", "single", "compilation", "ep"):
             with self.subTest(state=state), mock.patch.object(
                 slopstream_xplayer, "_xplayer1_panel_marker",
                 return_value=(state, (210, 130, 300, 145)),
@@ -1379,13 +1379,14 @@ class ControlChainTest(TempDirTestCase):
         from PIL import Image
 
         window = {"handle": 11}
-        compilation = {
-            **window, "xplayer1_state": "compilation",
+        ep = {
+            **window, "xplayer1_state": "ep",
             "play_pause_box": (40, 60, 60, 80), "playback_state": "paused",
         }
-        single = {**compilation, "xplayer1_state": "single"}
-        album = {**compilation, "xplayer1_state": "album"}
-        base = {**compilation, "xplayer1_state": "base"}
+        compilation = {**ep, "xplayer1_state": "compilation"}
+        single = {**ep, "xplayer1_state": "single"}
+        album = {**ep, "xplayer1_state": "album"}
+        base = {**ep, "xplayer1_state": "base"}
         clicks = []
         controller = slopstream_xplayer.XPlayerController(
             lambda _status: None, lambda: [window],
@@ -1398,7 +1399,7 @@ class ControlChainTest(TempDirTestCase):
         with (
             mock.patch.object(
                 slopstream_xplayer, "xplayer1_detector",
-                side_effect=[compilation, single, album, base],
+                side_effect=[ep, compilation, single, album, base],
             ),
             mock.patch.object(
                 slopstream_xplayer, "_xplayer1_back_button_bright",
@@ -1408,7 +1409,7 @@ class ControlChainTest(TempDirTestCase):
         ):
             prepared = controller._prepare_operation("xplayer1")
         self.assertEqual(prepared["xplayer1_state"], "base")
-        self.assertEqual(clicks, [(107, 32), (107, 32), (107, 32)])
+        self.assertEqual(clicks, [(107, 32), (107, 32), (107, 32), (107, 32)])
 
     def test_xplayer1_operation_dismisses_overlay_before_control(self):
         statuses = []
