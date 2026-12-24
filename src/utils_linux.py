@@ -172,6 +172,13 @@ def type_desktop_window(window: dict[str, int | str], text: str) -> None:
         )
 
 
+def dismiss_desktop_window(window: dict[str, int | str]) -> None:
+    """Dismiss an external-player overlay without moving pointer or focus."""
+    width = int(window["width"])
+    height = int(window["height"])
+    click_desktop_window(window, round(width * 0.965), round(height * 0.5))
+
+
 def _type_desktop_window_child(window: dict[str, int | str], text: str) -> None:
     """Temporarily focus an X11 window, replace search text, and restore focus."""
     if any(ord(char) > 0x7e or ord(char) < 0x20 for char in text):
@@ -191,6 +198,19 @@ def _type_desktop_window_child(window: dict[str, int | str], text: str) -> None:
         ctypes.c_void_p, ctypes.POINTER(ulong), ctypes.POINTER(ctypes.c_int),
     ]
     x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ulong, ctypes.c_int, ulong]
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x11.XDefaultRootWindow.restype = ulong
+    x11.XQueryPointer.argtypes = [
+        ctypes.c_void_p, ulong, ctypes.POINTER(ulong), ctypes.POINTER(ulong),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    x11.XQueryPointer.restype = ctypes.c_int
+    x11.XWarpPointer.argtypes = [
+        ctypes.c_void_p, ulong, ulong, ctypes.c_int, ctypes.c_int,
+        ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int,
+    ]
     xtst.XTestFakeKeyEvent.argtypes = [
         ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ulong,
     ]
@@ -204,6 +224,19 @@ def _type_desktop_window_child(window: dict[str, int | str], text: str) -> None:
         previous_focus = ulong()
         revert_to = ctypes.c_int()
         x11.XGetInputFocus(display, ctypes.byref(previous_focus), ctypes.byref(revert_to))
+        root = x11.XDefaultRootWindow(display)
+        root_return = ulong()
+        child_return = ulong()
+        root_x = ctypes.c_int()
+        root_y = ctypes.c_int()
+        child_x = ctypes.c_int()
+        child_y = ctypes.c_int()
+        mask = ctypes.c_uint()
+        pointer_saved = bool(x11.XQueryPointer(
+            display, root, ctypes.byref(root_return), ctypes.byref(child_return),
+            ctypes.byref(root_x), ctypes.byref(root_y),
+            ctypes.byref(child_x), ctypes.byref(child_y), ctypes.byref(mask),
+        ))
 
         def key(keysym: int, down: bool) -> None:
             keycode = x11.XKeysymToKeycode(display, ulong(keysym))
@@ -239,6 +272,10 @@ def _type_desktop_window_child(window: dict[str, int | str], text: str) -> None:
             x11.XFlush(display)
         finally:
             x11.XSetInputFocus(display, previous_focus, revert_to.value, 0)
+            if pointer_saved:
+                x11.XWarpPointer(
+                    display, 0, root, 0, 0, 0, 0, root_x.value, root_y.value,
+                )
             x11.XFlush(display)
     finally:
         x11.XCloseDisplay(display)

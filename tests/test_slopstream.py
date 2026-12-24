@@ -1015,7 +1015,7 @@ class ControlChainTest(TempDirTestCase):
         self.assertTrue(scanning.detection_started)
         self.assertEqual(statuses.get(timeout=WAIT_SECONDS).availability[0], "available")
         self.assertEqual(statuses.get(timeout=WAIT_SECONDS).availability[1], "unavailable")
-        self.assertEqual(calls, [1, 2, 3, 4])
+        self.assertEqual(calls, [1, 2, 3, 4, 5, 6])
 
     def test_xplayer_feedback_tracks_closed_window_and_playback_state(self):
         statuses = queue.Queue()
@@ -1082,7 +1082,7 @@ class ControlChainTest(TempDirTestCase):
             preview_data_url="preview", playback_state="paused", search_available=True,
         )
         with mock.patch.object(
-            slopstream_xplayer, "xplayer1_detector_v1", return_value=None,
+            slopstream_xplayer, "xplayer1_detector", return_value=None,
         ):
             controller._update_selected_feedback()
         self.assertEqual(controller._status.selected, "xplayer1")
@@ -1094,25 +1094,35 @@ class ControlChainTest(TempDirTestCase):
         clicks = []
         typed = []
         completed = threading.Event()
+        window = {"handle": 11}
+        match = {
+            **window, "search_box": (100, 20, 500, 60),
+            "preview_data_url": "", "playback_state": "paused",
+            "xplayer1_state": "base", "play_pause_box": (385, 570, 415, 600),
+        }
         controller = slopstream_xplayer.XPlayerController(
             statuses.put,
-            lambda: [],
+            lambda: [window],
             click_provider=lambda window, x, y: clicks.append((window["handle"], x, y)),
             type_provider=lambda window, text: (
                 typed.append((window["handle"], text)), completed.set(),
             ),
         )
-        controller._tracked_windows["xplayer1"] = {
-            "handle": 11, "search_box": (100, 20, 500, 60),
-            "preview_data_url": "", "playback_state": "paused",
-        }
-        controller.start()
-        self.addCleanup(controller.shutdown)
-        controller.select("xplayer1")
-        selected = statuses.get(timeout=WAIT_SECONDS)
-        self.assertTrue(selected.search_available)
-        controller.search("Controller Query 901")
-        self.assertTrue(completed.wait(WAIT_SECONDS))
+        with mock.patch.object(
+            slopstream_xplayer, "xplayer1_detector", return_value=match,
+        ):
+            controller._tracked_windows["xplayer1"] = match
+            controller.start()
+            self.addCleanup(controller.shutdown)
+            controller.select("xplayer1")
+            selected = statuses.get(timeout=WAIT_SECONDS)
+            self.assertTrue(selected.search_available)
+            controller.search("Controller Query 901")
+            self.assertTrue(completed.wait(WAIT_SECONDS))
+            final = statuses.get(timeout=WAIT_SECONDS)
+            self.assertTrue(final.input_active)
+            final = statuses.get(timeout=WAIT_SECONDS)
+            self.assertFalse(final.input_active)
         self.assertEqual(clicks, [])
         self.assertEqual(typed, [(11, "Controller Query 901")])
 
@@ -1130,6 +1140,7 @@ class ControlChainTest(TempDirTestCase):
 
         keys = []
         focused = []
+        warped = []
         fake_x11 = types.SimpleNamespace(
             XOpenDisplay=Function(lambda display_name: 1),
             XCloseDisplay=Function(lambda display: None),
@@ -1137,6 +1148,17 @@ class ControlChainTest(TempDirTestCase):
             XGetInputFocus=Function(lambda display, focus, revert: (
                 setattr(focus._obj, "value", 44) or 1
             )),
+            XDefaultRootWindow=Function(lambda display: 9),
+            XQueryPointer=Function(lambda display, window, root, child, root_x, root_y, child_x, child_y, mask: (
+                setattr(root_x._obj, "value", 123),
+                setattr(root_y._obj, "value", 456),
+                1,
+            )[-1]),
+            XWarpPointer=Function(
+                lambda display, source, destination, source_x, source_y, source_width,
+                source_height, destination_x, destination_y:
+                warped.append((destination_x, destination_y)) or 1
+            ),
             XSetInputFocus=Function(
                 lambda display, window, revert, time:
                 focused.append(window.value) or 1
@@ -1156,6 +1178,20 @@ class ControlChainTest(TempDirTestCase):
             utils_linux._type_desktop_window_child({"handle": 22}, "A")
         self.assertTrue(keys)
         self.assertEqual(focused, [22, 44])
+        self.assertEqual(warped, [(123, 456)])
+
+    def test_linux_dismisses_overlay_with_backdrop_click(self):
+        import utils_linux
+
+        clicks = []
+        with mock.patch.object(
+            utils_linux, "click_desktop_window",
+            side_effect=lambda window, x, y: clicks.append((window["handle"], x, y)),
+        ):
+            utils_linux.dismiss_desktop_window({
+                "handle": 22, "width": 1140, "height": 1002,
+            })
+        self.assertEqual(clicks, [(22, 1100, 501)])
 
     def test_xplayer1_detector_uses_contents_after_title_miss(self):
         from PIL import Image, ImageDraw
@@ -1208,6 +1244,168 @@ class ControlChainTest(TempDirTestCase):
             (255, 165, 0), (255, 255, 0), (255, 0, 255),
         ):
             self.assertIn(color, colors)
+
+    def test_xplayer1_search_overlay_detection_and_feedback(self):
+        from PIL import Image, ImageDraw, ImageEnhance
+
+        window = {"handle": 11, "title": "unrelated"}
+        background = Image.new("RGB", (800, 700), (24, 24, 24))
+        draw = ImageDraw.Draw(background)
+        draw.ellipse((748, 16, 780, 48), fill=(30, 120, 245))
+        draw.ellipse((150, 18, 174, 42), fill=(240, 240, 240))
+        draw.ellipse((385, 650, 415, 680), fill=(240, 240, 240))
+        draw.polygon(((395, 657), (395, 673), (407, 665)), fill="black")
+
+        for dimming, scale in ((0.2, 1), (0.3, 1.5), (0.45, 0.8)):
+            with self.subTest(dimming=dimming, scale=scale):
+                image = ImageEnhance.Brightness(background).enhance(dimming)
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((160, 70, 640, 630), fill=(24, 24, 24))
+                draw.rounded_rectangle((170, 82, 630, 115), radius=16, fill="white")
+                draw.ellipse((183, 92, 195, 104), outline="black", width=2)
+                draw.line((194, 103, 199, 108), fill="black", width=2)
+                image = image.resize((round(800 * scale), round(700 * scale)))
+                image_provider = lambda _window: image
+                self.assertIsNone(slopstream_xplayer.xplayer1_detector_v1(
+                    [window], slopstream_xplayer.xplayer1_name, image_provider,
+                ))
+                statuses = []
+                controller = slopstream_xplayer.XPlayerController(
+                    statuses.append, lambda: [window], image_provider,
+                )
+                controller._detect()
+                self.assertEqual(controller._status.availability[0], "available")
+                tracked = controller._tracked_windows["xplayer1"]
+                left, top, right, bottom = tracked["search_box"]
+                for actual, expected in zip(
+                    (left, top, right, bottom), (170, 82, 631, 116),
+                ):
+                    self.assertAlmostEqual(actual / scale, expected, delta=2)
+                self.assertEqual(tracked["playback_state"], "paused")
+                import base64
+
+                preview = Image.open(io.BytesIO(base64.b64decode(
+                    tracked["preview_data_url"].partition(",")[2],
+                )))
+                self.assertLess(max(preview.getpixel((0, 0))), 20)
+                controller._status = dataclasses.replace(
+                    controller._status, selected="xplayer1", preview_data_url="old",
+                )
+                controller._update_selected_feedback()
+                self.assertEqual(controller._status.selected, "xplayer1")
+                self.assertTrue(controller._status.search_available)
+                self.assertEqual(controller._status.playback_state, "paused")
+                self.assertNotEqual(controller._status.preview_data_url, "old")
+
+                for missing_box in (
+                    (170, 82, 630, 115),
+                    (748, 16, 780, 48),
+                    (150, 18, 174, 42),
+                    (385, 650, 415, 680),
+                ):
+                    with self.subTest(missing_box=missing_box):
+                        invalid = image.copy()
+                        ImageDraw.Draw(invalid).rectangle(
+                            tuple(round(value * scale) for value in missing_box),
+                            fill="black",
+                        )
+                        self.assertIsNone(slopstream_xplayer.xplayer1_detector(
+                            [window], slopstream_xplayer.xplayer1_name,
+                            lambda _window: invalid,
+                        ))
+
+    def test_xplayer1_tries_search_recognizer_only_after_first_misses(self):
+        first_match = {"handle": 11}
+        fallback_match = {"handle": 22}
+        with (
+            mock.patch.object(
+                slopstream_xplayer, "xplayer1_detector_v1", return_value=first_match,
+            ) as first,
+            mock.patch.object(
+                slopstream_xplayer, "xplayer1_detector_v2", return_value=fallback_match,
+            ) as fallback,
+        ):
+            arguments = ([], slopstream_xplayer.xplayer1_name, mock.Mock())
+            self.assertIs(slopstream_xplayer.xplayer1_detector(*arguments), first_match)
+            fallback.assert_not_called()
+            first.return_value = None
+            self.assertIs(slopstream_xplayer.xplayer1_detector(*arguments), fallback_match)
+            fallback.assert_called_once_with(*arguments)
+            fallback.return_value = None
+            self.assertIsNone(slopstream_xplayer.xplayer1_detector(*arguments))
+
+    def test_xplayer1_operation_dismisses_overlay_before_control(self):
+        statuses = []
+        operations = []
+        window = {"handle": 11}
+        overlay = {
+            **window, "xplayer1_state": "search_overlay",
+            "search_box": (100, 20, 500, 60), "play_pause_box": (40, 60, 60, 80),
+            "playback_state": "playing", "preview_data_url": "overlay",
+        }
+        base = {
+            **window, "xplayer1_state": "base",
+            "search_box": (100, 20, 500, 60), "play_pause_box": (40, 60, 60, 80),
+            "playback_state": "playing", "preview_data_url": "base",
+        }
+        controller = slopstream_xplayer.XPlayerController(
+            statuses.append, lambda: [window],
+            click_provider=lambda *args: operations.append(("click", args[1:])),
+            dismiss_provider=lambda _window: operations.append(("dismiss",)),
+        )
+        controller._status = dataclasses.replace(
+            controller._status, selected="xplayer1", playback_state="playing",
+        )
+        with mock.patch.object(
+            slopstream_xplayer, "xplayer1_detector", side_effect=[overlay, base],
+        ):
+            controller._control("pause")
+        self.assertEqual([operation[0] for operation in operations], ["dismiss", "click"])
+        self.assertEqual(controller._status.xplayer1_state, "base")
+        self.assertEqual(controller._status.playback_state, "paused")
+        self.assertEqual([status.input_active for status in statuses], [True, True, False])
+
+    def test_xplayer1_search_normalizes_overlay_and_restores_activity_state(self):
+        statuses = []
+        operations = []
+        window = {"handle": 11}
+        overlay = {
+            **window, "xplayer1_state": "search_overlay",
+            "search_box": (100, 20, 500, 60), "playback_state": "paused",
+            "play_pause_box": (40, 60, 60, 80), "preview_data_url": "overlay",
+        }
+        base = {
+            **overlay, "xplayer1_state": "base", "preview_data_url": "base",
+        }
+        controller = slopstream_xplayer.XPlayerController(
+            statuses.append, lambda: [window],
+            type_provider=lambda *args: operations.append(("type", args[1])),
+            dismiss_provider=lambda _window: operations.append(("dismiss",)),
+        )
+        controller._status = dataclasses.replace(
+            controller._status, selected="xplayer1", playback_state="paused",
+        )
+        with mock.patch.object(
+            slopstream_xplayer, "xplayer1_detector",
+            side_effect=[overlay, base, overlay],
+        ):
+            controller._search("next query")
+        self.assertEqual([operation[0] for operation in operations], ["dismiss", "type"])
+        self.assertEqual(controller._status.xplayer1_state, "search_overlay")
+        self.assertFalse(controller._status.input_active)
+        self.assertEqual(statuses[0].input_active, True)
+        self.assertFalse(statuses[-1].input_active)
+
+    def test_xplayer1_state_is_unknown_when_recognizers_miss(self):
+        controller = slopstream_xplayer.XPlayerController(lambda _status: None)
+        controller._status = dataclasses.replace(
+            controller._status, selected="xplayer1", xplayer1_state="base",
+        )
+        with mock.patch.object(
+            slopstream_xplayer, "xplayer1_detector", return_value=None,
+        ):
+            controller._update_selected_feedback()
+        self.assertEqual(controller._status.xplayer1_state, "unknown")
 
     def test_xplayer1_tracks_named_window_sections_and_optional_now_playing(self):
         from PIL import Image, ImageDraw
@@ -3511,6 +3709,8 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(status["xplayer1_availability"], "availability unknown")
         self.assertEqual(status["xplayer2_availability"], "availability unknown")
         self.assertEqual(status["xplayer_preview_data_url"], "")
+        self.assertEqual(status["xplayer1_state"], "unknown")
+        self.assertFalse(status["xplayer_input_active"])
         for action, source in (("select_record_monitor", "monitor"), ("select_record_input", "input")):
             with self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + action, data=b"", method="POST",
@@ -3603,16 +3803,19 @@ class WebUITest(TempDirTestCase):
         script = """
 const assert = require("node:assert/strict");
 // SVG's hidden property does not reflect its hidden attribute.
-const attributes = new Set(["hidden"]);
-const spinner = {
+const attributes = new Map([
+  ["activity_spinner", new Set(["hidden"])],
+  ["xplayer_pointer", new Set(["hidden"])],
+]);
+const icon = id => ({
   toggleAttribute(name, force) {
-    if (force) { attributes.add(name); }
-    else { attributes.delete(name); }
+    if (force) { attributes.get(id).add(name); }
+    else { attributes.get(id).delete(name); }
   }
-};
+});
 const byId = id => {
-  assert.equal(id, "activity_spinner");
-  return spinner;
+  assert.ok(attributes.has(id));
+  return icon(id);
 };
 let latest = null;
 let selectedTab = "player";
@@ -3620,7 +3823,7 @@ const busySearchTabs = new Set();
 """ + page[start:end] + """
 function expectHidden(hidden) {
   updateActivitySpinner();
-  assert.equal(attributes.has("hidden"), hidden);
+  assert.equal(attributes.get("activity_spinner").has("hidden"), hidden);
 }
 expectHidden(true);
 latest = {playlist_duration_calculating: true, playlist_duration_seconds: null};
@@ -3637,6 +3840,13 @@ selectedTab = "player";
 expectHidden(false);
 latest.playlist_duration_calculating = false;
 expectHidden(true);
+latest.xplayer_input_active = true;
+updateActivitySpinner();
+assert.equal(attributes.get("activity_spinner").has("hidden"), false);
+assert.equal(attributes.get("xplayer_pointer").has("hidden"), false);
+latest.xplayer_input_active = false;
+updateActivitySpinner();
+assert.equal(attributes.get("xplayer_pointer").has("hidden"), true);
 """
         result = subprocess.run(
             ["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS,
@@ -4834,6 +5044,13 @@ class DesktopQuitTest(TempDirTestCase):
             desktop._render(dataclasses.replace(control.status(), playlist_duration_calculating=False))
             self.assertIsNone(desktop._spinner_job)
             self.assertFalse(desktop._spinner_canvas.winfo_ismapped())
+            desktop._render(dataclasses.replace(control.status(), xplayer_input_active=True))
+            desktop._root.update_idletasks()
+            self.assertTrue(desktop._spinner_canvas.winfo_ismapped())
+            self.assertTrue(desktop._pointer_canvas.winfo_ismapped())
+            desktop._render(dataclasses.replace(control.status(), xplayer_input_active=False))
+            desktop._root.update_idletasks()
+            self.assertFalse(desktop._pointer_canvas.winfo_ismapped())
         finally:
             desktop._root.after_idle(desktop._root.quit)
             desktop.run()

@@ -115,8 +115,13 @@ class DesktopUI:
             header, width=38, height=38, background=COLORS["background"],
             highlightthickness=0, borderwidth=0,
         )
+        self._pointer_canvas = tk.Canvas(
+            header, width=38, height=38, background=COLORS["background"],
+            highlightthickness=0, borderwidth=0,
+        )
         self._spinner_job: str | None = None
         self._spinner_angle = 0.0
+        self._xplayer_input_active = False
         self._busy_search_tabs: set[str] = set()
         self._playlist_duration_calculating = False
         self._browse_search_results: queue.Queue = queue.Queue()
@@ -851,14 +856,18 @@ class DesktopUI:
         self._update_spinner()
 
     def _spinner_active(self) -> bool:
-        if self._selected_tab == "player":
-            return self._playlist_duration_calculating
-        return self._selected_tab in self._busy_search_tabs
+        return (
+            self._xplayer_input_active
+            or self._selected_tab == "player" and self._playlist_duration_calculating
+            or self._selected_tab in self._busy_search_tabs
+        )
 
     def _update_spinner(self) -> None:
         if self._spinner_active():
             if not self._spinner_canvas.winfo_ismapped():
                 self._spinner_canvas.pack(side=self._tk.LEFT, padx=(8, 0))
+            if self._xplayer_input_active and not self._pointer_canvas.winfo_ismapped():
+                self._pointer_canvas.pack(side=self._tk.LEFT, padx=(0, 0))
             self._draw_spinner()
             if self._spinner_job is None:
                 self._spinner_job = self._root.after(50, self._tick_spinner)
@@ -867,6 +876,8 @@ class DesktopUI:
                 self._root.after_cancel(self._spinner_job)
                 self._spinner_job = None
             self._spinner_canvas.pack_forget()
+        if not self._xplayer_input_active:
+            self._pointer_canvas.pack_forget()
 
     def _draw_spinner(self) -> None:
         canvas = self._spinner_canvas
@@ -890,6 +901,25 @@ class DesktopUI:
                 base_x - perpendicular_x, base_y - perpendicular_y, tip_x, tip_y,
                 fill=color, width=2,
             )
+        self._draw_pointer()
+
+    def _draw_pointer(self) -> None:
+        canvas = self._pointer_canvas
+        canvas.delete("all")
+        if not self._xplayer_input_active:
+            return
+        angle = math.radians(self._spinner_angle)
+        points = ((-9, -13), (-9, 11), (-3, 6), (2, 14), (6, 12), (1, 4), (10, 4))
+        transformed = []
+        center_x = center_y = 19
+        for x, y in points:
+            transformed.extend((
+                center_x + x * math.cos(angle) - y * math.sin(angle),
+                center_y + x * math.sin(angle) + y * math.cos(angle),
+            ))
+        canvas.create_polygon(
+            *transformed, outline=COLORS["timeline"], fill=COLORS["background"], width=2,
+        )
 
     def _tick_spinner(self) -> None:
         self._spinner_job = None
@@ -1552,6 +1582,7 @@ class DesktopUI:
             self._control.report("Playlist changed; rename canceled")
         view = status.to_dict()
         self._playlist_duration_calculating = view["playlist_duration_calculating"]
+        self._xplayer_input_active = view["xplayer_input_active"]
         self._update_spinner()
         self._timeline_status = status
         self._draw_timeline()

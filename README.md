@@ -413,6 +413,14 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   in the player tab.
 - **xplayer**: select external player 1 or 2. No player is selected by default,
   and availability remains unknown until external-player checks are run.
+  XPlayer 1 first uses its normal-window recognizer, then falls back to a
+  search-overlay recognizer that checks the bright search field and dimmed
+  player controls. Its tracked state is `unknown`, `base`, or `search_overlay`.
+  Before an operation, Slopstream checks that state and dismisses the search
+  overlay before running the requested operation in the base state. While an
+  operation temporarily moves focus, the interface shows a rotating pointer
+  beside its normal spinner, then restores focus and pointer position. Both
+  desktop and web interfaces use these checks.
   Once selected, the external window preview and play/pause state refresh about
   once per second. If the window closes, the player is unselected and shown as
   unavailable. XPlayer 1 window locations are tracked using these local names:

@@ -14,10 +14,17 @@ import base64
 import io
 import queue
 import threading
+import time
 from typing import Callable, Literal
 
 from slopstream_common import log
-from utils_os import click_desktop_window, desktop_window_image, desktop_windows, type_desktop_window
+from utils_os import (
+    click_desktop_window,
+    desktop_window_image,
+    desktop_windows,
+    dismiss_desktop_window,
+    type_desktop_window,
+)
 
 xplayer1_name = "fcbgvsl"
 xplayer2_name = "iyp"
@@ -25,6 +32,7 @@ feedback_update_seconds = 1.0
 
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
+XPlayer1State = Literal["unknown", "base", "search_overlay"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -37,6 +45,8 @@ class XPlayerStatus:
     preview_data_url: str = ""
     playback_state: Literal["unknown", "playing", "paused"] = "unknown"
     search_available: bool = False
+    xplayer1_state: XPlayer1State = "unknown"
+    input_active: bool = False
 
 
 XPlayerListener = Callable[[XPlayerStatus], None]
@@ -75,6 +85,7 @@ class XPlayerController:
         image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
         click_provider: Callable[[dict[str, int | str], int, int], None] = click_desktop_window,
         type_provider: Callable[[dict[str, int | str], str], None] = type_desktop_window,
+        dismiss_provider: Callable[[dict[str, int | str]], None] = dismiss_desktop_window,
     ) -> None:
         self._listener = listener
         self._commands: queue.Queue = queue.Queue()
@@ -84,6 +95,7 @@ class XPlayerController:
         self._image_provider = image_provider
         self._click_provider = click_provider
         self._type_provider = type_provider
+        self._dismiss_provider = dismiss_provider
         self._detection_started = False
         self._tracked_windows: dict[XPlayerId, dict[str, int | str]] = {}
 
@@ -140,7 +152,8 @@ class XPlayerController:
         selected = self._status.selected
         if selected is None:
             return
-        detector = xplayer1_detector_v1 if selected == "xplayer1" else xplayer2_detector_v1
+        detector = xplayer1_detector if selected == "xplayer1" else xplayer2_detector_v1
+        windows: list[dict[str, int | str]] = []
         try:
             windows = self._window_provider()
             match = detector(
@@ -163,6 +176,10 @@ class XPlayerController:
                 updated = dataclasses.replace(
                     self._status,
                     availability=tuple(availability),
+                    xplayer1_state=(
+                        "unknown" if selected == "xplayer1"
+                        else self._status.xplayer1_state
+                    ),
                     preview_data_url=self._selected_preview(selected),
                     playback_state=self._selected_playback_state(selected),
                     search_available=self._selected_search_available(selected),
@@ -177,12 +194,20 @@ class XPlayerController:
                 self._status, selected=None, availability=tuple(availability),
                 preview_data_url="",                 playback_state="unknown",
                 search_available=False,
+                xplayer1_state=(
+                    "unknown" if selected == "xplayer1"
+                    else self._status.xplayer1_state
+                ),
             )
         else:
             self._tracked_windows[selected] = match
             availability[index] = "available"
             updated = dataclasses.replace(
                 self._status, availability=tuple(availability),
+                xplayer1_state=(
+                    self._match_xplayer1_state(match)
+                    if selected == "xplayer1" else self._status.xplayer1_state
+                ),
                 preview_data_url=self._selected_preview(selected),
                 playback_state=self._selected_playback_state(selected),
                 search_available=self._selected_search_available(selected),
@@ -195,40 +220,49 @@ class XPlayerController:
         selected = self._status.selected
         if selected is None or self._status.playback_state == "unknown" or action == "stop":
             return
-        tracked = self._tracked_windows.get(selected)
-        if tracked is None:
-            return
-        if action == "play" and self._status.playback_state != "paused":
-            return
-        if action == "pause" and self._status.playback_state != "playing":
-            return
-        feature = tracked.get("play_pause_box")
-        if not isinstance(feature, tuple) or len(feature) != 4:
-            return
-        left, top, right, bottom = feature
+        requested_playback_state = self._status.playback_state
+        tracked = self._prepare_operation(selected)
         try:
+            if tracked is None:
+                return
+            if action == "play" and requested_playback_state != "paused":
+                return
+            if action == "pause" and requested_playback_state != "playing":
+                return
+            feature = tracked.get("play_pause_box")
+            if not isinstance(feature, tuple) or len(feature) != 4:
+                return
+            left, top, right, bottom = feature
             self._click_provider(
                 tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
             )
         except Exception:
             log.exception("%s click failed", selected)
             return
-        next_state = "playing" if action == "play" else "paused"
-        self._status = dataclasses.replace(self._status, playback_state=next_state)
-        self._listener(self._status)
+        else:
+            next_state = "playing" if action == "play" else "paused"
+            self._status = dataclasses.replace(self._status, playback_state=next_state)
+            self._listener(self._status)
+        finally:
+            if self._status.input_active:
+                self._set_input_active(False)
 
     def _search(self, text: str) -> None:
-        # This fallback briefly focuses the external player because Chromium
-        # ignores focus-free synthetic text, then restores focus immediately.
-        # Never move the mouse pointer.
         selected = self._status.selected
-        tracked = self._tracked_windows.get(selected) if selected else None
-        if tracked is None or not isinstance(tracked.get("search_box"), tuple):
+        if selected is None:
             return
+        self._set_input_active(True)
         try:
+            tracked = self._prepare_operation(selected, dismiss_with_activity=False)
+            if tracked is None or not isinstance(tracked.get("search_box"), tuple):
+                return
             self._type_provider(tracked, text)
+            time.sleep(0.15)
+            self._refresh_selected_feedback(selected)
         except Exception:
             log.exception("%s search input failed", selected)
+        finally:
+            self._set_input_active(False)
 
     def _detect(self) -> None:
         if self._detection_started:
@@ -237,7 +271,7 @@ class XPlayerController:
         self._status = dataclasses.replace(self._status, detection_started=True)
         self._listener(self._status)
         detectors = (
-            ("xplayer1", xplayer1_detector_v1),
+            ("xplayer1", xplayer1_detector),
             ("xplayer2", xplayer2_detector_v1),
         )
         availability = list(self._status.availability)
@@ -257,6 +291,10 @@ class XPlayerController:
                 self._tracked_windows[player] = match
             self._status = dataclasses.replace(
                 self._status, availability=tuple(availability),
+                xplayer1_state=(
+                    self._match_xplayer1_state(match)
+                    if player == "xplayer1" else self._status.xplayer1_state
+                ),
                 preview_data_url=(
                     self._selected_preview(self._status.selected)
                     if self._status.selected is not None else ""
@@ -291,6 +329,66 @@ class XPlayerController:
     def _selected_search_available(self, selected: XPlayerId) -> bool:
         return isinstance(self._tracked_windows.get(selected, {}).get("search_box"), tuple)
 
+    @staticmethod
+    def _match_xplayer1_state(match: dict[str, int | str] | None) -> XPlayer1State:
+        state = match.get("xplayer1_state") if match is not None else "unknown"
+        return state if state in ("base", "search_overlay") else "unknown"
+
+    def _set_input_active(self, active: bool) -> None:
+        if self._status.input_active == active:
+            return
+        self._status = dataclasses.replace(self._status, input_active=active)
+        self._listener(self._status)
+
+    def _refresh_selected_feedback(
+        self, selected: XPlayerId, *, notify: bool = False,
+    ) -> dict[str, int | str] | None:
+        windows = self._window_provider()
+        match = (
+            xplayer1_detector(windows, xplayer1_name, self._image_provider)
+            if selected == "xplayer1"
+            else xplayer2_detector_v1(windows, xplayer2_name, self._image_provider)
+        )
+        availability = list(self._status.availability)
+        index = 0 if selected == "xplayer1" else 1
+        availability[index] = "available" if match is not None else "unavailable"
+        if match is not None:
+            self._tracked_windows[selected] = match
+        self._status = dataclasses.replace(
+            self._status,
+            availability=tuple(availability),
+            xplayer1_state=(
+                self._match_xplayer1_state(match)
+                if selected == "xplayer1" else self._status.xplayer1_state
+            ),
+            preview_data_url=self._selected_preview(selected),
+            playback_state=self._selected_playback_state(selected),
+            search_available=self._selected_search_available(selected),
+        )
+        if notify:
+            self._listener(self._status)
+        return match
+
+    def _prepare_operation(
+        self, selected: XPlayerId, *, dismiss_with_activity: bool = True,
+    ) -> dict[str, int | str] | None:
+        try:
+            match = self._refresh_selected_feedback(selected)
+            if selected != "xplayer1" or self._match_xplayer1_state(match) != "search_overlay":
+                return match
+            if dismiss_with_activity:
+                self._set_input_active(True)
+            self._dismiss_provider(match)
+            time.sleep(0.15)
+            base_match = self._refresh_selected_feedback(selected)
+            return (
+                base_match if self._match_xplayer1_state(base_match) == "base"
+                else None
+            )
+        except Exception:
+            log.exception("%s operation preparation failed", selected)
+            return None
+
 
 def _title_window_v1(
     windows: list[dict[str, int | str]], obfuscated_name: str,
@@ -302,10 +400,19 @@ def _title_window_v1(
     ), None)
 
 
-def xplayer1_detector_v1(
+def xplayer1_detector(
     windows: list[dict[str, int | str]], obfuscated_name: str,
     image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
 ) -> dict[str, int | str] | None:
+    match = xplayer1_detector_v1(windows, obfuscated_name, image_provider)
+    if match is not None:
+        return match
+    return xplayer1_detector_v2(windows, obfuscated_name, image_provider)
+
+
+def _xplayer1_ordered_windows(
+    windows: list[dict[str, int | str]], obfuscated_name: str,
+) -> list[dict[str, int | str]]:
     player_name = codecs.decode(obfuscated_name, "rot_13").capitalize()
     title_matches = []
     other_windows = []
@@ -313,7 +420,14 @@ def xplayer1_detector_v1(
         title = window.get("title")
         (title_matches if isinstance(title, str) and title.startswith(player_name)
          else other_windows).append(window)
-    for window in title_matches + other_windows:
+    return title_matches + other_windows
+
+
+def xplayer1_detector_v1(
+    windows: list[dict[str, int | str]], obfuscated_name: str,
+    image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
+) -> dict[str, int | str] | None:
+    for window in _xplayer1_ordered_windows(windows, obfuscated_name):
         image = image_provider(window)
         if image is None:
             continue
@@ -326,42 +440,108 @@ def xplayer1_detector_v1(
         play_pause_button = _play_pause_button_v1(image)
         if play_pause_button is None:
             continue
-        preview = image.convert("RGB")
-        original_size = preview.size
-        preview.thumbnail((256, 256))
-        from PIL import ImageDraw
-
-        draw = ImageDraw.Draw(preview)
-        layout = _xplayer1_layout_v1(image)
-        section_colors = {
-            "main": (0, 128, 255),
-            "header": (0, 255, 0),
-            "footer": (255, 0, 0),
-            "library": (255, 165, 0),
-            "now_playing": (255, 255, 0),
-            "search": (255, 0, 255),
-        }
-        for name, color in section_colors.items():
-            if name not in layout:
-                continue
-            box = _feedback_section_box(layout[name], original_size, preview.size)
-            if box is None:
-                continue
-            draw.rectangle(box, outline=color, width=1)
-        output = io.BytesIO()
-        preview.save(output, format="PNG")
-        matched = dict(window)
-        matched.update(
-            (f"{name}_box", layout[name])
-            for name in XPLAYER1_SECTION_NAMES if name in layout
+        return _xplayer1_match(
+            window, image, play_pause_button, _xplayer1_layout_v1(image),
+            _playback_state_v1(image, play_pause_button), "base",
         )
-        matched["play_pause_box"] = play_pause_button
-        matched["playback_state"] = _playback_state_v1(image, play_pause_button)
-        matched["preview_data_url"] = (
-            "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
-        )
-        return matched
     return None
+
+
+def xplayer1_detector_v2(
+    windows: list[dict[str, int | str]], obfuscated_name: str,
+    image_provider: Callable[[dict[str, int | str]], object | None] = desktop_window_image,
+) -> dict[str, int | str] | None:
+    """Recognize the bright search overlay over dimmed player landmarks."""
+    from PIL import ImageEnhance
+
+    for window in _xplayer1_ordered_windows(windows, obfuscated_name):
+        image = image_provider(window)
+        if image is None:
+            continue
+        width, height = image.size
+        fields = [
+            (left, top, right + 1, bottom + 1)
+            for left, top, right, bottom, area in _color_components(
+                image,
+                lambda red, green, blue: (
+                    min(red, green, blue) > 220
+                    and max(red, green, blue) - min(red, green, blue) < 20
+                ),
+                (0.1, 0.04, 0.9, 0.35),
+            )
+            if (
+                width * 0.4 <= right - left + 1 <= width * 0.8
+                and height * 0.025 <= bottom - top + 1 <= height * 0.1
+                and abs((left + right) / 2 - width / 2) <= width * 0.05
+                and area >= (right - left + 1) * (bottom - top + 1) * 0.75
+            )
+        ]
+        if not fields:
+            continue
+        pixels = image.convert("RGB").load()
+        peak = max((
+            max(pixels[x, y])
+            for y in range(int(height * 0.92), int(height * 0.99))
+            for x in range(int(width * 0.43), int(width * 0.57))
+            if max(pixels[x, y]) - min(pixels[x, y]) < 10
+        ), default=0)
+        if not 25 <= peak <= 130:
+            continue
+        # Restore only the recognition image; previews retain the real dimming.
+        restored = ImageEnhance.Brightness(image).enhance(255 / peak)
+        blue_circle = _blue_circle_v1(restored)
+        if blue_circle is None or _home_button_v1(restored, blue_circle) is None:
+            continue
+        play_pause_button = _play_pause_button_v1(restored)
+        if play_pause_button is None:
+            continue
+        return _xplayer1_match(
+            window, image, play_pause_button, {"search": fields[0]},
+            _playback_state_v1(restored, play_pause_button), "search_overlay",
+        )
+    return None
+
+
+def _xplayer1_match(
+    window: dict[str, int | str], image: object,
+    play_pause_button: SectionBox, layout: dict[str, SectionBox],
+    playback_state: Literal["playing", "paused"],
+    state: XPlayer1State = "base",
+) -> dict[str, int | str]:
+    from PIL import ImageDraw
+
+    preview = image.convert("RGB")
+    original_size = preview.size
+    preview.thumbnail((256, 256))
+    draw = ImageDraw.Draw(preview)
+    section_colors = {
+        "main": (0, 128, 255),
+        "header": (0, 255, 0),
+        "footer": (255, 0, 0),
+        "library": (255, 165, 0),
+        "now_playing": (255, 255, 0),
+        "search": (255, 0, 255),
+    }
+    for name, color in section_colors.items():
+        if name not in layout:
+            continue
+        box = _feedback_section_box(layout[name], original_size, preview.size)
+        if box is not None:
+            draw.rectangle(box, outline=color, width=1)
+    output = io.BytesIO()
+    preview.save(output, format="PNG")
+    matched = dict(window)
+    matched.update(
+        (f"{name}_box", layout[name])
+        for name in XPLAYER1_SECTION_NAMES if name in layout
+    )
+    matched["play_pause_box"] = play_pause_button
+    matched["playback_state"] = playback_state
+    matched["xplayer1_state"] = state
+    matched["preview_data_url"] = (
+        "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    )
+    return matched
 
 
 def _near_black_runs(

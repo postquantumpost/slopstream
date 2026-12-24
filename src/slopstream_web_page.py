@@ -15,10 +15,11 @@ WEB_PAGE = """<!DOCTYPE html>
   body { display: flex; flex-direction: column; box-sizing: border-box; padding: 8px 12px; }
   #header { display: flex; align-items: center; gap: 6px; }
   #app_name { font-size: 2em; font-weight: bold; }
-  #activity_spinner { flex: none; width: 38px; height: 38px; color: var(--timeline); }
-  #activity_spinner[hidden] { display: none; }
-  #activity_spinner path { fill: none; stroke: currentColor; stroke-width: 2; }
-  #activity_spinner .spinner_rotation { transform-origin: 0 0; animation: spin 8s linear infinite; }
+  #activity_spinner, #xplayer_pointer { flex: none; width: 38px; height: 38px; color: var(--timeline); }
+  #activity_spinner[hidden], #xplayer_pointer[hidden] { display: none; }
+  #activity_spinner path, #xplayer_pointer path { fill: none; stroke: currentColor; stroke-width: 2; }
+  #activity_spinner .spinner_rotation, #xplayer_pointer .spinner_rotation {
+    transform-origin: 0 0; animation: spin 8s linear infinite; }
   @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
   #interface_controls { display: flex; flex: 0 1 auto; min-width: 0; align-items: center;
     justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
@@ -118,6 +119,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5" transform="rotate(120)"></path>
 <path d="M 0 0 L 14 0 M 8 -3.5 L 14 0 L 8 3.5" transform="rotate(240)"></path>
 </g></svg>
+<svg id="xplayer_pointer" viewBox="-20 -20 40 40" aria-label="Moving external-player input" hidden>
+<g class="spinner_rotation"><path d="M -9 -13 L -9 11 L -3 6 L 2 14 L 6 12 L 1 4 L 10 4 Z"></path></g>
+</svg>
 <div id="interface_controls"><a id="web_url" target="_blank" rel="noopener"></a>
 <button id="copy_url" hidden></button></div></div>
 <div id="tab_bar"></div>
@@ -565,10 +569,12 @@ function selectTab(tab) {
 }
 
 function updateActivitySpinner() {
-  const active = latest && (selectedTab === "player"
+  const pointerActive = !!(latest && latest.xplayer_input_active);
+  const active = pointerActive || latest && (selectedTab === "player"
     ? latest.playlist_duration_calculating
     : busySearchTabs.has(selectedTab));
   byId("activity_spinner").toggleAttribute("hidden", !active);
+  byId("xplayer_pointer").toggleAttribute("hidden", !pointerActive);
 }
 
 function setSearchBusy(tab, busy) {

@@ -139,6 +139,7 @@ def type_desktop_window(window: dict[str, int | str], text: str) -> None:
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     handle = int(window["handle"])
     previous_focus = user32.GetForegroundWindow()
+    pointer = _window_pointer(user32)
     user32.SetForegroundWindow(handle)
 
     class _KEYBDINPUT(ctypes.Structure):
@@ -179,6 +180,23 @@ def type_desktop_window(window: dict[str, int | str], text: str) -> None:
     finally:
         if previous_focus:
             user32.SetForegroundWindow(previous_focus)
+        if pointer is not None:
+            user32.SetCursorPos(pointer.x, pointer.y)
+
+
+def dismiss_desktop_window(window: dict[str, int | str]) -> None:
+    """Dismiss an external-player overlay without moving pointer or focus."""
+    width = int(window["width"])
+    height = int(window["height"])
+    click_desktop_window(window, round(width * 0.965), round(height * 0.5))
+
+
+def _window_pointer(user32: object) -> object | None:
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+    point = POINT()
+    return point if user32.GetCursorPos(ctypes.byref(point)) else None
 
 
 def neighbor_mac(address: str) -> str | None:

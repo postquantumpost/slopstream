@@ -31,6 +31,7 @@ desktop_windows = _platform.desktop_windows
 desktop_window_image = _platform.desktop_window_image
 click_desktop_window = _platform.click_desktop_window
 type_desktop_window = _platform.type_desktop_window
+dismiss_desktop_window = _platform.dismiss_desktop_window
 lock_file = _platform.lock_file
 unlock_file = _platform.unlock_file
 suspend_process = _platform.suspend_process
