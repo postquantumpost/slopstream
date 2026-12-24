@@ -295,6 +295,7 @@ let playlistFilesKey = null;
 let playlistFileSelected = null;
 let playlistSearches = null;
 let playlistEdit = null;
+let xplayerSearchClearRevision = 0;
 let timelineAnchorMilliseconds = 0;
 let timelineFrame = null;
 let timelineDrag = null;
@@ -1314,6 +1315,10 @@ function renderXPlayers(s) {
       || (button.dataset.action === "xplayer_pause" && s.xplayer_playback_state !== "playing");
   }
   byId("xplayer_search_text").disabled = !s.xplayer_search_available || !!closedMessage;
+  if (s.xplayer_search_clear_revision !== xplayerSearchClearRevision) {
+    xplayerSearchClearRevision = s.xplayer_search_clear_revision;
+    byId("xplayer_search_text").value = "";
+  }
   byId("xplayer_preview").src = s.xplayer_preview_data_url;
   byId("xplayer_preview").hidden = !s.xplayer_preview_data_url;
 }

@@ -1492,6 +1492,7 @@ class ControlCenter:
             xplayer_search_available=self._xplayer_status.search_available,
             xplayer1_state=self._xplayer_status.xplayer1_state,
             xplayer_input_active=self._xplayer_status.input_active,
+            xplayer_search_clear_revision=self._xplayer_status.search_clear_revision,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

@@ -11,8 +11,11 @@ from __future__ import annotations
 import dataclasses
 import codecs
 import base64
+import csv
 import io
 import queue
+import shutil
+import subprocess
 import threading
 import time
 from typing import Callable, Literal
@@ -29,10 +32,17 @@ from utils_os import (
 xplayer1_name = "fcbgvsl"
 xplayer2_name = "iyp"
 feedback_update_seconds = 1.0
+search_overlay_wait_seconds = 4.0
+search_result_wait_seconds = 2.0
+navigation_wait_seconds = 0.75
+navigation_click_limit = 20
 
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
-XPlayer1State = Literal["unknown", "base", "search_overlay"]
+XPlayer1State = Literal[
+    "unknown", "base", "search_overlay", "album", "single", "compilation",
+]
+XPlayer1PanelState = Literal["album", "single", "compilation"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -47,12 +57,14 @@ class XPlayerStatus:
     search_available: bool = False
     xplayer1_state: XPlayer1State = "unknown"
     input_active: bool = False
+    search_clear_revision: int = 0
 
 
 XPlayerListener = Callable[[XPlayerStatus], None]
 SectionBox = tuple[int, int, int, int]
 XPLAYER1_SECTION_NAMES = (
     "header", "footer", "library", "main", "now_playing", "search",
+    "album", "single", "compilation",
 )
 
 
@@ -73,6 +85,81 @@ def _feedback_section_box(
     if scaled[2] <= scaled[0] or scaled[3] <= scaled[1]:
         return None
     return scaled
+
+
+def _ocr_text_boxes(
+    image: object, bounds: SectionBox | None = None,
+) -> list[tuple[str, SectionBox, float]]:
+    executable = shutil.which("tesseract")
+    if executable is None:
+        raise RuntimeError("tesseract is required to read external-player search results")
+    rgb = image.convert("RGB")
+    crop_left, crop_top, crop_right, crop_bottom = bounds or (0, 0, *rgb.size)
+    crop = rgb.crop((crop_left, crop_top, crop_right, crop_bottom))
+    scale = max(1, round(1200 / max(1, crop.width)))
+    if scale > 1:
+        crop = crop.resize((crop.width * scale, crop.height * scale))
+    output = io.BytesIO()
+    crop.save(output, format="PNG")
+    result = subprocess.run(
+        [executable, "stdin", "stdout", "--psm", "11", "tsv"],
+        input=output.getvalue(), capture_output=True, check=False, timeout=10,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            result.stderr.decode("utf-8", errors="replace").strip()
+            or f"tesseract failed ({result.returncode})",
+        )
+    words = []
+    for row in csv.DictReader(io.StringIO(result.stdout.decode("utf-8")), delimiter="\t"):
+        text = row.get("text", "").strip()
+        if not text or row.get("level") != "5":
+            continue
+        try:
+            left = round(int(row["left"]) / scale) + crop_left
+            top = round(int(row["top"]) / scale) + crop_top
+            right = left + round(int(row["width"]) / scale)
+            bottom = top + round(int(row["height"]) / scale)
+            confidence = float(row["conf"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if right > left and bottom > top:
+            words.append((text, (left, top, right, bottom), confidence))
+    return words
+
+
+def _xplayer1_panel_marker(
+    image: object,
+) -> tuple[XPlayer1PanelState | None, SectionBox | None]:
+    width, height = image.size
+    words = _ocr_text_boxes(
+        image,
+        (
+            round(width * 0.21), round(height * 0.13),
+            round(width * 0.42), round(height * 0.25),
+        ),
+    )
+    markers = {"album": "album", "single": "single", "compilation": "compilation"}
+    for text, box, confidence in sorted(words, key=lambda row: row[2], reverse=True):
+        if confidence < 50:
+            continue
+        state = markers.get(text.casefold())
+        if state in ("album", "single", "compilation"):
+            return state, box
+    return None, None
+
+
+def _xplayer1_back_button_bright(image: object) -> bool:
+    width, height = image.size
+    crop = image.convert("RGB").crop((
+        round(width * 0.083), round(height * 0.02),
+        round(width * 0.11), round(height * 0.045),
+    ))
+    pixels = (
+        crop.get_flattened_data() if hasattr(crop, "get_flattened_data")
+        else crop.getdata()
+    )
+    return sum(max(pixel) > 100 for pixel in pixels) >= 10
 
 
 class XPlayerController:
@@ -256,13 +343,56 @@ class XPlayerController:
             tracked = self._prepare_operation(selected, dismiss_with_activity=False)
             if tracked is None or not isinstance(tracked.get("search_box"), tuple):
                 return
+            tracked = self._pause_for_search(selected, tracked)
+            if tracked is None or not isinstance(tracked.get("search_box"), tuple):
+                return
             self._type_provider(tracked, text)
-            time.sleep(0.15)
-            self._refresh_selected_feedback(selected)
+            overlay = self._wait_for_search_overlay(selected)
+            if overlay is None:
+                self._dismiss_provider(tracked)
+                self._wait_for_base_state(selected)
+                return
+            track_box = self._search_overlay_track_box(overlay)
+            if track_box is None:
+                self._dismiss_provider(overlay)
+                self._wait_for_base_state(selected)
+                return
+            left, top, right, bottom = track_box
+            self._click_provider(
+                overlay, (left + right) // 2, (top + bottom) // 2,
+            )
+            self._wait_for_album_pane(selected)
         except Exception:
             log.exception("%s search input failed", selected)
         finally:
+            self._clear_search_line()
             self._set_input_active(False)
+
+    def _pause_for_search(
+        self, selected: XPlayerId, tracked: dict[str, int | str],
+    ) -> dict[str, int | str] | None:
+        if (
+            selected != "xplayer1"
+            or tracked.get("playback_state") != "playing"
+        ):
+            return tracked
+        feature = tracked.get("play_pause_box")
+        if not isinstance(feature, tuple) or len(feature) != 4:
+            return None
+        left, top, right, bottom = feature
+        self._click_provider(
+            tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
+        )
+        deadline = time.monotonic() + search_result_wait_seconds
+        while True:
+            time.sleep(navigation_wait_seconds)
+            match = self._refresh_selected_feedback(selected)
+            if match is None:
+                return None
+            if match.get("playback_state") == "paused":
+                return match
+            if time.monotonic() >= deadline:
+                return None
 
     def _detect(self) -> None:
         if self._detection_started:
@@ -332,13 +462,83 @@ class XPlayerController:
     @staticmethod
     def _match_xplayer1_state(match: dict[str, int | str] | None) -> XPlayer1State:
         state = match.get("xplayer1_state") if match is not None else "unknown"
-        return state if state in ("base", "search_overlay") else "unknown"
+        return state if state in (
+            "base", "search_overlay", "album", "single", "compilation",
+        ) else "unknown"
 
     def _set_input_active(self, active: bool) -> None:
         if self._status.input_active == active:
             return
         self._status = dataclasses.replace(self._status, input_active=active)
         self._listener(self._status)
+
+    def _clear_search_line(self) -> None:
+        self._status = dataclasses.replace(
+            self._status,
+            search_clear_revision=self._status.search_clear_revision + 1,
+        )
+        self._listener(self._status)
+
+    def _wait_for_search_overlay(
+        self, selected: XPlayerId,
+    ) -> dict[str, int | str] | None:
+        deadline = time.monotonic() + search_overlay_wait_seconds
+        while True:
+            match = self._refresh_selected_feedback(selected)
+            if self._match_xplayer1_state(match) == "search_overlay":
+                return match
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.1)
+
+    def _search_overlay_track_box(
+        self, tracked: dict[str, int | str],
+    ) -> SectionBox | None:
+        image = self._image_provider(tracked)
+        if image is None:
+            return None
+        width, height = image.size
+        words = _ocr_text_boxes(
+            image,
+            (
+                round(width * 0.66), round(height * 0.18),
+                round(width * 0.79), round(height * 0.92),
+            ),
+        )
+        tracks = sorted(
+            (box for text, box, confidence in words
+             if text.casefold() == "track" and confidence >= 50),
+            key=lambda box: (box[1], box[0]),
+        )
+        return tracks[0] if tracks else None
+
+    def _wait_for_album_pane(
+        self, selected: XPlayerId,
+    ) -> dict[str, int | str] | None:
+        deadline = time.monotonic() + search_result_wait_seconds
+        while True:
+            match = self._refresh_selected_feedback(selected)
+            if (
+                match is not None
+                and self._match_xplayer1_state(match)
+                in ("album", "single", "compilation")
+            ):
+                return match
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.1)
+
+    def _wait_for_base_state(
+        self, selected: XPlayerId,
+    ) -> dict[str, int | str] | None:
+        deadline = time.monotonic() + search_result_wait_seconds
+        while True:
+            match = self._refresh_selected_feedback(selected)
+            if match is not None and self._match_xplayer1_state(match) == "base":
+                return match
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.1)
 
     def _refresh_selected_feedback(
         self, selected: XPlayerId, *, notify: bool = False,
@@ -374,17 +574,37 @@ class XPlayerController:
     ) -> dict[str, int | str] | None:
         try:
             match = self._refresh_selected_feedback(selected)
-            if selected != "xplayer1" or self._match_xplayer1_state(match) != "search_overlay":
+            state = self._match_xplayer1_state(match)
+            if selected != "xplayer1" or state == "base":
                 return match
             if dismiss_with_activity:
                 self._set_input_active(True)
-            self._dismiss_provider(match)
-            time.sleep(0.15)
-            base_match = self._refresh_selected_feedback(selected)
-            return (
-                base_match if self._match_xplayer1_state(base_match) == "base"
-                else None
-            )
+            if state == "search_overlay":
+                self._dismiss_provider(match)
+                time.sleep(navigation_wait_seconds)
+                match = self._refresh_selected_feedback(selected)
+                state = self._match_xplayer1_state(match)
+            for _attempt in range(navigation_click_limit):
+                if state == "base":
+                    return match
+                if match is None or state not in ("album", "single", "compilation"):
+                    return None
+                image = self._image_provider(match)
+                if image is None:
+                    return None
+                if not _xplayer1_back_button_bright(image):
+                    time.sleep(navigation_wait_seconds)
+                    match = self._refresh_selected_feedback(selected)
+                    state = self._match_xplayer1_state(match)
+                    return match if state == "base" else None
+                width, height = image.size
+                self._click_provider(
+                    match, round(width * 0.094), round(height * 0.032),
+                )
+                time.sleep(navigation_wait_seconds)
+                match = self._refresh_selected_feedback(selected)
+                state = self._match_xplayer1_state(match)
+            return match if state == "base" else None
         except Exception:
             log.exception("%s operation preparation failed", selected)
             return None
@@ -440,9 +660,14 @@ def xplayer1_detector_v1(
         play_pause_button = _play_pause_button_v1(image)
         if play_pause_button is None:
             continue
+        panel_state, _marker_box = _xplayer1_panel_marker(image)
+        state: XPlayer1State = panel_state or "base"
+        layout = _xplayer1_layout_v1(image)
+        if panel_state is not None and "main" in layout:
+            layout[panel_state] = layout["main"]
         return _xplayer1_match(
-            window, image, play_pause_button, _xplayer1_layout_v1(image),
-            _playback_state_v1(image, play_pause_button), "base",
+            window, image, play_pause_button, layout,
+            _playback_state_v1(image, play_pause_button), state,
         )
     return None
 
@@ -521,6 +746,9 @@ def _xplayer1_match(
         "library": (255, 165, 0),
         "now_playing": (255, 255, 0),
         "search": (255, 0, 255),
+        "album": (238, 130, 238),
+        "single": (238, 130, 238),
+        "compilation": (238, 130, 238),
     }
     for name, color in section_colors.items():
         if name not in layout:

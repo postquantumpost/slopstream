@@ -200,8 +200,11 @@ class PlayerStatus:
     xplayer_preview_data_url: str = ""
     xplayer_playback_state: Literal["unknown", "playing", "paused"] = "unknown"
     xplayer_search_available: bool = False
-    xplayer1_state: Literal["unknown", "base", "search_overlay"] = "unknown"
+    xplayer1_state: Literal[
+        "unknown", "base", "search_overlay", "album", "single", "compilation",
+    ] = "unknown"
     xplayer_input_active: bool = False
+    xplayer_search_clear_revision: int = 0
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -272,6 +275,7 @@ class PlayerStatus:
             "xplayer_search_available": self.xplayer_search_available,
             "xplayer1_state": self.xplayer1_state,
             "xplayer_input_active": self.xplayer_input_active,
+            "xplayer_search_clear_revision": self.xplayer_search_clear_revision,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

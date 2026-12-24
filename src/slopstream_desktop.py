@@ -596,6 +596,7 @@ class DesktopUI:
         self._xplayer_search_entry = tk.Entry(xplayer_search_line)
         self._xplayer_search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._xplayer_search_entry.bind("<Return>", self._xplayer_search)
+        self._xplayer_search_clear_revision = 0
         self._xplayer_preview_photo = None
         self._xplayer_preview_label = tk.Label(xplayer_page, anchor="nw")
         self._xplayer_preview_label.grid(row=5, column=0, sticky="nw")
@@ -1723,6 +1724,12 @@ class DesktopUI:
         self._xplayer_search_entry.configure(
             state=self._tk.NORMAL if status.xplayer_search_available else self._tk.DISABLED,
         )
+        if status.xplayer_search_clear_revision != self._xplayer_search_clear_revision:
+            self._xplayer_search_clear_revision = status.xplayer_search_clear_revision
+            original_state = str(self._xplayer_search_entry["state"])
+            self._xplayer_search_entry.configure(state=self._tk.NORMAL)
+            self._xplayer_search_entry.delete(0, self._tk.END)
+            self._xplayer_search_entry.configure(state=original_state)
         if view["web_url"] != self._web_url:
             self._web_url = view["web_url"]
             self._web_url_label.configure(text=self._web_url)

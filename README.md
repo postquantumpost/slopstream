@@ -27,6 +27,7 @@ time.
 - Python 3.10 or newer with tkinter (desktop interface)
 - `ffmpeg`, `ffplay`, and `ffprobe` (FFmpeg) on `PATH`
 - `wmctrl` and `xwd` on Linux for external-player window detection
+- `tesseract` on `PATH` for external-player search-result labels
 - Desktop system-volume control:
   - Linux: `pactl` and a PulseAudio-compatible server (PulseAudio or PipeWire)
   - Windows: `pycaw` (`pip install pycaw`), which talks to Core Audio
@@ -415,7 +416,16 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   and availability remains unknown until external-player checks are run.
   XPlayer 1 first uses its normal-window recognizer, then falls back to a
   search-overlay recognizer that checks the bright search field and dimmed
-  player controls. Its tracked state is `unknown`, `base`, or `search_overlay`.
+  player controls. Its tracked state is `unknown`, `base`, `search_overlay`,
+  `album`, `single`, or `compilation`. Album, single, and compilation panels
+  are outlined in violet in the feedback image. Operations on any panel use
+  the bright header back button until the normal base panel returns.
+  A submitted search waits for the overlay, OCRs the right-side result labels
+  from top to bottom, and selects the first result labeled `Track`. If XPlayer
+  1 is playing, Slopstream pauses it before typing. When the
+  resulting album, single, or compilation pane is verified by its matching
+  marker, the interface search line is cleared. If no track is listed,
+  Slopstream closes the overlay and clears the interface search line.
   Before an operation, Slopstream checks that state and dismisses the search
   overlay before running the requested operation in the base state. While an
   operation temporarily moves focus, the interface shows a rotating pointer
