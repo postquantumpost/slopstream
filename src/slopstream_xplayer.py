@@ -37,8 +37,6 @@ search_overlay_wait_seconds = 4.0
 search_result_wait_seconds = 2.0
 navigation_wait_seconds = 0.75
 navigation_click_limit = 20
-record_lead_silence_seconds = 1.0
-record_tail_silence_seconds = 1.0
 
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
@@ -460,8 +458,6 @@ class XPlayerController:
                     return
             self._record_start()
             recording_started = True
-            if not self._wait(record_lead_silence_seconds):
-                return
             feature = tracked.get("play_pause_box")
             if not isinstance(feature, tuple) or len(feature) != 4:
                 return
@@ -479,7 +475,6 @@ class XPlayerController:
             self._click_provider(
                 tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
             )
-            self._wait(record_tail_silence_seconds)
         except Exception:
             log.exception("xplayer1 track recording failed")
         finally:
@@ -487,9 +482,6 @@ class XPlayerController:
                 self._record_stop()
             self._recording_active = False
             self._set_input_active(False)
-
-    def _wait(self, seconds: float) -> bool:
-        return not self._shutdown.wait(seconds)
 
     def _wait_for_track_cycle(self) -> bool:
         observed_progress = False

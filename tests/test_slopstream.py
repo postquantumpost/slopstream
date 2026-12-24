@@ -1637,7 +1637,6 @@ class ControlChainTest(TempDirTestCase):
                 controller, "_refresh_selected_feedback", return_value=paused,
             ),
             mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
-            mock.patch.object(controller, "_wait", return_value=True),
             mock.patch.object(
                 slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=10,
             ),
@@ -1670,7 +1669,6 @@ class ControlChainTest(TempDirTestCase):
             mock.patch.object(controller, "_prepare_operation", return_value=paused),
             mock.patch.object(controller, "_pause_for_search", return_value=paused),
             mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
-            mock.patch.object(controller, "_wait", return_value=True),
             mock.patch.object(
                 slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=0,
             ),
