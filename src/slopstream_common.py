@@ -33,7 +33,9 @@ RECORD_ACTIONS = ("record", "pause_recording", "stop_recording")
 RECORD_COMPLETION_ACTIONS = ("done_recording",)
 XPLAYER_ACTIONS = ("select_xplayer1", "select_xplayer2")
 XPLAYER_SCAN_ACTION = "scan_xplayers"
-XPLAYER_CONTROL_ACTIONS = ("xplayer_play", "xplayer_pause", "xplayer_stop")
+XPLAYER_CONTROL_ACTIONS = (
+    "xplayer_play", "xplayer_pause", "xplayer_stop", "xplayer_record",
+)
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -91,6 +93,7 @@ BUTTON_LABELS = {
     "xplayer_play": "play",
     "xplayer_pause": "pause",
     "xplayer_stop": "stop",
+    "xplayer_record": "record",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",

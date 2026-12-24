@@ -420,6 +420,11 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   `album`, `single`, `compilation`, or `ep`. Album, single, compilation, and
   EP panels are outlined in violet in the feedback image. Operations on any panel use
   the bright header back button until the normal base panel returns.
+  The recognized state appears below the feedback image. The record button
+  after stop pauses the track, restarts it with Previous, selects monitor
+  recording when available, records one second of silence before playback,
+  waits for the elapsed time to cycle back to `0:00`, pauses playback, records
+  one second of trailing silence, and then stops recording.
   A submitted search waits for the overlay, OCRs the right-side result labels
   from top to bottom, and selects the first result labeled `Track`. If XPlayer
   1 is playing, Slopstream pauses it before typing. When the

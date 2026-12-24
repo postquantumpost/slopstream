@@ -600,6 +600,8 @@ class DesktopUI:
         self._xplayer_preview_photo = None
         self._xplayer_preview_label = tk.Label(xplayer_page, anchor="nw")
         self._xplayer_preview_label.grid(row=5, column=0, sticky="nw")
+        self._xplayer_window_state_label = tk.Label(xplayer_page, anchor="w")
+        self._xplayer_window_state_label.grid(row=6, column=0, sticky="nw", pady=(6, 0))
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -1693,6 +1695,10 @@ class DesktopUI:
             enabled = xplayer_ready and action != "xplayer_stop" and (
                 action == "xplayer_play" and status.xplayer_playback_state == "paused"
                 or action == "xplayer_pause" and status.xplayer_playback_state == "playing"
+                or action == "xplayer_record"
+                and status.xplayer_selected == "xplayer1"
+                and status.record_state == "stopped"
+                and not status.xplayer_input_active
             )
             button.configure(
                 state=self._tk.NORMAL if enabled else self._tk.DISABLED,
@@ -1710,6 +1716,11 @@ class DesktopUI:
                     master=self._root,
                 )
             self._xplayer_preview_label.configure(image=self._xplayer_preview_photo or "")
+        state = (
+            status.xplayer1_state if status.xplayer_selected == "xplayer1"
+            else "unknown"
+        )
+        self._xplayer_window_state_label.configure(text=f"state: {state}")
         for action, button in self._buttons.items():
             active = action == view["active_control"] or view["toggles"].get(action, False)
             enabled = not (

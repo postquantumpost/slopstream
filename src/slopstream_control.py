@@ -119,6 +119,12 @@ class ControlCenter:
         self._player = player_factory(self._player_status_changed)
         self._recorder = recorder_factory(self._recorder_status_changed)
         self._xplayer = xplayer_factory(self._xplayer_status_changed)
+        configure_recording = getattr(self._xplayer, "set_record_callbacks", None)
+        if configure_recording is not None:
+            configure_recording(
+                self._start_xplayer_recording,
+                self._stop_xplayer_recording,
+            )
         self._thread = threading.Thread(target=self._run, name="ControlCenter")
 
     # lifecycle
@@ -320,6 +326,12 @@ class ControlCenter:
     def search_xplayer(self, text: str) -> None:
         self._xplayer.search(text)
 
+    def _start_xplayer_recording(self) -> None:
+        self._commands.put(("xplayer_record_start",))
+
+    def _stop_xplayer_recording(self) -> None:
+        self._commands.put(("xplayer_record_stop",))
+
     def scan_xplayers(self) -> None:
         self._xplayer.scan()
 
@@ -336,7 +348,10 @@ class ControlCenter:
         elif action == XPLAYER_SCAN_ACTION:
             self.scan_xplayers()
         elif action in XPLAYER_CONTROL_ACTIONS:
-            self._xplayer.control(action.removeprefix("xplayer_"))
+            if action == "xplayer_record":
+                self._xplayer.record_track()
+            else:
+                self._xplayer.control(action.removeprefix("xplayer_"))
         elif action not in (
             *CONTROL_ACTIONS, *NAVIGATION_ACTIONS, *PLAYLIST_SLOT_ADD_ACTIONS, *PLAYLIST_SLOT_APPEND_ACTIONS,
             *PLAYLIST_SLOT_CLEAR_ACTIONS, *PLAYLIST_SLOT_SWAP_ACTIONS,
@@ -433,6 +448,13 @@ class ControlCenter:
             elif kind == "xplayer_action":
                 if not self._exiting:
                     self._xplayer.select(command[1])
+            elif kind == "xplayer_record_start" and not self._exiting:
+                self._record_source = "monitor"
+                self._recorder.select_source("monitor")
+                self._recorder.record("monitor")
+                self._restamp_status()
+            elif kind == "xplayer_record_stop" and not self._exiting:
+                self._recorder.stop()
             elif kind == "record_action":
                 if not self._exiting:
                     action = command[1]

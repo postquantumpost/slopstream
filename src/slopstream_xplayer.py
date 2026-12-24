@@ -14,6 +14,7 @@ import base64
 import csv
 import io
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -36,6 +37,8 @@ search_overlay_wait_seconds = 4.0
 search_result_wait_seconds = 2.0
 navigation_wait_seconds = 0.75
 navigation_click_limit = 20
+record_lead_silence_seconds = 1.0
+record_tail_silence_seconds = 1.0
 
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
@@ -176,6 +179,32 @@ def _xplayer1_back_button_bright(image: object) -> bool:
     return sum(max(pixel) > 100 for pixel in pixels) >= 10
 
 
+def _xplayer1_elapsed_seconds(image: object) -> int | None:
+    executable = shutil.which("tesseract")
+    if executable is None:
+        return None
+    width, height = image.size
+    crop = image.convert("RGB").crop((
+        round(width * 0.295), round(height * 0.955),
+        round(width * 0.39), round(height * 0.997),
+    ))
+    crop = crop.resize((crop.width * 6, crop.height * 6))
+    output = io.BytesIO()
+    crop.save(output, format="PNG")
+    result = subprocess.run(
+        [executable, "stdin", "stdout", "--psm", "7"],
+        input=output.getvalue(), capture_output=True, check=False, timeout=10,
+    )
+    if result.returncode:
+        return None
+    text = result.stdout.decode("utf-8", errors="replace")
+    match = re.search(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)", text)
+    if match is None:
+        return None
+    seconds = int(match.group(2))
+    return int(match.group(1)) * 60 + seconds if seconds < 60 else None
+
+
 class XPlayerController:
     """Serialize external-player operations on their own worker thread."""
 
@@ -199,13 +228,24 @@ class XPlayerController:
         self._dismiss_provider = dismiss_provider
         self._detection_started = False
         self._tracked_windows: dict[XPlayerId, dict[str, int | str]] = {}
+        self._record_start: Callable[[], None] | None = None
+        self._record_stop: Callable[[], None] | None = None
+        self._shutdown = threading.Event()
+        self._recording_active = False
 
     def start(self) -> None:
         self._thread.start()
 
     def shutdown(self) -> None:
+        self._shutdown.set()
         self._commands.put(None)
         self._thread.join()
+
+    def set_record_callbacks(
+        self, start: Callable[[], None], stop: Callable[[], None],
+    ) -> None:
+        self._record_start = start
+        self._record_stop = stop
 
     def select(self, player: XPlayerId) -> None:
         self._commands.put(("select", player))
@@ -218,6 +258,9 @@ class XPlayerController:
 
     def control(self, action: Literal["play", "pause", "stop"]) -> None:
         self._commands.put(("control", action))
+
+    def record_track(self) -> None:
+        self._commands.put(("record_track",))
 
     def search(self, text: str) -> None:
         self._commands.put(("search", text.replace("\r", "").replace("\n", "")))
@@ -246,6 +289,8 @@ class XPlayerController:
                 self._scan()
             elif command[0] == "control":
                 self._control(command[1])
+            elif command[0] == "record_track":
+                self._record_track()
             elif command[0] == "search":
                 self._search(command[1])
 
@@ -381,6 +426,85 @@ class XPlayerController:
         finally:
             self._clear_search_line()
             self._set_input_active(False)
+
+    def _record_track(self) -> None:
+        if (
+            self._status.selected != "xplayer1"
+            or self._record_start is None
+            or self._record_stop is None
+            or self._recording_active
+        ):
+            return
+        self._recording_active = True
+        self._set_input_active(True)
+        recording_started = False
+        try:
+            tracked = self._prepare_operation("xplayer1", dismiss_with_activity=False)
+            if tracked is None:
+                return
+            tracked = self._pause_for_search("xplayer1", tracked)
+            if tracked is None:
+                return
+            width, height = int(tracked["width"]), int(tracked["height"])
+            self._click_provider(
+                tracked, round(width * 0.458), round(height * 0.944),
+            )
+            time.sleep(navigation_wait_seconds)
+            tracked = self._refresh_selected_feedback("xplayer1")
+            if tracked is None:
+                return
+            self._record_start()
+            recording_started = True
+            if not self._wait(record_lead_silence_seconds):
+                return
+            feature = tracked.get("play_pause_box")
+            if not isinstance(feature, tuple) or len(feature) != 4:
+                return
+            left, top, right, bottom = feature
+            self._click_provider(
+                tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
+            )
+            if not self._wait_for_track_cycle():
+                return
+            feature = self._tracked_windows.get("xplayer1", {}).get("play_pause_box")
+            if not isinstance(feature, tuple) or len(feature) != 4:
+                return
+            left, top, right, bottom = feature
+            tracked = self._tracked_windows["xplayer1"]
+            self._click_provider(
+                tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
+            )
+            self._wait(record_tail_silence_seconds)
+        except Exception:
+            log.exception("xplayer1 track recording failed")
+        finally:
+            if recording_started:
+                self._record_stop()
+            self._recording_active = False
+            self._set_input_active(False)
+
+    def _wait(self, seconds: float) -> bool:
+        return not self._shutdown.wait(seconds)
+
+    def _wait_for_track_cycle(self) -> bool:
+        observed_progress = False
+        while not self._shutdown.is_set():
+            match = self._refresh_selected_feedback("xplayer1")
+            if match is None:
+                return False
+            image = self._image_provider(match)
+            if image is None:
+                return False
+            elapsed = _xplayer1_elapsed_seconds(image)
+            if elapsed is None:
+                time.sleep(0.25)
+                continue
+            if elapsed > 0:
+                observed_progress = True
+            elif observed_progress:
+                return True
+            time.sleep(0.25)
+        return False
 
     def _pause_for_search(
         self, selected: XPlayerId, tracked: dict[str, int | str],

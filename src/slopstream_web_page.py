@@ -256,6 +256,7 @@ WEB_PAGE = """<!DOCTYPE html>
 <label class="xplayer_search" for="xplayer_search_text">search
 <input id="xplayer_search_text" type="text" disabled></label>
 <img id="xplayer_preview" alt="Selected external player capture" hidden>
+<div id="xplayer_window_state" class="tab_message"></div>
 </div>
 </div>
 <div id="bottom_line"><div id="version_text"></div><div id="app_status_text"></div></div>
@@ -1312,8 +1313,14 @@ function renderXPlayers(s) {
     button.classList.toggle("active", active);
     button.disabled = !available || button.dataset.action === "xplayer_stop"
       || (button.dataset.action === "xplayer_play" && s.xplayer_playback_state !== "paused")
-      || (button.dataset.action === "xplayer_pause" && s.xplayer_playback_state !== "playing");
+      || (button.dataset.action === "xplayer_pause" && s.xplayer_playback_state !== "playing")
+      || (button.dataset.action === "xplayer_record" && (
+        s.xplayer_selected !== "xplayer1" || s.record_state !== "stopped"
+        || s.xplayer_input_active
+      ));
   }
+  byId("xplayer_window_state").textContent =
+    "state: " + (s.xplayer_selected === "xplayer1" ? s.xplayer1_state : "unknown");
   byId("xplayer_search_text").disabled = !s.xplayer_search_available || !!closedMessage;
   if (s.xplayer_search_clear_revision !== xplayerSearchClearRevision) {
     xplayerSearchClearRevision = s.xplayer_search_clear_revision;

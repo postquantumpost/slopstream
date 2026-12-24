@@ -1607,6 +1607,78 @@ class ControlChainTest(TempDirTestCase):
         self.assertEqual(operations, [("click", 50, 70), ("type", "pause first")])
         self.assertEqual(controller._status.search_clear_revision, 1)
 
+    def test_xplayer1_record_track_coordinates_transport_and_recorder(self):
+        playing = {
+            "handle": 11, "width": 1140, "height": 1002,
+            "xplayer1_state": "base", "search_box": (366, 26, 830, 54),
+            "play_pause_box": (554, 930, 585, 961),
+            "playback_state": "playing", "preview_data_url": "playing",
+        }
+        paused = {**playing, "playback_state": "paused"}
+        clicks = []
+        recording = []
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None,
+            click_provider=lambda _window, x, y: clicks.append((x, y)),
+        )
+        controller.set_record_callbacks(
+            lambda: recording.append("start"),
+            lambda: recording.append("stop"),
+        )
+        controller._tracked_windows["xplayer1"] = paused
+        controller._status = dataclasses.replace(
+            controller._status, selected="xplayer1", playback_state="playing",
+        )
+        with (
+            mock.patch.object(controller, "_prepare_operation", return_value=playing),
+            mock.patch.object(controller, "_pause_for_search", return_value=paused),
+            mock.patch.object(
+                controller, "_refresh_selected_feedback", return_value=paused,
+            ),
+            mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
+            mock.patch.object(controller, "_wait", return_value=True),
+        ):
+            controller._record_track()
+        self.assertEqual(clicks, [(522, 946), (569, 945), (569, 945)])
+        self.assertEqual(recording, ["start", "stop"])
+        self.assertFalse(controller._recording_active)
+        self.assertFalse(controller._status.input_active)
+
+    def test_xplayer1_record_elapsed_time_requires_observed_progress(self):
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None,
+            image_provider=lambda _window: object(),
+        )
+        controller._tracked_windows["xplayer1"] = {"handle": 11}
+        with (
+            mock.patch.object(
+                slopstream_xplayer, "xplayer1_detector",
+                side_effect=[
+                    {"handle": 11}, {"handle": 11}, {"handle": 11},
+                ],
+            ),
+            mock.patch.object(
+                slopstream_xplayer, "_xplayer1_elapsed_seconds",
+                side_effect=[0, 1, 0],
+            ),
+            mock.patch.object(slopstream_xplayer.time, "sleep"),
+        ):
+            self.assertTrue(controller._wait_for_track_cycle())
+
+    def test_xplayer1_elapsed_time_ocr(self):
+        from PIL import Image, ImageDraw, ImageFont
+
+        image = Image.new("RGB", (1140, 1002), "black")
+        ImageDraw.Draw(image).text(
+            (350, 975), "0:10",
+            fill="white", font=ImageFont.load_default(size=18),
+        )
+        completed = subprocess.CompletedProcess(
+            ["tesseract"], 0, stdout=b"0:10", stderr=b"",
+        )
+        with mock.patch.object(slopstream_xplayer.subprocess, "run", return_value=completed):
+            self.assertEqual(slopstream_xplayer._xplayer1_elapsed_seconds(image), 10)
+
     def test_xplayer1_search_chooses_topmost_track_label(self):
         from PIL import Image
 
@@ -3930,6 +4002,7 @@ class WebUITest(TempDirTestCase):
         with self.urlopen(self.base_url + "/api/status", timeout=WAIT_SECONDS) as response:
             status = json.load(response)
         self.assertIn('id="page_xplayer" data-tab="xplayer"', page)
+        self.assertIn('id="xplayer_window_state"', page)
         self.assertEqual(status["tabs"][-3:], ["auth", "record", "xplayer"])
         self.assertEqual(status["record_source"], "input")
         self.assertEqual(status["record_source_controls"], ["select_record_input", "select_record_monitor"])
@@ -3937,6 +4010,10 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(status["record_state"], "stopped")
         self.assertEqual(status["record_completion_controls"], ["done_recording"])
         self.assertEqual(status["xplayer_controls"], ["select_xplayer1", "select_xplayer2"])
+        self.assertEqual(
+            status["xplayer_control_actions"],
+            ["xplayer_play", "xplayer_pause", "xplayer_stop", "xplayer_record"],
+        )
         self.assertIsNone(status["xplayer_selected"])
         self.assertEqual(status["xplayer1_availability"], "availability unknown")
         self.assertEqual(status["xplayer2_availability"], "availability unknown")
@@ -4892,6 +4969,11 @@ class DesktopQuitTest(TempDirTestCase):
             )
             self.assertEqual(desktop._xplayer_scan_button.cget("text"), "scan")
             self.assertEqual(str(desktop._xplayer_search_entry["state"]), "disabled")
+            self.assertEqual(desktop._xplayer_window_state_label.cget("text"), "state: unknown")
+            self.assertEqual(
+                list(desktop._xplayer_control_buttons),
+                ["xplayer_play", "xplayer_pause", "xplayer_stop", "xplayer_record"],
+            )
             desktop._show_images()
             with mock.patch.object(
                 desktop._control,
@@ -4908,6 +4990,10 @@ class DesktopQuitTest(TempDirTestCase):
             self.assertIsNotNone(desktop._xplayer_preview_photo)
             desktop._select_tab("xplayer")
             desktop._root.update()
+            desktop._render(dataclasses.replace(
+                control.status(), xplayer_selected="xplayer1", xplayer1_state="album",
+            ))
+            self.assertEqual(desktop._xplayer_window_state_label.cget("text"), "state: album")
             page_height = desktop._tab_pages["xplayer"].winfo_height()
             first_y = desktop._xplayer_buttons["select_xplayer1"].winfo_rooty()
             second_y = desktop._xplayer_buttons["select_xplayer2"].winfo_rooty()
