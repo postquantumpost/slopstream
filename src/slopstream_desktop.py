@@ -608,8 +608,18 @@ class DesktopUI:
         ).pack(side=tk.LEFT, fill=tk.X, expand=True)
         xplayer_trim_line = tk.Frame(xplayer_page)
         xplayer_trim_line.grid(row=6, column=0, sticky="nw", pady=(0, 6))
-        for label in ("left trim 1", "left trim 2", "right trim 2", "right trim 1"):
-            tk.Button(xplayer_trim_line, text=label, state=tk.DISABLED).pack(side=tk.LEFT, padx=(0, 6))
+        self._xplayer_trim_buttons = {}
+        for action, label in (
+            ("xplayer_trim_play", "trim play"), ("xplayer_left_trim_1", "left trim 1"),
+            (None, "left trim 2"), (None, "right trim 2"), ("xplayer_right_trim_1", "right trim 1"),
+        ):
+            button = tk.Button(
+                xplayer_trim_line, text=label, state=tk.DISABLED,
+                command=(lambda a=action: self._control.perform(a)) if action else None,
+            )
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            if action:
+                self._xplayer_trim_buttons[action] = button
         xplayer_waveform_line = tk.Frame(xplayer_page)
         xplayer_waveform_line.grid(row=7, column=0, sticky="nw", pady=(0, 6))
         self._xplayer_waveform_canvases = []
@@ -620,7 +630,7 @@ class DesktopUI:
             )
             canvas.pack(side=tk.LEFT, padx=(0, 6))
             self._xplayer_waveform_canvases.append(canvas)
-        self._xplayer_waveforms = ()
+        self._xplayer_waveform_render_key = None
         self._xplayer_preview_photo = None
         self._xplayer_preview_label = tk.Label(xplayer_page, anchor="nw")
         self._xplayer_preview_label.grid(row=8, column=0, sticky="nw")
@@ -1734,14 +1744,35 @@ class DesktopUI:
                 ],
             )
         self._xplayer_recorded_path.set(status.xplayer_recorded_path)
-        if status.xplayer_waveforms != self._xplayer_waveforms:
-            self._xplayer_waveforms = status.xplayer_waveforms
+        trim_ready = bool(status.xplayer_recorded_path and status.xplayer_waveforms and not status.xplayer_trim_busy)
+        self._xplayer_trim_buttons["xplayer_trim_play"].configure(
+            state=self._tk.NORMAL if trim_ready else self._tk.DISABLED,
+        )
+        for action, amount in (
+            ("xplayer_left_trim_1", status.xplayer_left_trim_seconds),
+            ("xplayer_right_trim_1", status.xplayer_right_trim_seconds),
+        ):
+            enabled = trim_ready and amount is not None and 0 < amount < status.xplayer_record_duration_seconds
+            self._xplayer_trim_buttons[action].configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
+        render_key = (
+            status.xplayer_waveforms, status.xplayer_left_trim_seconds, status.xplayer_right_trim_seconds,
+            status.xplayer_record_duration_seconds, status.xplayer_waveform_seconds,
+        )
+        if render_key != self._xplayer_waveform_render_key:
+            self._xplayer_waveform_render_key = render_key
             for index, canvas in enumerate(self._xplayer_waveform_canvases):
                 canvas.delete("all")
-                if index < len(self._xplayer_waveforms):
-                    for x, amplitude in enumerate(self._xplayer_waveforms[index]):
+                if index < len(status.xplayer_waveforms):
+                    for x, amplitude in enumerate(status.xplayer_waveforms[index]):
                         height = amplitude * 31
                         canvas.create_line(x, 32 - height, x, 32 + height, fill=COLORS["timeline"])
+                    amount = status.xplayer_left_trim_seconds if index == 0 else status.xplayer_right_trim_seconds
+                    if amount is not None and status.xplayer_waveform_seconds > 0:
+                        seconds = amount if index == 0 else (
+                            min(status.xplayer_record_duration_seconds, status.xplayer_waveform_seconds) - amount
+                        )
+                        x = max(0, min(127, round(seconds / status.xplayer_waveform_seconds * 128)))
+                        canvas.create_line(x, 0, x, 64, fill="#ff0000")
         if status.xplayer_preview_data_url != self._xplayer_preview_data:
             self._xplayer_preview_data = status.xplayer_preview_data_url
             self._xplayer_preview_photo = None

@@ -33,6 +33,7 @@ from slopstream_common import (
     RECORD_SOURCE_ACTIONS,
     TOGGLE_ACTIONS,
     XPLAYER_CONTROL_ACTIONS,
+    XPLAYER_TRIM_ACTIONS,
     XPLAYER_ACTIONS,
     DEFAULT_PORT,
     PlayerStatus,
@@ -771,6 +772,7 @@ class WebUI:
                     *RECORD_SOURCE_ACTIONS,
                     *RECORD_ACTIONS, *RECORD_COMPLETION_ACTIONS,
                     *XPLAYER_ACTIONS, *XPLAYER_CONTROL_ACTIONS,
+                    *XPLAYER_TRIM_ACTIONS,
                 ):
                     self._send_json(404, {"error": f"unknown action: {action}"})
                     return

@@ -36,6 +36,7 @@ XPLAYER_SCAN_ACTION = "scan_xplayers"
 XPLAYER_CONTROL_ACTIONS = (
     "xplayer_play", "xplayer_pause", "xplayer_stop", "xplayer_record",
 )
+XPLAYER_TRIM_ACTIONS = ("xplayer_trim_play", "xplayer_left_trim_1", "xplayer_right_trim_1")
 # Interface buttons on the title line, in display order from left to right.
 # "quit" closes only the interface it is clicked in; "quit_all" exits the application.
 INTERFACE_ACTIONS = ("quit", "quit_all")
@@ -94,6 +95,9 @@ BUTTON_LABELS = {
     "xplayer_pause": "pause",
     "xplayer_stop": "stop",
     "xplayer_record": "record",
+    "xplayer_trim_play": "trim play",
+    "xplayer_left_trim_1": "left trim 1",
+    "xplayer_right_trim_1": "right trim 1",
     "play_entry": "\u25b6 play",
     "play_playlist": "\u25b6 play",
     "remove_playlist": "\u2715 remove playlist",
@@ -211,6 +215,11 @@ class PlayerStatus:
     xplayer_search_clear_revision: int = 0
     xplayer_recorded_path: str = ""
     xplayer_waveforms: tuple[tuple[float, ...], ...] = ()
+    xplayer_waveform_seconds: float = 3.0
+    xplayer_record_duration_seconds: float = 0.0
+    xplayer_left_trim_seconds: float | None = None
+    xplayer_right_trim_seconds: float | None = None
+    xplayer_trim_busy: bool = False
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -284,6 +293,11 @@ class PlayerStatus:
             "xplayer_search_clear_revision": self.xplayer_search_clear_revision,
             "xplayer_recorded_path": self.xplayer_recorded_path,
             "xplayer_waveforms": self.xplayer_waveforms,
+            "xplayer_waveform_seconds": self.xplayer_waveform_seconds,
+            "xplayer_record_duration_seconds": self.xplayer_record_duration_seconds,
+            "xplayer_left_trim_seconds": self.xplayer_left_trim_seconds,
+            "xplayer_right_trim_seconds": self.xplayer_right_trim_seconds,
+            "xplayer_trim_busy": self.xplayer_trim_busy,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

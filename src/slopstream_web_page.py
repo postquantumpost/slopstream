@@ -260,8 +260,9 @@ WEB_PAGE = """<!DOCTYPE html>
 <label class="xplayer_search" for="xplayer_recorded_path">recorded
 <input id="xplayer_recorded_path" type="text" readonly></label>
 <div class="player_button_row">
-<button disabled>left trim 1</button><button disabled>left trim 2</button>
-<button disabled>right trim 2</button><button disabled>right trim 1</button>
+<button id="xplayer_trim_play" disabled>trim play</button>
+<button id="xplayer_left_trim_1" disabled>left trim 1</button><button disabled>left trim 2</button>
+<button disabled>right trim 2</button><button id="xplayer_right_trim_1" disabled>right trim 1</button>
 </div>
 <div class="xplayer_waveforms">
 <canvas id="xplayer_waveform_first" width="128" height="64" aria-label="First three seconds"></canvas>
@@ -1338,6 +1339,15 @@ function renderXPlayers(s) {
     "state: " + (s.xplayer_selected === "xplayer1" ? s.xplayer1_state : "unknown");
   byId("xplayer_search_text").disabled = !s.xplayer_search_available || !!closedMessage;
   byId("xplayer_recorded_path").value = s.xplayer_recorded_path;
+  const trimReady = !!(s.xplayer_recorded_path && s.xplayer_waveforms.length && !s.xplayer_trim_busy);
+  byId("xplayer_trim_play").disabled = !trimReady;
+  for (const [action, amount] of [
+    ["xplayer_left_trim_1", s.xplayer_left_trim_seconds],
+    ["xplayer_right_trim_1", s.xplayer_right_trim_seconds],
+  ]) {
+    byId(action).disabled = !trimReady || amount === null || amount <= 0
+      || amount >= s.xplayer_record_duration_seconds;
+  }
   for (const [index, id] of ["xplayer_waveform_first", "xplayer_waveform_last"].entries()) {
     const canvas = byId(id);
     const context = canvas.getContext("2d");
@@ -1347,6 +1357,14 @@ function renderXPlayers(s) {
       const height = amplitude * 31;
       context.fillRect(x, 32 - height, 1, Math.max(1, height * 2));
     }
+    const amount = index === 0 ? s.xplayer_left_trim_seconds : s.xplayer_right_trim_seconds;
+    if (s.xplayer_waveforms[index] && amount !== null && s.xplayer_waveform_seconds > 0) {
+      const seconds = index === 0 ? amount :
+        Math.min(s.xplayer_record_duration_seconds, s.xplayer_waveform_seconds) - amount;
+      const x = Math.max(0, Math.min(127, Math.round(seconds / s.xplayer_waveform_seconds * 128)));
+      context.fillStyle = "#ff0000";
+      context.fillRect(x, 0, 1, 64);
+    }
   }
   if (s.xplayer_search_clear_revision !== xplayerSearchClearRevision) {
     xplayerSearchClearRevision = s.xplayer_search_clear_revision;
@@ -1354,6 +1372,10 @@ function renderXPlayers(s) {
   }
   byId("xplayer_preview").src = s.xplayer_preview_data_url;
   byId("xplayer_preview").hidden = !s.xplayer_preview_data_url;
+}
+
+for (const action of ["xplayer_trim_play", "xplayer_left_trim_1", "xplayer_right_trim_1"]) {
+  byId(action).addEventListener("click", () => perform(action));
 }
 
 byId("xplayer_search_text").addEventListener("keydown", async (event) => {

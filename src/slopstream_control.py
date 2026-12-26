@@ -8,6 +8,7 @@ import os
 import queue
 import random
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -19,12 +20,15 @@ from slopstream_common import (
     CONTROL_ACTIONS, NAVIGATION_ACTIONS, PLAYLIST_SLOT_ADD_ACTIONS, PLAYLIST_SLOT_APPEND_ACTIONS,
     PLAYLIST_SLOT_CLEAR_ACTIONS, PLAYLIST_SLOT_SWAP_ACTIONS, RECORD_ACTIONS, RECORD_COMPLETION_ACTIONS,
     RECORD_SOURCE_ACTIONS,
-    TOGGLE_ACTIONS, XPLAYER_ACTIONS, XPLAYER_SCAN_ACTION, XPLAYER_CONTROL_ACTIONS,
+    TOGGLE_ACTIONS, XPLAYER_ACTIONS, XPLAYER_SCAN_ACTION, XPLAYER_CONTROL_ACTIONS, XPLAYER_TRIM_ACTIONS,
     STATE_PAUSED, STATE_PLAYING, STATE_STOPPED,
     PlayerStatus, StatusListener, log,
 )
 from slopstream_player import MediaPlayer
-from slopstream_recorder import AudioRecorder, RecorderListener, RecorderStatus, recording_waveforms
+from slopstream_recorder import (
+    AudioRecorder, RecorderListener, RecorderStatus, RecordingAnalysis, WAVEFORM_SECONDS,
+    analyze_recording, make_trim_preview, recording_identity, trim_recording,
+)
 from slopstream_xplayer import XPlayerController, XPlayerListener, XPlayerStatus
 
 if TYPE_CHECKING:
@@ -102,6 +106,8 @@ class ControlCenter:
         self._xplayer_status = XPlayerStatus()
         self._xplayer_recorded_path = ""
         self._xplayer_waveforms: tuple[tuple[float, ...], ...] = ()
+        self._xplayer_analysis: RecordingAnalysis | None = None
+        self._xplayer_trim_busy = False
         self._xplayer_record_error = ""
         self._xplayer_record_revision = 0
         self._xplayer_record_attempt_revision: int | None = None
@@ -111,6 +117,12 @@ class ControlCenter:
         self._waveform_jobs: queue.Queue = queue.Queue()
         self._waveform_thread = threading.Thread(target=self._make_recording_waveforms, daemon=True,
                                                  name="RecordingWaveforms")
+        self._trim_preview_dir = tempfile.TemporaryDirectory(prefix="slopstream-xplayer-")
+        self._trim_preview_paths: set[str] = set()
+        self._trim_preview_sources: dict[str, str] = {}
+        self._trim_preview_pending: set[str] = set()
+        self._trim_preview_sequence = 0
+        self._trim_play_generation = 0
         self._random_remaining: list[int] | None = None
         self._seek_remaining: list[int] | None = None
         self._repeat_current_allowed = True
@@ -160,6 +172,8 @@ class ControlCenter:
         self._recorder.shutdown()
         self._xplayer.shutdown()
         self._player.shutdown()
+        self._waveform_thread.join()
+        self._trim_preview_dir.cleanup()
 
     def request_exit(self, reason: str) -> None:
         """Stop the player and ask the application to exit."""
@@ -365,6 +379,8 @@ class ControlCenter:
             self._commands.put(("xplayer_action", action.removeprefix("select_")))
         elif action == XPLAYER_SCAN_ACTION:
             self.scan_xplayers()
+        elif action in XPLAYER_TRIM_ACTIONS:
+            self._commands.put(("xplayer_trim_action", action))
         elif action in XPLAYER_CONTROL_ACTIONS:
             if action == "xplayer_record":
                 self._commands.put(("xplayer_record_attempt",))
@@ -401,9 +417,14 @@ class ControlCenter:
             if command is None:
                 break
             kind = command[0]
+            if (kind in ("navigate", "seek_media", "seek_playlist", "play_playlist", "restore_state")
+                    or kind == "playlist_action" and command[1] == "play_entry"):
+                self._trim_play_generation += 1
             if kind == "player":
                 _, method, args = command
                 if not self._exiting:
+                    if method != "media_finished":
+                        self._trim_play_generation += 1
                     if method in ("open", "open_and_play"):
                         self._restore_entry_pending = None
                         self._playing_playlist = None
@@ -427,6 +448,10 @@ class ControlCenter:
                 status = command[1]
                 previous_media_id = self.status().media_id
                 self._set_status(status)
+                if status.media_path in self._trim_preview_pending:
+                    self._trim_preview_pending.discard(status.media_path)
+                    for preview_path in self._trim_preview_paths - self._trim_preview_pending - {status.media_path}:
+                        self._remove_trim_preview(preview_path)
                 if not self._restoring and status.media_id and status.media_id != previous_media_id:
                     self._save_state()
                 if status.playback_request_id == self._playlist_request_id and self._playing_entry:
@@ -436,7 +461,8 @@ class ControlCenter:
                 current = self._player.status()
                 if (status.state == STATE_STOPPED and status.message == "finished" and not self._exiting
                         and status.media_id == current.media_id and current.state == STATE_STOPPED
-                        and current.message == "finished" and self._repeat_current_allowed):
+                        and current.message == "finished" and self._repeat_current_allowed
+                        and current.media_path not in self._trim_preview_paths):
                     if self._loop_song and (not self._playing_entry or self._playlist_advance_enabled):
                         self._player.play()
                     elif (self._playing_entry and self._playlist_advance_enabled
@@ -468,7 +494,7 @@ class ControlCenter:
                                 and self._record_status.path == self._xplayer_record_owner_path
                                 and self._xplayer_record_owner_revision == self._xplayer_record_revision):
                             self._waveform_jobs.put((
-                                self._xplayer_record_revision,
+                                "analyze", self._xplayer_record_revision,
                                 str(Path(self._record_status.path).resolve()),
                             ))
                         self._xplayer_record_owner_revision = None
@@ -486,7 +512,9 @@ class ControlCenter:
                 self._xplayer_record_revision += 1
                 self._xplayer_recorded_path = ""
                 self._xplayer_waveforms = ()
+                self._xplayer_analysis = None
                 self._xplayer_record_error = ""
+                self._trim_play_generation += 1
                 self._restamp_status()
                 if kind == "xplayer_record_attempt" and not self._exiting:
                     self._xplayer_record_attempt_revision = self._xplayer_record_revision
@@ -506,13 +534,76 @@ class ControlCenter:
             elif kind == "xplayer_record_stop" and not self._exiting:
                 if self._xplayer_recorder_active:
                     self._recorder.stop()
-            elif kind == "xplayer_waveforms":
-                _, revision, path, waveforms, error = command
-                if revision == self._xplayer_record_revision:
-                    self._xplayer_recorded_path = path
-                    self._xplayer_waveforms = waveforms
-                    self._xplayer_record_error = f"Recording waveform unavailable: {error}" if error else ""
+            elif kind == "xplayer_trim_action" and not self._exiting:
+                action = command[1]
+                analysis = self._xplayer_analysis
+                path = self._xplayer_recorded_path
+                if analysis is not None and path and not self._xplayer_trim_busy:
+                    amount = (analysis.left_trim_seconds if action == "xplayer_left_trim_1"
+                              else analysis.right_trim_seconds)
+                    if action == "xplayer_trim_play":
+                        self._trim_preview_sequence += 1
+                        output = str(Path(self._trim_preview_dir.name) / f"preview-{self._trim_preview_sequence}.wav")
+                        self._trim_preview_paths.add(output)
+                        self._trim_preview_sources[output] = path
+                        self._trim_preview_pending.add(output)
+                        self._trim_play_generation += 1
+                        self._waveform_jobs.put((
+                            "preview", self._xplayer_record_revision, path, analysis,
+                            output, self._trim_play_generation,
+                        ))
+                    elif amount is not None and 0 < amount < analysis.duration_seconds:
+                        self._xplayer_record_revision += 1
+                        self._trim_play_generation += 1
+                        start = amount if action == "xplayer_left_trim_1" else 0.0
+                        end = (
+                            analysis.duration_seconds - amount
+                            if action == "xplayer_right_trim_1" else analysis.duration_seconds
+                        )
+                        self._waveform_jobs.put((
+                            "trim", self._xplayer_record_revision, path, analysis, start, end,
+                        ))
+                    else:
+                        self._xplayer_record_error = "No removable silence is available at that edge"
+                        self._restamp_status()
+                        continue
+                    self._xplayer_trim_busy = True
+                    self._xplayer_record_error = ""
                     self._restamp_status()
+                else:
+                    self._xplayer_record_error = (
+                        "A trim operation is already in progress" if self._xplayer_trim_busy
+                        else "No xplayer recording is ready for trimming"
+                    )
+                    self._restamp_status()
+            elif kind == "xplayer_audio_result":
+                _, operation, revision, path, analysis, error, modified, preview, generation = command
+                if operation != "analyze":
+                    self._xplayer_trim_busy = False
+                if revision == self._xplayer_record_revision:
+                    if operation == "preview":
+                        if error:
+                            self._xplayer_record_error = f"Trim playback unavailable: {error}"
+                        elif generation == self._trim_play_generation and not self._exiting:
+                            self._restore_entry_pending = None
+                            self._playing_playlist = None
+                            self._playing_entry = None
+                            self._random_remaining = None
+                            self._seek_remaining = None
+                            self._playlist_advance_enabled = False
+                            self._playlist_resume_pending = False
+                            self._playlist_playback_detached = False
+                            self._player.open_and_play(Path(preview))
+                    else:
+                        self._xplayer_recorded_path = path
+                        if not error or modified or operation == "analyze":
+                            self._xplayer_analysis = analysis
+                            self._xplayer_waveforms = analysis.waveforms if analysis is not None else ()
+                        self._xplayer_record_error = f"Recording {operation} failed: {error}" if error else ""
+                if preview and (error or revision != self._xplayer_record_revision
+                                or generation != self._trim_play_generation):
+                    self._remove_trim_preview(preview)
+                self._restamp_status()
             elif kind == "record_action":
                 if not self._exiting:
                     action = command[1]
@@ -632,6 +723,11 @@ class ControlCenter:
         from slopstream_state import AppState, SavedPlaylistEntry
 
         status = self._player.status()
+        if status.media_path in self._trim_preview_sources:
+            status = dataclasses.replace(
+                status, media_path=self._trim_preview_sources[status.media_path],
+                state=STATE_STOPPED, position_seconds=0.0, duration_seconds=None,
+            )
         visible, base_seconds, _ = self._playlist_timeline(status)
         position_seconds = status.current_position_seconds()
         entry = self._playing_entry
@@ -803,15 +899,42 @@ class ControlCenter:
             job = self._waveform_jobs.get()
             if job is None:
                 return
-            revision, path = job
+            operation, revision, path, *args = job
+            analysis = None
+            modified = False
+            preview = ""
+            generation = 0
             try:
-                waveforms = recording_waveforms(Path(path))
+                if operation == "analyze":
+                    analysis = analyze_recording(Path(path))
+                elif operation == "trim":
+                    previous, start, end = args
+                    analysis = trim_recording(Path(path), start, end, previous.file_identity)
+                    modified = True
+                elif operation == "preview":
+                    previous, preview, generation = args
+                    if recording_identity(Path(path)) != previous.file_identity:
+                        raise RuntimeError("recording changed since the trim displays were calculated")
+                    make_trim_preview(Path(path), Path(preview), previous.duration_seconds)
+                    if recording_identity(Path(path)) != previous.file_identity:
+                        raise RuntimeError("recording changed while preparing trim playback")
                 error = ""
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
-                log.warning("Recording waveform unavailable for %s: %s", path, exc)
-                waveforms = ()
+                log.warning("Recording %s failed for %s: %s", operation, path, exc)
                 error = str(exc)
-            self._commands.put(("xplayer_waveforms", revision, path, waveforms, error))
+            self._commands.put((
+                "xplayer_audio_result", operation, revision, path, analysis, error, modified, preview, generation,
+            ))
+
+    def _remove_trim_preview(self, path: str) -> None:
+        self._trim_preview_pending.discard(path)
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError as error:
+            log.warning("Could not remove trim preview %s: %s", path, error)
+        else:
+            self._trim_preview_paths.discard(path)
+            self._trim_preview_sources.pop(path, None)
 
     def _schedule_playlist_durations(self, files: tuple[str, ...]) -> None:
         if files == self._duration_files:
@@ -1592,6 +1715,11 @@ class ControlCenter:
             xplayer_search_clear_revision=self._xplayer_status.search_clear_revision,
             xplayer_recorded_path=self._xplayer_recorded_path,
             xplayer_waveforms=self._xplayer_waveforms,
+            xplayer_waveform_seconds=WAVEFORM_SECONDS,
+            xplayer_record_duration_seconds=(self._xplayer_analysis.duration_seconds if self._xplayer_analysis else 0.0),
+            xplayer_left_trim_seconds=(self._xplayer_analysis.left_trim_seconds if self._xplayer_analysis else None),
+            xplayer_right_trim_seconds=(self._xplayer_analysis.right_trim_seconds if self._xplayer_analysis else None),
+            xplayer_trim_busy=self._xplayer_trim_busy,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

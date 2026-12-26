@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import collections
 import dataclasses
+import json
 import math
+import os
 import queue
 import shutil
+import stat
 import struct
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 from typing import Callable, Literal
@@ -31,39 +36,182 @@ RecorderListener = Callable[[RecorderStatus], None]
 
 WAVEFORM_WIDTH = 128
 WAVEFORM_SECONDS = 3
-WAVEFORM_SAMPLE_RATE = 4096
+SILENCE_THRESHOLD = 32768 * 10 ** (-50 / 20)
+MINIMUM_SILENCE_SECONDS = 0.01
+
+
+@dataclasses.dataclass(frozen=True)
+class RecordingAnalysis:
+    waveforms: tuple[tuple[float, ...], tuple[float, ...]]
+    duration_seconds: float
+    left_trim_seconds: float | None
+    right_trim_seconds: float | None
+    file_identity: tuple[int, int, int, int]
+
+
+def recording_identity(path: Path) -> tuple[int, int, int, int]:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def analyze_recording(path: Path) -> RecordingAnalysis:
+    """Decode audio once, retaining only the displayed ends and their sample counts."""
+    identity = recording_identity(path)
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "stream=channels,sample_rate", "-of", "json", str(path)],
+        stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=10,
+        creationflags=NO_CONSOLE_WINDOW,
+    )
+    if probe.returncode:
+        raise RuntimeError(probe.stderr.decode("utf-8", errors="replace").strip()
+                           or f"could not probe recording: {path}")
+    try:
+        stream = json.loads(probe.stdout)["streams"][0]
+        channels = int(stream["channels"])
+        sample_rate = int(stream["sample_rate"])
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise ValueError(f"could not determine audio format: {path}") from error
+    if channels < 1 or sample_rate < 1:
+        raise ValueError(f"invalid audio format: {path}")
+    channels = min(channels, 2)
+    frame_bytes = 2 * channels
+    window_frames = sample_rate * WAVEFORM_SECONDS
+    window_bytes = window_frames * frame_bytes
+    first = bytearray()
+    tail: collections.deque[bytes] = collections.deque()
+    tail_bytes = 0
+    total_bytes = 0
+    timed_out = threading.Event()
+    with tempfile.TemporaryDirectory(prefix="slopstream-analysis-") as directory:
+        with open(Path(directory) / "ffmpeg-error", "w+b") as errors:
+            process = subprocess.Popen(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-map", "0:a:0",
+                 "-ac", str(channels), "-f", "s16le", "-"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+                creationflags=NO_CONSOLE_WINDOW,
+            )
+
+            def cancel_decode() -> None:
+                if process.poll() is None:
+                    timed_out.set()
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+
+            timer = threading.Timer(120, cancel_decode)
+            timer.daemon = True
+            timer.start()
+            try:
+                assert process.stdout is not None
+                with process.stdout:
+                    while chunk := process.stdout.read(65536):
+                        total_bytes += len(chunk)
+                        if len(first) < window_bytes:
+                            first.extend(chunk[:window_bytes - len(first)])
+                        tail.append(chunk)
+                        tail_bytes += len(chunk)
+                        while tail and tail_bytes - len(tail[0]) >= window_bytes:
+                            tail_bytes -= len(tail.popleft())
+                returncode = process.wait()
+            finally:
+                timer.cancel()
+                timer.join()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            if timed_out.is_set():
+                raise TimeoutError(f"audio decoding timed out: {path}")
+            if returncode:
+                errors.seek(0)
+                raise RuntimeError(errors.read().decode("utf-8", errors="replace").strip()
+                                   or f"could not decode recording: {path}")
+    if not total_bytes or total_bytes % frame_bytes:
+        raise ValueError(f"recording produced no valid audio samples: {path}")
+    if recording_identity(path) != identity:
+        raise RuntimeError("recording changed while analyzing audio")
+    last = b"".join(tail)[-window_bytes:]
+    windows = [
+        [max(abs(sample) for sample in frame) for frame in struct.iter_unpack("<" + "h" * channels, data)]
+        for data in (first, last)
+    ]
+    waveforms = []
+    for samples in windows:
+        waveforms.append(tuple(
+            max(samples[column * window_frames // WAVEFORM_WIDTH:
+                        (column + 1) * window_frames // WAVEFORM_WIDTH], default=0) / 32768
+            for column in range(WAVEFORM_WIDTH)
+        ))
+
+    def silence_seconds(samples: list[int]) -> float | None:
+        silent_frames = 0
+        for amplitude in samples:
+            if amplitude >= SILENCE_THRESHOLD:
+                break
+            silent_frames += 1
+        seconds = silent_frames / sample_rate
+        return seconds if seconds >= MINIMUM_SILENCE_SECONDS else None
+
+    return RecordingAnalysis(
+        (waveforms[0], waveforms[1]), total_bytes / (frame_bytes * sample_rate),
+        silence_seconds(windows[0]), silence_seconds(list(reversed(windows[1]))),
+        identity,
+    )
 
 
 def recording_waveforms(path: Path) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Return peak amplitudes for the first and last three seconds of a recording."""
-    from slopstream_backend import probe_duration_seconds
+    return analyze_recording(path).waveforms
 
-    duration_seconds = probe_duration_seconds(path)
-    if duration_seconds is None or not math.isfinite(duration_seconds) or duration_seconds <= 0:
-        raise ValueError(f"could not determine recording duration: {path}")
-    waveforms = []
-    for start_seconds in (0.0, max(0.0, duration_seconds - WAVEFORM_SECONDS)):
+
+def make_trim_preview(path: Path, output: Path, duration_seconds: float) -> None:
+    window_seconds = min(float(WAVEFORM_SECONDS), duration_seconds)
+    last_start_seconds = max(0.0, duration_seconds - window_seconds)
+    filters = (
+        f"[0:a]asplit=2[first][last];"
+        f"[first]atrim=start=0:duration={window_seconds},asetpts=PTS-STARTPTS[a];"
+        f"[last]atrim=start={last_start_seconds}:duration={window_seconds},asetpts=PTS-STARTPTS[b];"
+        "[a][b]concat=n=2:v=0:a=1[out]"
+    )
+    result = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+         "-filter_complex", filters, "-map", "[out]", "-c:a", "pcm_s16le", "-y", str(output)],
+        stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=120,
+        creationflags=NO_CONSOLE_WINDOW,
+    )
+    if result.returncode or not output.is_file() or output.stat().st_size <= 44:
+        raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip() or "trim preview failed")
+
+
+def trim_recording(
+    path: Path, start_seconds: float, end_seconds: float,
+    expected_identity: tuple[int, int, int, int] | None = None,
+) -> RecordingAnalysis:
+    if not (math.isfinite(start_seconds) and math.isfinite(end_seconds) and 0 <= start_seconds < end_seconds):
+        raise ValueError("invalid recording trim range")
+    original = path.stat()
+    if expected_identity is not None and recording_identity(path) != expected_identity:
+        raise RuntimeError("recording changed since the trim markers were calculated")
+    with tempfile.TemporaryDirectory(prefix=f".{path.stem}-trim-", suffix=".tmp", dir=path.parent) as directory:
+        output = Path(directory) / "trim.mp3"
         result = subprocess.run(
-            [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(start_seconds),
-                "-i", str(path), "-t", str(WAVEFORM_SECONDS), "-ac", "1",
-                "-ar", str(WAVEFORM_SAMPLE_RATE), "-f", "s16le", "-",
-            ],
-            stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=30,
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+             "-af", f"atrim=start={start_seconds}:end={end_seconds},asetpts=PTS-STARTPTS",
+             "-map_metadata", "0", "-codec:a", "libmp3lame", "-q:a", "0", "-y", str(output)],
+            stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=120,
             creationflags=NO_CONSOLE_WINDOW,
         )
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip()
-                               or f"could not decode recording: {path}")
-        if not result.stdout or len(result.stdout) % 2:
-            raise ValueError(f"recording produced no audio samples: {path}")
-        samples = struct.unpack(f"<{len(result.stdout) // 2}h", result.stdout)
-        samples_per_column = WAVEFORM_SAMPLE_RATE * WAVEFORM_SECONDS // WAVEFORM_WIDTH
-        waveforms.append(tuple(
-            max((abs(sample) for sample in samples[start:start + samples_per_column]), default=0) / 32768
-            for start in range(0, WAVEFORM_WIDTH * samples_per_column, samples_per_column)
-        ))
-    return waveforms[0], waveforms[1]
+        if result.returncode or not output.is_file() or output.stat().st_size == 0:
+            raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip() or "recording trim failed")
+        analysis = analyze_recording(output)
+        current = path.stat()
+        if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
+            original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns,
+        ):
+            raise RuntimeError("recording changed while trimming; original was not replaced")
+        os.chmod(output, stat.S_IMODE(original.st_mode))
+        output.replace(path)
+        return analysis
 
 
 class AudioRecorder:
