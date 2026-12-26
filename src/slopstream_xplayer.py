@@ -38,6 +38,7 @@ search_result_wait_seconds = 2.0
 navigation_wait_seconds = 0.75
 navigation_click_limit = 20
 record_cycle_poll_seconds = 0.1
+record_prepare_attempt_limit = 3
 
 XPlayerId = Literal["xplayer1", "xplayer2"]
 Availability = Literal["availability unknown", "unavailable", "available"]
@@ -384,14 +385,13 @@ class XPlayerController:
         selected = self._status.selected
         if selected is None or self._status.playback_state == "unknown" or action == "stop":
             return
-        requested_playback_state = self._status.playback_state
         tracked = self._prepare_operation(selected)
         try:
             if tracked is None:
                 return
-            if action == "play" and requested_playback_state != "paused":
+            if action == "play" and tracked.get("playback_state") != "paused":
                 return
-            if action == "pause" and requested_playback_state != "playing":
+            if action == "pause" and tracked.get("playback_state") != "playing":
                 return
             feature = tracked.get("play_pause_box")
             if not isinstance(feature, tuple) or len(feature) != 4:
@@ -456,42 +456,33 @@ class XPlayerController:
         self._recording_active = True
         self._set_input_active(True)
         recording_started = False
-        playback_started = False
         try:
             tracked = self._prepare_operation("xplayer1", dismiss_with_activity=False)
             if tracked is None:
                 return
-            tracked = self._pause_for_search("xplayer1", tracked)
+            tracked = self._rewind_for_recording(tracked)
             if tracked is None:
+                log.warning("xplayer1 recording could not prepare the track paused at the beginning")
                 return
-            image = self._image_provider(tracked)
-            if image is None:
-                return
-            elapsed = _xplayer1_elapsed_seconds(image)
-            if elapsed != 0:
-                width, height = int(tracked["width"]), int(tracked["height"])
-                self._click_provider(
-                    tracked, round(width * 0.458), round(height * 0.944),
-                )
-                time.sleep(navigation_wait_seconds)
-                tracked = self._refresh_selected_feedback("xplayer1")
-                if tracked is None:
-                    return
             self._record_start()
             recording_started = True
             feature = tracked.get("play_pause_box")
             if not isinstance(feature, tuple) or len(feature) != 4:
                 return
-            left, top, right, bottom = feature
-            self._click_provider(
-                tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
-            )
-            playback_started = True
+            image = self._image_provider(tracked)
+            if image is None:
+                log.warning("xplayer1 recording could not start playback: player image unavailable")
+                return
+            if _playback_state_v1(image, feature) == "paused":
+                left, top, right, bottom = feature
+                self._click_provider(
+                    tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
+                )
             self._wait_for_track_cycle()
         except Exception:
             log.exception("xplayer1 track recording failed")
         finally:
-            if playback_started:
+            if recording_started:
                 try:
                     tracked = self._refresh_selected_feedback("xplayer1")
                     if tracked is None or tracked.get("playback_state") not in ("playing", "paused"):
@@ -512,6 +503,39 @@ class XPlayerController:
                 self._record_stop()
             self._recording_active = False
             self._set_input_active(False)
+
+    def _rewind_for_recording(
+        self, tracked: dict[str, int | str],
+    ) -> dict[str, int | str] | None:
+        for attempt in range(record_prepare_attempt_limit + 1):
+            if self._shutdown.is_set():
+                return None
+            paused = self._pause_for_search("xplayer1", tracked)
+            if paused is None or paused.get("playback_state") != "paused":
+                return None
+            tracked = paused
+            image = self._image_provider(tracked)
+            if image is None:
+                return None
+            elapsed = _xplayer1_elapsed_seconds(image)
+            if elapsed == 0:
+                return tracked
+            if attempt == record_prepare_attempt_limit:
+                break
+            # Unreadable time must not turn a restart into a previous-song action.
+            if elapsed is not None:
+                width, height = int(tracked["width"]), int(tracked["height"])
+                self._click_provider(
+                    tracked, round(width * 0.458), round(height * 0.944),
+                )
+                time.sleep(navigation_wait_seconds)
+                refreshed = self._refresh_selected_feedback("xplayer1")
+                if refreshed is None:
+                    return None
+                tracked = refreshed
+            else:
+                time.sleep(navigation_wait_seconds)
+        return None
 
     def _wait_for_track_cycle(self) -> bool:
         observed_progress = False

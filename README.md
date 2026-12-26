@@ -423,9 +423,13 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   base panel returns.
   The recognized state appears below the feedback image. The record button
   after stop pauses the track, checks whether elapsed time is already `0:00`,
-  and restarts it with Previous only when needed, then selects monitor
-  recording when available, starts playback, waits for the elapsed time to
-  cycle back to `0:00`, ensures playback is paused, and then stops recording.
+  and restarts it with Previous only when needed. After Previous, playback and elapsed time are
+  checked again: if Previous starts playback, it is paused, and Previous is
+  repeated only if the track is still past the beginning. An unreadable elapsed
+  time is retried without pressing Previous; recording does not start unless
+  the track is confirmed paused at `0:00`. It then selects monitor recording
+  when available, starts playback if it is paused, waits for the elapsed time
+  to cycle back to `0:00`, ensures playback is paused, and then stops recording.
   Playback is also paused if the recording cycle is interrupted.
   During playback, elapsed time is OCR-read directly from the footer every
   100 ms plus the OCR execution time; zero is accepted only after a positive
