@@ -539,8 +539,12 @@ class ControlCenter:
                 analysis = self._xplayer_analysis
                 path = self._xplayer_recorded_path
                 if analysis is not None and path and not self._xplayer_trim_busy:
-                    amount = (analysis.left_trim_seconds if action == "xplayer_left_trim_1"
-                              else analysis.right_trim_seconds)
+                    amount = {
+                        "xplayer_left_trim_1": analysis.left_trim_seconds,
+                        "xplayer_left_trim_2": analysis.left_trim_2_seconds,
+                        "xplayer_right_trim_1": analysis.right_trim_seconds,
+                        "xplayer_right_trim_2": analysis.right_trim_2_seconds,
+                    }.get(action)
                     if action == "xplayer_trim_play":
                         self._trim_preview_sequence += 1
                         output = str(Path(self._trim_preview_dir.name) / f"preview-{self._trim_preview_sequence}.wav")
@@ -555,10 +559,10 @@ class ControlCenter:
                     elif amount is not None and 0 < amount < analysis.duration_seconds:
                         self._xplayer_record_revision += 1
                         self._trim_play_generation += 1
-                        start = amount if action == "xplayer_left_trim_1" else 0.0
+                        start = amount if action in ("xplayer_left_trim_1", "xplayer_left_trim_2") else 0.0
                         end = (
                             analysis.duration_seconds - amount
-                            if action == "xplayer_right_trim_1" else analysis.duration_seconds
+                            if action in ("xplayer_right_trim_1", "xplayer_right_trim_2") else analysis.duration_seconds
                         )
                         self._waveform_jobs.put((
                             "trim", self._xplayer_record_revision, path, analysis, start, end,
@@ -1719,6 +1723,8 @@ class ControlCenter:
             xplayer_record_duration_seconds=(self._xplayer_analysis.duration_seconds if self._xplayer_analysis else 0.0),
             xplayer_left_trim_seconds=(self._xplayer_analysis.left_trim_seconds if self._xplayer_analysis else None),
             xplayer_right_trim_seconds=(self._xplayer_analysis.right_trim_seconds if self._xplayer_analysis else None),
+            xplayer_left_trim_2_seconds=(self._xplayer_analysis.left_trim_2_seconds if self._xplayer_analysis else None),
+            xplayer_right_trim_2_seconds=(self._xplayer_analysis.right_trim_2_seconds if self._xplayer_analysis else None),
             xplayer_trim_busy=self._xplayer_trim_busy,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )

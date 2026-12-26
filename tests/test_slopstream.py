@@ -387,9 +387,9 @@ class AudioRecorderTest(TempDirTestCase):
         self.assertAlmostEqual(analysis.left_trim_seconds, 0.5, places=3)
         self.assertAlmostEqual(analysis.right_trim_seconds, 0.25, places=3)
         self.assertGreater(max(analysis.waveforms[0]), 0.3)
-        path = self.make_trim_audio("long-silence.wav", [(4, 0), (1, 10000), (4, 0)])
+        path = self.make_trim_audio("long-silence.wav", [(6, 0), (1, 10000), (6, 0)])
         analysis = slopstream_recorder.analyze_recording(path)
-        self.assertEqual((analysis.left_trim_seconds, analysis.right_trim_seconds), (3, 3))
+        self.assertEqual((analysis.left_trim_seconds, analysis.right_trim_seconds), (5, 5))
         path = self.make_trim_audio("all-silence.wav", [(1, 0)])
         analysis = slopstream_recorder.analyze_recording(path)
         self.assertEqual((analysis.duration_seconds, analysis.left_trim_seconds, analysis.right_trim_seconds),
@@ -397,14 +397,46 @@ class AudioRecorderTest(TempDirTestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
     def test_trim_analysis_requires_ten_ms_below_threshold(self):
-        path = self.make_trim_audio("threshold.wav", [(0.009, 0), (0.5, 10000), (0.02, 104)])
+        path = self.make_trim_audio("threshold.wav", [(0.009, 0), (0.5, 10000), (0.02, 328)])
         analysis = slopstream_recorder.analyze_recording(path)
         self.assertIsNone(analysis.left_trim_seconds)
         self.assertIsNone(analysis.right_trim_seconds)
-        path = self.make_trim_audio("quiet.wav", [(0.02, 100), (0.5, 10000), (0.02, 100)])
+        path = self.make_trim_audio("quiet.wav", [(0.02, 327), (0.5, 10000), (0.02, 327)])
         analysis = slopstream_recorder.analyze_recording(path)
         self.assertAlmostEqual(analysis.left_trim_seconds, 0.02, places=3)
         self.assertAlmostEqual(analysis.right_trim_seconds, 0.02, places=3)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_trim_analysis_finds_next_silence_strictly_longer_than_ten_ms(self):
+        path = self.make_trim_audio("second-silence.wav", [
+            (0.25, 0), (0.5, 10000), (0.009, 0), (0.5, 10000), (0.01, 0),
+            (0.5, 10000), (0.011, 0), (1.25, 10000), (0.2, 0),
+        ], channels=2)
+        analysis = slopstream_recorder.analyze_recording(path)
+        self.assertAlmostEqual(analysis.left_trim_seconds, 0.25, places=3)
+        self.assertAlmostEqual(analysis.right_trim_seconds, 0.2, places=3)
+        self.assertAlmostEqual(analysis.left_trim_2_seconds, 1.78, places=3)
+        self.assertAlmostEqual(analysis.right_trim_2_seconds, 1.461, places=3)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_trim_analysis_second_silence_is_limited_to_five_second_windows(self):
+        for name, segments, expected in (
+            ("no-edge-silence", [(0.5, 10000), (0.02, 0), (6, 10000), (0.03, 0), (0.5, 10000)],
+             (0.52, 0.53)),
+            ("outside-window", [(5.1, 10000), (0.02, 0), (5.1, 10000)], (None, None)),
+            ("all-silence", [(6, 0)], (None, None)),
+            ("silence-at-window-boundary", [(4.9, 10000), (0.5, 0), (6, 10000)], (5, None)),
+        ):
+            with self.subTest(name=name):
+                path = self.make_trim_audio(name + ".wav", segments)
+                analysis = slopstream_recorder.analyze_recording(path)
+                for actual, target in zip(
+                    (analysis.left_trim_2_seconds, analysis.right_trim_2_seconds), expected,
+                ):
+                    if target is None:
+                        self.assertIsNone(actual)
+                    else:
+                        self.assertAlmostEqual(actual, target, places=3)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
     def test_trim_preview_plays_both_overlapping_windows(self):
@@ -418,10 +450,10 @@ class AudioRecorderTest(TempDirTestCase):
         path = self.make_trim_audio("long-preview.wav", [(3, 5000), (2, 12000), (3, 20000)])
         slopstream_recorder.make_trim_preview(path, preview, 8)
         with wave.open(str(preview), "rb") as audio:
-            self.assertAlmostEqual(audio.getnframes() / audio.getframerate(), 6, places=3)
+            self.assertAlmostEqual(audio.getnframes() / audio.getframerate(), 10, places=3)
             samples = struct.unpack(f"<{audio.getnframes()}h", audio.readframes(audio.getnframes()))
-        self.assertEqual([samples[index * 8000] for index in range(6)],
-                         [5000, 5000, 5000, 20000, 20000, 20000])
+        self.assertEqual([samples[index * 8000] for index in range(10)],
+                         [5000, 5000, 5000, 12000, 12000, 12000, 12000, 20000, 20000, 20000])
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
     def test_trim_recording_replaces_mp3_only_after_success(self):
@@ -452,14 +484,14 @@ class AudioRecorderTest(TempDirTestCase):
         self.assertEqual(path.read_bytes(), saved + b"changed")
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
-    def test_recording_waveforms_show_first_and_last_three_seconds(self):
+    def test_recording_waveforms_show_first_and_last_five_seconds(self):
         path = self.tmp_dir / "waveform.wav"
         with wave.open(str(path), "wb") as audio:
             audio.setnchannels(1)
             audio.setsampwidth(2)
             audio.setframerate(4096)
-            audio.writeframes(struct.pack("<h", 4096) * (4096 * 3))
-            audio.writeframes(struct.pack("<h", 24576) * (4096 * 3))
+            audio.writeframes(struct.pack("<h", 4096) * (4096 * 5))
+            audio.writeframes(struct.pack("<h", 24576) * (4096 * 5))
         first, last = slopstream_recorder.recording_waveforms(path)
         self.assertEqual((len(first), len(last)), (128, 128))
         self.assertTrue(all(0.12 <= peak <= 0.13 for peak in first))
@@ -489,7 +521,7 @@ class AudioRecorderTest(TempDirTestCase):
             for amplitude in (4096, 24576):
                 samples = [
                     round(amplitude * math.sin(2 * math.pi * 440 * index / 44100))
-                    for index in range(44100 * 3)
+                    for index in range(44100 * 5)
                 ]
                 audio.writeframes(struct.pack(f"<{len(samples)}h", *samples))
         subprocess.run(
@@ -1043,6 +1075,55 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_xplayer_trim_2_removes_audio_and_recalculates_both_edges_in_place(self):
+        source = self.tmp_dir / "trim-2-source.wav"
+        with wave.open(str(source), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(8000)
+            for seconds, amplitude in (
+                (0.25, 0), (0.5, 5000), (0.2, 0), (2, 10000),
+                (0.3, 0), (0.75, 20000), (0.2, 0),
+            ):
+                audio.writeframes(struct.pack("<h", amplitude) * round(seconds * 8000))
+        recording = self.tmp_dir / "trim-2-recording.mp3"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(source), str(recording)],
+                       check=True, capture_output=True, timeout=WAIT_SECONDS)
+        analysis = slopstream_recorder.analyze_recording(recording)
+        control, waiter = self.start_control()
+        control._commands.put(("xplayer_audio_result", "analyze", 0, str(recording), analysis, "", False, "", 0))
+        waiter.wait_for(lambda s: s.xplayer_recorded_path == str(recording))
+        status = control.status()
+        self.assertEqual(status.xplayer_waveform_seconds, 5)
+        self.assertAlmostEqual(status.xplayer_left_trim_2_seconds, 0.95, delta=0.1)
+        self.assertAlmostEqual(status.xplayer_right_trim_2_seconds, 1.25, delta=0.1)
+        original_identity = slopstream_recorder.recording_identity(recording)
+        control.perform("xplayer_left_trim_2")
+        waiter.wait_for(lambda s: (
+            0 < s.xplayer_record_duration_seconds < analysis.duration_seconds - 0.8
+            and not s.xplayer_trim_busy
+        ))
+        status = control.status()
+        self.assertEqual(status.xplayer_recorded_path, str(recording))
+        self.assertAlmostEqual(status.xplayer_record_duration_seconds, 3.25, delta=0.15)
+        self.assertAlmostEqual(status.xplayer_left_trim_2_seconds, 2.3, delta=0.1)
+        self.assertNotEqual(slopstream_recorder.recording_identity(recording), original_identity)
+        control.perform("xplayer_right_trim_2")
+        waiter.wait_for(lambda s: (
+            0 < s.xplayer_record_duration_seconds < 2.2 and not s.xplayer_trim_busy
+        ))
+        status = control.status()
+        self.assertEqual(status.xplayer_recorded_path, str(recording))
+        self.assertAlmostEqual(status.xplayer_record_duration_seconds, 2, delta=0.15)
+        self.assertEqual(status.xplayer_waveforms, slopstream_recorder.recording_waveforms(recording))
+        control.clear_xplayer_recording()
+        control.report("trim 2 cleared")
+        waiter.wait_for(lambda s: "trim 2 cleared" in s.app_status and not s.xplayer_recorded_path)
+        status = control.status()
+        self.assertIsNone(status.xplayer_left_trim_2_seconds)
+        self.assertIsNone(status.xplayer_right_trim_2_seconds)
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
     def test_xplayer_trim_play_and_trim_rebuild_shared_state(self):
         source = self.tmp_dir / "trim-source.wav"
@@ -4898,12 +4979,15 @@ class WebUITest(TempDirTestCase):
         self.assertIn('id="xplayer_recorded_path" type="text" readonly', page)
         self.assertIn('id="xplayer_waveform_first" width="128" height="64"', page)
         self.assertIn('id="xplayer_waveform_last" width="128" height="64"', page)
-        for label in ("left trim 2", "right trim 2"):
-            self.assertIn(f"<button disabled>{label}</button>", page)
-        for action in ("xplayer_trim_play", "xplayer_left_trim_1", "xplayer_right_trim_1"):
+        for action in slopstream_common.XPLAYER_TRIM_ACTIONS:
             self.assertIn(f'id="{action}" disabled', page)
+        self.assertIn('aria-label="First five seconds"', page)
+        self.assertIn('aria-label="Last five seconds"', page)
         self.assertEqual(status["tabs"][-3:], ["auth", "record", "xplayer"])
         self.assertEqual(status["record_source"], "input")
+        self.assertEqual(status["xplayer_waveform_seconds"], 5)
+        self.assertIsNone(status["xplayer_left_trim_2_seconds"])
+        self.assertIsNone(status["xplayer_right_trim_2_seconds"])
         self.assertEqual(status["record_source_controls"], ["select_record_input", "select_record_monitor"])
         self.assertEqual(status["record_controls"], ["record", "pause_recording", "stop_recording"])
         self.assertEqual(status["record_state"], "stopped")
@@ -4947,12 +5031,63 @@ class WebUITest(TempDirTestCase):
 
     def test_xplayer_trim_actions_api(self):
         with mock.patch.object(self.control, "perform") as perform:
-            for action in ("xplayer_trim_play", "xplayer_left_trim_1", "xplayer_right_trim_1"):
+            for action in slopstream_common.XPLAYER_TRIM_ACTIONS:
                 with self.urlopen(urllib.request.Request(
                     self.base_url + "/api/" + action, data=b"", method="POST",
                 ), timeout=WAIT_SECONDS) as response:
                     self.assertEqual(response.status, 202)
                 perform.assert_called_with(action)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js to test web trim rendering")
+    def test_xplayer_trim_markers_and_buttons_match_five_second_windows(self):
+        page = slopstream_web.WEB_PAGE
+        start = page.index('  byId("xplayer_recorded_path").value')
+        end = page.index("  if (s.xplayer_search_clear_revision", start)
+        script = """
+const assert = require("node:assert/strict");
+const nodes = {};
+const byId = id => nodes[id] ??= {
+  width: 128, height: 64, rectangles: [],
+  getContext() { return {
+    fillStyle: "",
+    clearRect: () => { this.rectangles = []; },
+    fillRect(x, y, width, height) { nodes[id].rectangles.push([x, y, width, height, this.fillStyle]); }
+  }; }
+};
+const getComputedStyle = () => ({getPropertyValue: () => "#123456"});
+function renderTrim(s) {
+""" + page[start:end] + """
+}
+const s = {
+  xplayer_recorded_path: "recording.mp3",
+  xplayer_waveforms: [Array(128).fill(0.5), Array(128).fill(0.25)],
+  xplayer_waveform_seconds: 5, xplayer_record_duration_seconds: 3, xplayer_trim_busy: false,
+  xplayer_left_trim_seconds: 0.4, xplayer_right_trim_seconds: 0.75,
+  xplayer_left_trim_2_seconds: 1.2, xplayer_right_trim_2_seconds: 1.5
+};
+renderTrim(s);
+assert.deepEqual(nodes.xplayer_waveform_first.rectangles.slice(128),
+                 [[10, 0, 1, 64, "#ff0000"], [31, 0, 1, 64, "#ff0000"]]);
+assert.deepEqual(nodes.xplayer_waveform_last.rectangles.slice(128),
+                 [[58, 0, 1, 64, "#ff0000"], [38, 0, 1, 64, "#ff0000"]]);
+assert.equal(nodes.xplayer_left_trim_2.disabled, false);
+assert.equal(nodes.xplayer_right_trim_2.disabled, false);
+renderTrim({...s, xplayer_left_trim_seconds: null, xplayer_right_trim_seconds: null});
+assert.equal(nodes.xplayer_left_trim_1.disabled, true);
+assert.equal(nodes.xplayer_right_trim_1.disabled, true);
+assert.equal(nodes.xplayer_left_trim_2.disabled, false);
+assert.deepEqual(nodes.xplayer_waveform_first.rectangles.slice(128), [[31, 0, 1, 64, "#ff0000"]]);
+renderTrim({...s, xplayer_left_trim_2_seconds: null, xplayer_right_trim_2_seconds: 3});
+assert.equal(nodes.xplayer_left_trim_2.disabled, true);
+assert.equal(nodes.xplayer_right_trim_2.disabled, true);
+renderTrim({...s, xplayer_recorded_path: "", xplayer_waveforms: []});
+assert.equal(nodes.xplayer_trim_play.disabled, true);
+assert.equal(nodes.xplayer_left_trim_2.disabled, true);
+assert.deepEqual(nodes.xplayer_waveform_first.rectangles, []);
+assert.deepEqual(nodes.xplayer_waveform_last.rectangles, []);
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=WAIT_SECONDS)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_xplayer_search_api(self):
         with mock.patch.object(self.control, "search_xplayer") as search:
@@ -5890,24 +6025,31 @@ class DesktopQuitTest(TempDirTestCase):
                 desktop._render(dataclasses.replace(
                     control.status(), xplayer_recorded_path=str(self.media), xplayer_waveforms=waveforms,
                     xplayer_record_duration_seconds=3, xplayer_left_trim_seconds=0.4,
-                    xplayer_right_trim_seconds=0.75,
+                    xplayer_right_trim_seconds=0.75, xplayer_left_trim_2_seconds=1.2,
+                    xplayer_right_trim_2_seconds=1.5,
                 ))
-                for canvas, expected_x in zip(desktop._xplayer_waveform_canvases, (17, 96)):
-                    marker = canvas.find_all()[-1]
-                    self.assertEqual(canvas.itemcget(marker, "fill"), "#ff0000")
-                    self.assertEqual(canvas.coords(marker)[0], expected_x)
+                for canvas, expected_positions in zip(desktop._xplayer_waveform_canvases, ((10, 31), (58, 38))):
+                    markers = canvas.find_all()[128:]
+                    self.assertEqual(len(markers), 2)
+                    for marker, expected_x in zip(markers, expected_positions):
+                        self.assertEqual(canvas.itemcget(marker, "fill"), "#ff0000")
+                        self.assertEqual(canvas.coords(marker), [expected_x, 0, expected_x, 64])
                 self.assertTrue(all(
                     str(button["state"]) == "normal" for button in desktop._xplayer_trim_buttons.values()
                 ))
                 with mock.patch.object(control, "perform") as perform:
-                    desktop._xplayer_trim_buttons["xplayer_left_trim_1"].invoke()
-                    perform.assert_called_once_with("xplayer_left_trim_1")
+                    for action in slopstream_common.XPLAYER_TRIM_ACTIONS:
+                        desktop._xplayer_trim_buttons[action].invoke()
+                        perform.assert_called_with(action)
                 desktop._render(dataclasses.replace(
                     control.status(), xplayer_recorded_path=str(self.media), xplayer_waveforms=waveforms,
                     xplayer_record_duration_seconds=1, xplayer_left_trim_seconds=1, xplayer_right_trim_seconds=1,
+                    xplayer_left_trim_2_seconds=1, xplayer_right_trim_2_seconds=1,
                 ))
                 self.assertEqual(str(desktop._xplayer_trim_buttons["xplayer_left_trim_1"]["state"]), "disabled")
                 self.assertEqual(str(desktop._xplayer_trim_buttons["xplayer_right_trim_1"]["state"]), "disabled")
+                self.assertEqual(str(desktop._xplayer_trim_buttons["xplayer_left_trim_2"]["state"]), "disabled")
+                self.assertEqual(str(desktop._xplayer_trim_buttons["xplayer_right_trim_2"]["state"]), "disabled")
                 self.assertEqual(str(desktop._xplayer_trim_buttons["xplayer_trim_play"]["state"]), "normal")
                 desktop._select_tab("record")
                 clear.assert_called_once_with()

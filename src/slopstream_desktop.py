@@ -38,6 +38,7 @@ from slopstream_common import (
     XPLAYER_ACTIONS,
     XPLAYER_CONTROL_ACTIONS,
     XPLAYER_SCAN_ACTION,
+    XPLAYER_TRIM_ACTIONS,
     PlayerStatus,
     find_app_image,
     log,
@@ -609,17 +610,13 @@ class DesktopUI:
         xplayer_trim_line = tk.Frame(xplayer_page)
         xplayer_trim_line.grid(row=6, column=0, sticky="nw", pady=(0, 6))
         self._xplayer_trim_buttons = {}
-        for action, label in (
-            ("xplayer_trim_play", "trim play"), ("xplayer_left_trim_1", "left trim 1"),
-            (None, "left trim 2"), (None, "right trim 2"), ("xplayer_right_trim_1", "right trim 1"),
-        ):
+        for action in XPLAYER_TRIM_ACTIONS:
             button = tk.Button(
-                xplayer_trim_line, text=label, state=tk.DISABLED,
-                command=(lambda a=action: self._control.perform(a)) if action else None,
+                xplayer_trim_line, text=BUTTON_LABELS[action], state=tk.DISABLED,
+                command=lambda a=action: self._control.perform(a),
             )
             button.pack(side=tk.LEFT, padx=(0, 6))
-            if action:
-                self._xplayer_trim_buttons[action] = button
+            self._xplayer_trim_buttons[action] = button
         xplayer_waveform_line = tk.Frame(xplayer_page)
         xplayer_waveform_line.grid(row=7, column=0, sticky="nw", pady=(0, 6))
         self._xplayer_waveform_canvases = []
@@ -1751,11 +1748,14 @@ class DesktopUI:
         for action, amount in (
             ("xplayer_left_trim_1", status.xplayer_left_trim_seconds),
             ("xplayer_right_trim_1", status.xplayer_right_trim_seconds),
+            ("xplayer_left_trim_2", status.xplayer_left_trim_2_seconds),
+            ("xplayer_right_trim_2", status.xplayer_right_trim_2_seconds),
         ):
             enabled = trim_ready and amount is not None and 0 < amount < status.xplayer_record_duration_seconds
             self._xplayer_trim_buttons[action].configure(state=self._tk.NORMAL if enabled else self._tk.DISABLED)
         render_key = (
             status.xplayer_waveforms, status.xplayer_left_trim_seconds, status.xplayer_right_trim_seconds,
+            status.xplayer_left_trim_2_seconds, status.xplayer_right_trim_2_seconds,
             status.xplayer_record_duration_seconds, status.xplayer_waveform_seconds,
         )
         if render_key != self._xplayer_waveform_render_key:
@@ -1766,13 +1766,17 @@ class DesktopUI:
                     for x, amplitude in enumerate(status.xplayer_waveforms[index]):
                         height = amplitude * 31
                         canvas.create_line(x, 32 - height, x, 32 + height, fill=COLORS["timeline"])
-                    amount = status.xplayer_left_trim_seconds if index == 0 else status.xplayer_right_trim_seconds
-                    if amount is not None and status.xplayer_waveform_seconds > 0:
-                        seconds = amount if index == 0 else (
-                            min(status.xplayer_record_duration_seconds, status.xplayer_waveform_seconds) - amount
-                        )
-                        x = max(0, min(127, round(seconds / status.xplayer_waveform_seconds * 128)))
-                        canvas.create_line(x, 0, x, 64, fill="#ff0000")
+                    amounts = (
+                        (status.xplayer_left_trim_seconds, status.xplayer_left_trim_2_seconds) if index == 0
+                        else (status.xplayer_right_trim_seconds, status.xplayer_right_trim_2_seconds)
+                    )
+                    for amount in amounts:
+                        if amount is not None and status.xplayer_waveform_seconds > 0:
+                            seconds = amount if index == 0 else (
+                                min(status.xplayer_record_duration_seconds, status.xplayer_waveform_seconds) - amount
+                            )
+                            x = max(0, min(127, round(seconds / status.xplayer_waveform_seconds * 128)))
+                            canvas.create_line(x, 0, x, 64, fill="#ff0000")
         if status.xplayer_preview_data_url != self._xplayer_preview_data:
             self._xplayer_preview_data = status.xplayer_preview_data_url
             self._xplayer_preview_photo = None

@@ -35,8 +35,8 @@ class RecorderStatus:
 RecorderListener = Callable[[RecorderStatus], None]
 
 WAVEFORM_WIDTH = 128
-WAVEFORM_SECONDS = 3
-SILENCE_THRESHOLD = 32768 * 10 ** (-50 / 20)
+WAVEFORM_SECONDS = 5
+SILENCE_THRESHOLD = 32768 * 10 ** (-40 / 20)
 MINIMUM_SILENCE_SECONDS = 0.01
 
 
@@ -47,6 +47,8 @@ class RecordingAnalysis:
     left_trim_seconds: float | None
     right_trim_seconds: float | None
     file_identity: tuple[int, int, int, int]
+    left_trim_2_seconds: float | None = None
+    right_trim_2_seconds: float | None = None
 
 
 def recording_identity(path: Path) -> tuple[int, int, int, int]:
@@ -144,19 +146,30 @@ def analyze_recording(path: Path) -> RecordingAnalysis:
             for column in range(WAVEFORM_WIDTH)
         ))
 
-    def silence_seconds(samples: list[int]) -> float | None:
+    def trim_locations(samples: list[int]) -> tuple[float | None, float | None]:
         silent_frames = 0
         for amplitude in samples:
             if amplitude >= SILENCE_THRESHOLD:
                 break
             silent_frames += 1
         seconds = silent_frames / sample_rate
-        return seconds if seconds >= MINIMUM_SILENCE_SECONDS else None
+        first_trim = seconds if seconds >= MINIMUM_SILENCE_SECONDS else None
+        cursor = silent_frames
+        while cursor < len(samples):
+            while cursor < len(samples) and samples[cursor] >= SILENCE_THRESHOLD:
+                cursor += 1
+            silence_start = cursor
+            while cursor < len(samples) and samples[cursor] < SILENCE_THRESHOLD:
+                cursor += 1
+            if cursor - silence_start > sample_rate * MINIMUM_SILENCE_SECONDS:
+                return first_trim, cursor / sample_rate
+        return first_trim, None
 
+    left_trim, left_trim_2 = trim_locations(windows[0])
+    right_trim, right_trim_2 = trim_locations(list(reversed(windows[1])))
     return RecordingAnalysis(
         (waveforms[0], waveforms[1]), total_bytes / (frame_bytes * sample_rate),
-        silence_seconds(windows[0]), silence_seconds(list(reversed(windows[1]))),
-        identity,
+        left_trim, right_trim, identity, left_trim_2, right_trim_2,
     )
 
 

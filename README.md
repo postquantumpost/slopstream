@@ -449,14 +449,22 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   plus the OCR execution time; zero is accepted only after a positive elapsed
   time was observed.
   Completed xplayer recordings show their full path and waveforms of their first
-  and last three seconds. Switching away from xplayer in any interface or
+  and last five seconds. Switching away from xplayer in any interface or
   attempting another xplayer recording clears these displays in every interface.
   **trim play** plays both displayed sections through the shared player, including
   any overlap twice. Red lines mark leading or trailing silence of at least
-  10 ms below -50 dBFS, capped at the displayed duration. **left trim 1** and
+  10 ms below -40 dBFS, capped at the displayed duration. **left trim 1** and
   **right trim 1** remove that edge silence by replacing the recording under
   the same name; neither can remove the entire file. The waveforms and markers
-  are recalculated after trimming. The trim 2 buttons remain disabled.
+  are recalculated after trimming. **left trim 2** searches past the leading
+  silence and audio for the next silence longer than 10 ms, marking its end
+  with a red line and removing everything before it. **right trim 2** mirrors
+  this from the end, marking the beginning of that silence and removing
+  everything after it. Both searches are limited to the displayed five seconds,
+  including clipping a silence's far boundary to the display edge. Trim 2
+  buttons are disabled when no qualifying silence is found or the trim would
+  remove the entire recording. All trim actions replace the file under the
+  same name and rebuild the waveforms and both sets of markers.
   A submitted search waits for the overlay, OCRs the right-side result labels
   from top to bottom, and selects the first result labeled `Track`. If XPlayer
   1 is playing, Slopstream pauses it before typing. When the
@@ -579,7 +587,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   player
 - `POST /api/clear_xplayer_recording` clears the shared xplayer recorded path
   and waveforms, including any pending result
-- `POST /api/xplayer_trim_play`, `POST /api/xplayer_left_trim_1`, and
+- `POST /api/xplayer_trim_play`, `POST /api/xplayer_left_trim_1`,
+  `POST /api/xplayer_left_trim_2`, `POST /api/xplayer_right_trim_2`, and
   `POST /api/xplayer_right_trim_1` preview or trim the xplayer recording
 - `POST /api/quit_all` - close every interface and exit
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
