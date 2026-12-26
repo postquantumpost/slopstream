@@ -224,6 +224,8 @@ Existing configuration files keep their configured window dimensions.
 Older files without the three authentication fields use the defaults until
 authentication settings are saved. An incomplete set of authentication
 fields is rejected.
+The obsolete `xplayer_record_use_progress_bar` key is ignored with a warning
+if present in an existing configuration file; xplayer always uses Previous.
 
 Instances coordinate configuration creation and reads with an advisory lock
 on `slopstream_config.json.lock`; creation uses an atomic rename. Programs
@@ -414,6 +416,11 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   in the player tab.
 - **xplayer**: select external player 1 or 2. No player is selected by default,
   and availability remains unknown until external-player checks are run.
+  All external-player clicks hold the left button for at least 10 ms without
+  moving the pointer. Linux clicks use X-server timestamps, translated window
+  and root coordinates, and current modifier/button state, with server
+  synchronization before the hold and after release. Windows clicks use client
+  coordinates and current modifier/button state; Windows assigns message timestamps.
   XPlayer 1 first uses its normal-window recognizer, then falls back to a
   search-overlay recognizer that checks the bright search field and dimmed
   player controls. Its tracked state is `unknown`, `base`, `search_overlay`,
@@ -423,17 +430,24 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   base panel returns.
   The recognized state appears below the feedback image. The record button
   after stop pauses the track, checks whether elapsed time is already `0:00`,
-  and restarts it with Previous only when needed. After Previous, playback and elapsed time are
-  checked again: if Previous starts playback, it is paused, and Previous is
-  repeated only if the track is still past the beginning. An unreadable elapsed
-  time is retried without pressing Previous; recording does not start unless
-  the track is confirmed paused at `0:00`. It then selects monitor recording
-  when available, starts playback if it is paused, waits for the elapsed time
-  to cycle back to `0:00`, ensures playback is paused, and then stops recording.
+  and rewinds only when needed. It presses Previous, waits three
+  seconds, then refreshes feedback and captures a new image for elapsed-time
+  OCR. Playback started by Previous is paused before the position check.
+  If the timestamp remains nonzero after Previous, it recovers from the
+  external player's paused-position error by pressing Play, verifying playback,
+  pausing and verifying the paused state, and pressing Previous again.
+  Recovery is bounded and recording proceeds only after a fresh capture
+  confirms the timestamp has reached `0:00`.
+  An unreadable elapsed time is retried without rewinding; recording does not
+  start unless the track is confirmed paused at `0:00`. It then selects monitor
+  recording when available, starts playback if it is paused, waits for the
+  elapsed time to cycle back to `0:00`, ensures playback is paused, and then
+  stops recording.
   Playback is also paused if the recording cycle is interrupted.
-  During playback, elapsed time is OCR-read directly from the footer every
-  100 ms plus the OCR execution time; zero is accepted only after a positive
-  elapsed time was observed.
+  During playback, elapsed time is OCR-read from the footer's time label,
+  excluding the adjacent progress bar and transport controls, every 100 ms
+  plus the OCR execution time; zero is accepted only after a positive elapsed
+  time was observed.
   Completed xplayer recordings show their full path and waveforms of their first
   and last three seconds. Switching away from xplayer in any interface or
   attempting another xplayer recording clears these displays in every interface.

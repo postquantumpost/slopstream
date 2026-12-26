@@ -2015,7 +2015,6 @@ class ControlChainTest(TempDirTestCase):
         for elapsed_values, expected_previous in (
             ([None, 0], 0),
             ([10, 0], 1),
-            ([10, 2, 0], 2),
         ):
             with self.subTest(elapsed_values=elapsed_values):
                 operations = []
@@ -2073,6 +2072,33 @@ class ControlChainTest(TempDirTestCase):
             controller._record_track()
         controller._click_provider.assert_not_called()
         start.assert_not_called()
+
+    def test_xplayer1_rewind_uses_previous_delay_and_fresh_capture(self):
+        paused = {
+            "handle": 11, "width": 1140, "height": 1002, "playback_state": "paused",
+        }
+        refreshed = {**paused, "handle": 12}
+        old_image, fresh_image = object(), object()
+        capture = mock.Mock(side_effect=[old_image, fresh_image])
+        click = mock.Mock()
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None, image_provider=capture, click_provider=click,
+        )
+        with (
+            mock.patch.object(
+                controller, "_pause_for_search", side_effect=lambda _selected, tracked: tracked,
+            ),
+            mock.patch.object(controller, "_refresh_selected_feedback", return_value=refreshed),
+            mock.patch.object(
+                slopstream_xplayer, "_xplayer1_elapsed_seconds", side_effect=[10, 0],
+            ) as read_time,
+            mock.patch.object(slopstream_xplayer.time, "sleep") as sleep,
+        ):
+            self.assertIs(controller._rewind_for_recording(paused), refreshed)
+        click.assert_called_once_with(paused, 522, 946)
+        sleep.assert_called_once_with(3.0)
+        self.assertEqual(capture.call_args_list, [mock.call(paused), mock.call(refreshed)])
+        self.assertEqual(read_time.call_args_list, [mock.call(old_image), mock.call(fresh_image)])
 
     def test_xplayer_control_does_not_toggle_when_live_state_already_matches(self):
         for action, stale_state, live_state in (
@@ -2153,6 +2179,103 @@ class ControlChainTest(TempDirTestCase):
         ):
             controller._record_track()
         self.assertEqual(clicks, [(569, 945), (569, 945)])
+
+    def test_xplayer1_record_recovers_stale_previous_before_starting_recording(self):
+        paused = {
+            "handle": 11, "width": 1140, "height": 1002,
+            "play_pause_box": (554, 930, 585, 961), "playback_state": "paused",
+        }
+        playing = {**paused, "playback_state": "playing"}
+        operations = []
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None, image_provider=lambda _window: object(),
+            click_provider=lambda _window, x, y: operations.append(("click", x, y)),
+        )
+        controller._status = dataclasses.replace(controller._status, selected="xplayer1")
+        controller.set_record_callbacks(
+            lambda: operations.append(("start",)), lambda: operations.append(("stop",)),
+        )
+        with (
+            mock.patch.object(controller, "_prepare_operation", return_value=paused),
+            mock.patch.object(
+                controller, "_refresh_selected_feedback",
+                side_effect=[paused, playing, paused, paused, playing],
+            ),
+            mock.patch.object(
+                controller, "_wait_for_track_cycle",
+                side_effect=lambda: operations.append(("cycle",)) or True,
+            ),
+            mock.patch.object(slopstream_xplayer, "_xplayer1_elapsed_seconds", side_effect=[11, 11, 0]),
+            mock.patch.object(slopstream_xplayer, "_playback_state_v1", return_value="paused"),
+            mock.patch.object(slopstream_xplayer.time, "sleep"),
+        ):
+            controller._record_track()
+        self.assertEqual(operations, [
+            ("click", 522, 946), ("click", 569, 945), ("click", 569, 945),
+            ("click", 522, 946), ("start",), ("click", 569, 945), ("cycle",),
+            ("click", 569, 945), ("stop",),
+        ])
+
+    def test_xplayer1_record_does_not_continue_when_recovery_playback_is_unverified(self):
+        paused = {
+            "handle": 11, "width": 1140, "height": 1002,
+            "play_pause_box": (554, 930, 585, 961), "playback_state": "paused",
+        }
+        click = mock.Mock()
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None, image_provider=lambda _window: object(), click_provider=click,
+        )
+        controller._status = dataclasses.replace(controller._status, selected="xplayer1")
+        start = mock.Mock()
+        controller.set_record_callbacks(start, mock.Mock())
+        with (
+            mock.patch.object(controller, "_prepare_operation", return_value=paused),
+            mock.patch.object(controller, "_refresh_selected_feedback", return_value=paused),
+            mock.patch.object(slopstream_xplayer, "_xplayer1_elapsed_seconds", side_effect=[11, 11]),
+            mock.patch.object(slopstream_xplayer.time, "monotonic", side_effect=[0, 3]),
+            mock.patch.object(slopstream_xplayer.time, "sleep"),
+            self.assertLogs(slopstream_xplayer.log, level="WARNING"),
+        ):
+            controller._record_track()
+        self.assertEqual(click.call_args_list, [
+            mock.call(paused, 522, 946), mock.call(paused, 569, 945),
+        ])
+        start.assert_not_called()
+        self.assertFalse(controller._recording_active)
+        self.assertFalse(controller._status.input_active)
+
+    def test_xplayer1_record_recovery_is_bounded_when_previous_never_reaches_zero(self):
+        paused = {
+            "handle": 11, "width": 1140, "height": 1002,
+            "play_pause_box": (554, 930, 585, 961), "playback_state": "paused",
+        }
+        playing = {**paused, "playback_state": "playing"}
+        click = mock.Mock()
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None, image_provider=lambda _window: object(), click_provider=click,
+        )
+        controller._status = dataclasses.replace(controller._status, selected="xplayer1")
+        start = mock.Mock()
+        controller.set_record_callbacks(start, mock.Mock())
+        with (
+            mock.patch.object(controller, "_prepare_operation", return_value=paused),
+            mock.patch.object(
+                controller, "_refresh_selected_feedback",
+                side_effect=[paused, playing, paused, paused, playing, paused, paused],
+            ),
+            mock.patch.object(slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=11),
+            mock.patch.object(slopstream_xplayer.time, "sleep"),
+            self.assertLogs(slopstream_xplayer.log, level="WARNING"),
+        ):
+            controller._record_track()
+        self.assertEqual(click.call_args_list, [
+            mock.call(paused, 522, 946), mock.call(paused, 569, 945), mock.call(playing, 569, 945),
+            mock.call(paused, 522, 946), mock.call(paused, 569, 945), mock.call(playing, 569, 945),
+            mock.call(paused, 522, 946),
+        ])
+        start.assert_not_called()
+        self.assertFalse(controller._recording_active)
+        self.assertFalse(controller._status.input_active)
 
     def test_xplayer1_record_leaves_already_paused_player_paused(self):
         paused = {
@@ -2315,11 +2438,36 @@ class ControlChainTest(TempDirTestCase):
             (350, 975), "0:10",
             fill="white", font=ImageFont.load_default(size=18),
         )
-        completed = subprocess.CompletedProcess(
-            ["tesseract"], 0, stdout=b"0:10", stderr=b"",
+        for text, expected in ((b"0:10", 10), (b"0-11", 11), (b"0-61", None)):
+            with self.subTest(text=text):
+                completed = subprocess.CompletedProcess(
+                    ["tesseract"], 0, stdout=text, stderr=b"",
+                )
+                with mock.patch.object(slopstream_xplayer.subprocess, "run", return_value=completed):
+                    self.assertEqual(slopstream_xplayer._xplayer1_elapsed_seconds(image), expected)
+
+    def test_xplayer1_elapsed_time_ocr_excludes_transport_and_progress_bar(self):
+        from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+        image = Image.new("RGB", (1140, 1002), "black")
+        draw = ImageDraw.Draw(image)
+        draw.text(
+            (359, 971), "0:04", fill="white", font=ImageFont.load_default(size=10),
         )
-        with mock.patch.object(slopstream_xplayer.subprocess, "run", return_value=completed):
-            self.assertEqual(slopstream_xplayer._xplayer1_elapsed_seconds(image), 10)
+        draw.rectangle((394, 976, 746, 980), fill="green")
+        draw.ellipse((554, 930, 585, 961), fill="red")
+        completed = subprocess.CompletedProcess(
+            ["tesseract"], 0, stdout=b"0:04", stderr=b"",
+        )
+        with mock.patch.object(
+            slopstream_xplayer.subprocess, "run", return_value=completed,
+        ) as recognize:
+            self.assertEqual(slopstream_xplayer._xplayer1_elapsed_seconds(image), 4)
+        crop = Image.open(io.BytesIO(recognize.call_args.kwargs["input"])).convert("RGB")
+        red, green, blue = crop.split()
+        self.assertIsNone(ImageChops.difference(red, green).getbbox())
+        self.assertIsNone(ImageChops.difference(green, blue).getbbox())
+        self.assertIsNotNone(crop.getbbox())
 
     def test_xplayer1_search_chooses_topmost_track_label(self):
         from PIL import Image
@@ -2471,23 +2619,125 @@ class ControlChainTest(TempDirTestCase):
                 return self.implementation(*args)
 
         sent = []
+        operations = []
+        timestamps = iter((1000, 1010))
+
+        def geometry(display, window, root, x, y, width, height, border, depth):
+            root._obj.value = 100
+            return 1
+
+        def translate(display, window, root, x, y, root_x, root_y, child):
+            root_x._obj.value = 3879 + x
+            root_y._obj.value = 40 + y
+            return 1
+
+        def pointer(display, root, returned_root, child, root_x, root_y, x, y, mask):
+            mask._obj.value = 4
+            return 1
+
+        def timestamp(display, window, mask, event):
+            event._obj.xproperty.type = 28
+            event._obj.xproperty.atom = 99
+            event._obj.xproperty.time = next(timestamps)
+            return 0
+
+        def send(display, window, propagate, mask, event):
+            button = getattr(event._obj, "xbutton", event._obj)
+            sent.append({
+                name: getattr(button, name)
+                for name in ("type", "window", "root", "subwindow", "time",
+                             "x", "y", "x_root", "y_root", "state", "button", "same_screen")
+            })
+            operations.append(button.type)
+            return 1
+
         fake_x11 = types.SimpleNamespace(
             XOpenDisplay=Function(lambda _: 1),
             XCloseDisplay=Function(lambda display: None),
-            XDefaultRootWindow=Function(lambda display: 100),
-            XSendEvent=Function(
-                lambda display, window, propagate, mask, event:
-                sent.append((event._obj.type, event._obj.x, event._obj.y, mask)) or 1
-            ),
+            XGetGeometry=Function(geometry),
+            XTranslateCoordinates=Function(translate),
+            XQueryPointer=Function(pointer),
+            XCreateSimpleWindow=Function(lambda *args: 77),
+            XDestroyWindow=Function(lambda display, window: operations.append("destroy")),
+            XSelectInput=Function(lambda *args: None),
+            XInternAtom=Function(lambda *args: 99),
+            XChangeProperty=Function(lambda *args: None),
+            XWindowEvent=Function(timestamp),
+            XSendEvent=Function(send),
             XFlush=Function(lambda display: None),
+            XSync=Function(lambda display, discard: operations.append("sync")),
+            XDefaultRootWindow=Function(lambda display: 100),
         )
-        with mock.patch("ctypes.CDLL", return_value=fake_x11):
+        with (
+            mock.patch("ctypes.CDLL", return_value=fake_x11),
+            mock.patch.object(utils_linux.time, "sleep", side_effect=lambda seconds: operations.append(seconds)),
+        ):
             utils_linux.click_desktop_window(
                 {"handle": 22, "x": 100, "y": 200}, 10, 20,
             )
         self.assertEqual(fake_x11.XCloseDisplay.argtypes, [ctypes.c_void_p])
-        self.assertEqual(fake_x11.XFlush.argtypes, [ctypes.c_void_p])
-        self.assertEqual(sent, [(4, 10, 20, 1 << 2), (5, 10, 20, 1 << 3)])
+        self.assertEqual(sent, [
+            {"type": event_type, "window": 22, "root": 100, "subwindow": 0,
+             "time": timestamp_ms, "x": 10, "y": 20, "x_root": 3889, "y_root": 60,
+             "state": state, "button": 1, "same_screen": 1}
+            for event_type, timestamp_ms, state in ((4, 1000, 4), (5, 1010, 4 | 256))
+        ])
+        self.assertEqual(operations, [4, "sync", .010, 5, "sync", "destroy"])
+
+        fake_x11.XTranslateCoordinates = Function(lambda *args: 0)
+        fake_x11.XCloseDisplay.implementation = lambda display: operations.append("close")
+        sent.clear()
+        operations.clear()
+        with (
+            mock.patch("ctypes.CDLL", return_value=fake_x11),
+            self.assertRaisesRegex(RuntimeError, "translate.*coordinates"),
+        ):
+            utils_linux.click_desktop_window({"handle": 22}, 10, 20)
+        self.assertEqual(sent, [])
+        self.assertEqual(operations, ["destroy", "close"])
+
+        fake_x11.XTranslateCoordinates = Function(translate)
+        timestamps = iter((2000, 2010))
+        operations.clear()
+        with (
+            mock.patch("ctypes.CDLL", return_value=fake_x11),
+            mock.patch.object(utils_linux.time, "sleep", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            utils_linux.click_desktop_window({"handle": 22}, 10, 20)
+        self.assertEqual([event["type"] for event in sent], [4, 5])
+        self.assertEqual(operations, [4, "sync", 5, "sync", "destroy", "close"])
+
+    @unittest.skipUnless(os.name == "nt", "needs Windows click helper")
+    def test_windows_click_uses_client_coordinates_modifiers_and_hold(self):
+        import ctypes
+        import utils_windows
+
+        def rectangle(handle, output):
+            output._obj.left, output._obj.top = 100, 200
+            return 1
+
+        def client(handle, point):
+            point._obj.x -= 108
+            point._obj.y -= 230
+            return 1
+
+        sent = []
+        user32 = mock.Mock(
+            GetWindowRect=mock.Mock(side_effect=rectangle),
+            ScreenToClient=mock.Mock(side_effect=client),
+            GetAsyncKeyState=mock.Mock(side_effect=lambda key: 0x8000 if key == 0x11 else 0),
+            PostMessageW=mock.Mock(side_effect=lambda *args: sent.append(args) or 1),
+        )
+        with (
+            mock.patch("ctypes.WinDLL", return_value=user32),
+            mock.patch.object(utils_windows.time, "sleep") as sleep,
+        ):
+            utils_windows.click_desktop_window({"handle": 22}, 10, 40)
+        position = (10 << 16) | 2
+        self.assertEqual(sent, [(22, 0x0201, 9, position), (22, 0x0202, 8, position)])
+        sleep.assert_called_once_with(.010)
+        self.assertEqual(user32.PostMessageW.argtypes[0], ctypes.wintypes.HWND)
 
     def test_record_source_selection_is_shared_and_exclusive(self):
         control, waiter = self.start_control()
@@ -7206,6 +7456,27 @@ class ConfigTest(TempDirTestCase):
                 path.write_text(json.dumps({**defaults, field: value}), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     slopstream_config.load_config(data_dir)
+
+    def test_obsolete_xplayer_option_is_ignored_without_changing_config(self):
+        data_dir = self.tmp_dir / "data"
+        slopstream_config.load_config(data_dir)
+        path = data_dir / slopstream_config.CONFIG_NAME
+        values = json.loads(path.read_text(encoding="utf-8"))
+        self.assertNotIn("xplayer_record_use_progress_bar", values)
+        for setting in (False, True):
+            with self.subTest(setting=setting):
+                values["xplayer_record_use_progress_bar"] = setting
+                path.write_text(json.dumps(values), encoding="utf-8")
+                before = path.read_bytes()
+                with self.assertLogs(slopstream_config.log, level="WARNING") as warnings:
+                    config = slopstream_config.load_config(data_dir)
+                self.assertEqual(config, slopstream_config.AppConfig())
+                self.assertIn("xplayer always uses Previous", warnings.output[0])
+                self.assertEqual(path.read_bytes(), before)
+        values["unknown_option"] = True
+        path.write_text(json.dumps(values), encoding="utf-8")
+        with self.assertLogs(slopstream_config.log, level="WARNING"), self.assertRaises(ValueError):
+            slopstream_config.load_config(data_dir)
 
 
 if __name__ == "__main__":

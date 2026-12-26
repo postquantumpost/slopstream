@@ -22,6 +22,7 @@ from typing import IO, Callable
 # SIGSTOP freezes a player process in place, so pause does not need a restart.
 PROCESS_SUSPEND_SUPPORTED = True
 NO_CONSOLE_WINDOW = 0
+BUTTON_HOLD_SECONDS = 0.010
 
 
 def desktop_windows() -> list[dict[str, int | str]]:
@@ -117,34 +118,134 @@ def click_desktop_window(
             ("same_screen", ctypes.c_int),
         ]
 
+    class XPropertyEvent(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int), ("serial", ulong), ("send_event", ctypes.c_int),
+            ("display", ctypes.c_void_p), ("window", ulong), ("atom", ulong),
+            ("time", ulong), ("state", ctypes.c_int),
+        ]
+
+    class XEvent(ctypes.Union):
+        _fields_ = [
+            ("xbutton", XButtonEvent), ("xproperty", XPropertyEvent),
+            ("pad", ctypes.c_long * 24),
+        ]
+
     x11.XOpenDisplay.argtypes = []
     x11.XOpenDisplay.restype = ctypes.c_void_p
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
     x11.XCloseDisplay.restype = ctypes.c_int
-    x11.XFlush.argtypes = [ctypes.c_void_p]
-    x11.XFlush.restype = ctypes.c_int
+    x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x11.XSync.restype = ctypes.c_int
     display = x11.XOpenDisplay(None)
     if not display:
         raise RuntimeError("can not open the X11 display")
+    time_window = 0
     try:
-        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XGetGeometry.argtypes = [
+            ctypes.c_void_p, ulong, ctypes.POINTER(ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XGetGeometry.restype = ctypes.c_int
+        x11.XTranslateCoordinates.argtypes = [
+            ctypes.c_void_p, ulong, ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ulong),
+        ]
+        x11.XTranslateCoordinates.restype = ctypes.c_int
+        x11.XQueryPointer.argtypes = [
+            ctypes.c_void_p, ulong, ctypes.POINTER(ulong), ctypes.POINTER(ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        x11.XQueryPointer.restype = ctypes.c_int
+        x11.XCreateSimpleWindow.argtypes = [
+            ctypes.c_void_p, ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ulong, ulong,
+        ]
+        x11.XCreateSimpleWindow.restype = ulong
+        x11.XDestroyWindow.argtypes = [ctypes.c_void_p, ulong]
+        x11.XSelectInput.argtypes = [ctypes.c_void_p, ulong, ctypes.c_long]
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XInternAtom.restype = ulong
+        x11.XChangeProperty.argtypes = [
+            ctypes.c_void_p, ulong, ulong, ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int,
+        ]
+        x11.XWindowEvent.argtypes = [
+            ctypes.c_void_p, ulong, ctypes.c_long, ctypes.POINTER(XEvent),
+        ]
         x11.XSendEvent.argtypes = [
             ctypes.c_void_p, ulong, ctypes.c_int, ctypes.c_long,
-            ctypes.POINTER(XButtonEvent),
+            ctypes.POINTER(XEvent),
         ]
         x11.XSendEvent.restype = ctypes.c_int
         client = ulong(int(window["handle"]))
-        root = ulong(x11.XDefaultRootWindow(display))
-        for event_type, mask in ((4, 1 << 2), (5, 1 << 3)):
-            event = XButtonEvent(
-                event_type, 0, 1, display, client, root, client, 0,
-                relative_x, relative_y, 0, 0, 0, 1, 1,
+        root = ulong()
+        x, y = ctypes.c_int(), ctypes.c_int()
+        width, height, border, depth = (ctypes.c_uint() for _ in range(4))
+        if not x11.XGetGeometry(
+            display, client, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
+            ctypes.byref(width), ctypes.byref(height), ctypes.byref(border), ctypes.byref(depth),
+        ):
+            raise RuntimeError("could not get the external-player window geometry")
+        time_window = x11.XCreateSimpleWindow(display, root, 0, 0, 1, 1, 0, 0, 0)
+        if not time_window:
+            raise RuntimeError("could not create the X11 timestamp window")
+        property_mask = 1 << 22
+        x11.XSelectInput(display, time_window, property_mask)
+        timestamp_atom = x11.XInternAtom(display, b"_SLOPSTREAM_CLICK_TIME", 0)
+        if not timestamp_atom:
+            raise RuntimeError("could not create the X11 timestamp atom")
+        timestamp_data = (ctypes.c_ubyte * 1)(0)
+
+        def send_button(event_type: int, mask: int) -> None:
+            root_x, root_y = ctypes.c_int(), ctypes.c_int()
+            child = ulong()
+            if not x11.XTranslateCoordinates(
+                display, client, root, relative_x, relative_y,
+                ctypes.byref(root_x), ctypes.byref(root_y), ctypes.byref(child),
+            ):
+                raise RuntimeError("could not translate the external-player click coordinates")
+            returned_root, returned_child = ulong(), ulong()
+            pointer_x, pointer_y, client_x, client_y = (ctypes.c_int() for _ in range(4))
+            state = ctypes.c_uint()
+            if not x11.XQueryPointer(
+                display, root, ctypes.byref(returned_root), ctypes.byref(returned_child),
+                ctypes.byref(pointer_x), ctypes.byref(pointer_y),
+                ctypes.byref(client_x), ctypes.byref(client_y), ctypes.byref(state),
+            ):
+                raise RuntimeError("could not read the X11 pointer modifier state")
+            # An event on our own unmapped window gives a timestamp in the X server's clock.
+            x11.XChangeProperty(display, time_window, timestamp_atom, 31, 8, 0, timestamp_data, 1)
+            timestamp_event = XEvent()
+            x11.XWindowEvent(display, time_window, property_mask, ctypes.byref(timestamp_event))
+            if timestamp_event.xproperty.type != 28 or timestamp_event.xproperty.atom != timestamp_atom:
+                raise RuntimeError("could not obtain an X11 event timestamp")
+            button_state = state.value & ~(1 << 8)
+            if event_type == 5:
+                button_state |= 1 << 8
+            event = XEvent()
+            # XSendEvent's server-side delivery fills the recipient's sequence number.
+            event.xbutton = XButtonEvent(
+                event_type, 0, 1, display, client, root, 0, timestamp_event.xproperty.time,
+                relative_x, relative_y, root_x.value, root_y.value, button_state, 1, 1,
             )
             if not x11.XSendEvent(display, client, 1, mask, ctypes.byref(event)):
-                raise RuntimeError("X11 rejected the external-player click")
-        x11.XFlush(display)
+                raise RuntimeError("could not send the external-player button event")
+
+        send_button(4, 1 << 2)
+        try:
+            x11.XSync(display, 0)
+            time.sleep(BUTTON_HOLD_SECONDS)
+        finally:
+            send_button(5, 1 << 3)
+            x11.XSync(display, 0)
     finally:
+        if time_window:
+            x11.XDestroyWindow(display, time_window)
         x11.XCloseDisplay(display)
 
 

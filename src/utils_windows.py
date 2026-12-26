@@ -14,12 +14,14 @@ import socket
 import subprocess
 import subprocess
 import threading
+import time
 from typing import IO, Callable
 
 # Windows has no SIGSTOP/SIGCONT; a paused player process is stopped and
 # restarted at the clock position on resume instead.
 PROCESS_SUSPEND_SUPPORTED = False
 NO_CONSOLE_WINDOW = subprocess.CREATE_NO_WINDOW
+BUTTON_HOLD_SECONDS = 0.010
 
 _LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
 
@@ -127,11 +129,39 @@ def click_desktop_window(
     """Send a click directly to a Win32 window without moving the pointer."""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     handle = int(window["handle"])
-    position = (relative_y << 16) | (relative_x & 0xffff)
-    if not user32.PostMessageW(handle, 0x0201, 1, position):
+    user32.GetWindowRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+    user32.GetWindowRect.restype = ctypes.wintypes.BOOL
+    user32.ScreenToClient.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.POINT)]
+    user32.ScreenToClient.restype = ctypes.wintypes.BOOL
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = ctypes.wintypes.SHORT
+    user32.PostMessageW.argtypes = [
+        ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+        ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+    ]
+    user32.PostMessageW.restype = ctypes.wintypes.BOOL
+    rectangle = ctypes.wintypes.RECT()
+    if not user32.GetWindowRect(handle, ctypes.byref(rectangle)):
         raise ctypes.WinError(ctypes.get_last_error())
-    if not user32.PostMessageW(handle, 0x0202, 0, position):
+    point = ctypes.wintypes.POINT(rectangle.left + relative_x, rectangle.top + relative_y)
+    if not user32.ScreenToClient(handle, ctypes.byref(point)):
         raise ctypes.WinError(ctypes.get_last_error())
+    position = ((point.y & 0xffff) << 16) | (point.x & 0xffff)
+
+    def send_button(message: int, left_button_down: bool) -> None:
+        state = int(left_button_down)
+        for key, flag in ((0x02, 2), (0x10, 4), (0x11, 8), (0x04, 16), (0x05, 32), (0x06, 64)):
+            if user32.GetAsyncKeyState(key) & 0x8000:
+                state |= flag
+        # Windows supplies the queued message's timestamp; PostMessage has no time argument.
+        if not user32.PostMessageW(handle, message, state, position):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    send_button(0x0201, True)
+    try:
+        time.sleep(BUTTON_HOLD_SECONDS)
+    finally:
+        send_button(0x0202, False)
 
 
 def type_desktop_window(window: dict[str, int | str], text: str) -> None:

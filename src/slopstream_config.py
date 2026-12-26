@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Generator
 
-from slopstream_common import DEFAULT_HEIGHT_PIXELS, DEFAULT_PORT, DEFAULT_WIDTH_PIXELS
+from slopstream_common import DEFAULT_HEIGHT_PIXELS, DEFAULT_PORT, DEFAULT_WIDTH_PIXELS, log
 from slopstream_control import NO_INTERFACE_TIMEOUT_SECONDS
 from utils_os import lock_file, unlock_file
 
@@ -47,6 +47,10 @@ def locked_file(path: Path) -> Generator[None, None, None]:
 def _validate_config(value: object) -> AppConfig:
     if not isinstance(value, dict):
         raise ValueError("config must be a JSON object")
+    if "xplayer_record_use_progress_bar" in value:
+        value = dict(value)
+        del value["xplayer_record_use_progress_bar"]
+        log.warning("Obsolete config key xplayer_record_use_progress_bar is ignored; xplayer always uses Previous")
     defaults = asdict(AppConfig())
     optional = {"auth_password", "auth_enforcing", "auth_allowed_macs"}
     expected = set(defaults)
@@ -82,7 +86,9 @@ def _validate_config(value: object) -> AppConfig:
                    for mac in allowed_macs)
             or len(set(allowed_macs)) != len(allowed_macs)):
         raise ValueError("allowed MAC addresses must be unique lowercase colon-separated addresses")
-    return AppConfig(port, width, height, directories, timeout_seconds, password, enforcing, allowed_macs)
+    return AppConfig(
+        port, width, height, directories, timeout_seconds, password, enforcing, allowed_macs,
+    )
 
 
 def save_auth_config(

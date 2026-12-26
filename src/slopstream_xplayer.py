@@ -36,6 +36,7 @@ feedback_update_seconds = 1.0
 search_overlay_wait_seconds = 4.0
 search_result_wait_seconds = 2.0
 navigation_wait_seconds = 0.75
+previous_wait_seconds = 3.0
 navigation_click_limit = 20
 record_cycle_poll_seconds = 0.1
 record_prepare_attempt_limit = 3
@@ -203,9 +204,10 @@ def _xplayer1_elapsed_seconds(image: object) -> int | None:
     if executable is None:
         return None
     width, height = image.size
+    # Keep the adjacent progress bar and transport controls out of the OCR line.
     crop = image.convert("RGB").crop((
-        round(width * 0.295), round(height * 0.955),
-        round(width * 0.39), round(height * 0.997),
+        round(width * 0.295), round(height * 0.967),
+        round(width * 0.34), round(height * 0.99),
     ))
     crop = crop.resize((crop.width * 6, crop.height * 6))
     output = io.BytesIO()
@@ -217,7 +219,8 @@ def _xplayer1_elapsed_seconds(image: object) -> int | None:
     if result.returncode:
         return None
     text = result.stdout.decode("utf-8", errors="replace")
-    match = re.search(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)", text)
+    # Tesseract sometimes reads the time label's colon as a hyphen.
+    match = re.search(r"(?<!\d)(\d{1,2})[:-](\d{2})(?!\d)", text)
     if match is None:
         return None
     seconds = int(match.group(2))
@@ -462,7 +465,6 @@ class XPlayerController:
                 return
             tracked = self._rewind_for_recording(tracked)
             if tracked is None:
-                log.warning("xplayer1 recording could not prepare the track paused at the beginning")
                 return
             self._record_start()
             recording_started = True
@@ -507,34 +509,58 @@ class XPlayerController:
     def _rewind_for_recording(
         self, tracked: dict[str, int | str],
     ) -> dict[str, int | str] | None:
+        previous_pressed = False
         for attempt in range(record_prepare_attempt_limit + 1):
             if self._shutdown.is_set():
                 return None
             paused = self._pause_for_search("xplayer1", tracked)
             if paused is None or paused.get("playback_state") != "paused":
+                log.warning("xplayer1 recording preparation could not verify paused playback")
                 return None
             tracked = paused
             image = self._image_provider(tracked)
             if image is None:
+                log.warning("xplayer1 recording preparation could not capture the player image")
                 return None
             elapsed = _xplayer1_elapsed_seconds(image)
             if elapsed == 0:
                 return tracked
             if attempt == record_prepare_attempt_limit:
                 break
-            # Unreadable time must not turn a restart into a previous-song action.
             if elapsed is not None:
+                if previous_pressed:
+                    log.info(
+                        "xplayer1 Previous did not reset elapsed time (%s seconds); refreshing playback",
+                        elapsed,
+                    )
+                    playing = self._set_playback_state("xplayer1", tracked, "playing")
+                    if playing is None:
+                        refreshed = self._refresh_selected_feedback("xplayer1")
+                        if refreshed is not None:
+                            self._pause_for_search("xplayer1", refreshed)
+                        return None
+                    paused = self._pause_for_search("xplayer1", playing)
+                    if paused is None or paused.get("playback_state") != "paused":
+                        log.warning("xplayer1 Previous recovery could not verify paused playback")
+                        return None
+                    tracked = paused
                 width, height = int(tracked["width"]), int(tracked["height"])
                 self._click_provider(
                     tracked, round(width * 0.458), round(height * 0.944),
                 )
-                time.sleep(navigation_wait_seconds)
+                previous_pressed = True
+                time.sleep(previous_wait_seconds)
                 refreshed = self._refresh_selected_feedback("xplayer1")
                 if refreshed is None:
+                    log.warning("xplayer1 recording preparation could not find the player after rewinding")
                     return None
                 tracked = refreshed
             else:
                 time.sleep(navigation_wait_seconds)
+        log.warning(
+            "xplayer1 recording could not confirm the track beginning after %s checks (elapsed seconds: %s)",
+            record_prepare_attempt_limit + 1, elapsed,
+        )
         return None
 
     def _wait_for_track_cycle(self) -> bool:
@@ -560,28 +586,40 @@ class XPlayerController:
     def _pause_for_search(
         self, selected: XPlayerId, tracked: dict[str, int | str],
     ) -> dict[str, int | str] | None:
-        if (
-            selected != "xplayer1"
-            or tracked.get("playback_state") != "playing"
-        ):
+        if selected != "xplayer1":
             return tracked
+        return self._set_playback_state(selected, tracked, "paused")
+
+    def _set_playback_state(
+        self, selected: XPlayerId, tracked: dict[str, int | str],
+        requested: Literal["playing", "paused"],
+    ) -> dict[str, int | str] | None:
+        if tracked.get("playback_state") == requested:
+            return tracked
+        if tracked.get("playback_state") not in ("playing", "paused"):
+            log.warning("%s playback state could not be determined", selected)
+            return None
         feature = tracked.get("play_pause_box")
         if not isinstance(feature, tuple) or len(feature) != 4:
+            log.warning("%s playback control could not be found", selected)
             return None
         left, top, right, bottom = feature
         self._click_provider(
             tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
         )
         deadline = time.monotonic() + search_result_wait_seconds
-        while True:
+        while not self._shutdown.is_set():
             time.sleep(navigation_wait_seconds)
             match = self._refresh_selected_feedback(selected)
             if match is None:
+                log.warning("%s playback state could not be verified", selected)
                 return None
-            if match.get("playback_state") == "paused":
+            if match.get("playback_state") == requested:
                 return match
             if time.monotonic() >= deadline:
+                log.warning("%s playback did not become %s", selected, requested)
                 return None
+        return None
 
     def _detect(self) -> None:
         if self._detection_started:
