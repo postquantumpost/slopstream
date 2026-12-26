@@ -7,6 +7,7 @@ import math
 import os
 import queue
 import random
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -23,7 +24,7 @@ from slopstream_common import (
     PlayerStatus, StatusListener, log,
 )
 from slopstream_player import MediaPlayer
-from slopstream_recorder import AudioRecorder, RecorderListener, RecorderStatus
+from slopstream_recorder import AudioRecorder, RecorderListener, RecorderStatus, recording_waveforms
 from slopstream_xplayer import XPlayerController, XPlayerListener, XPlayerStatus
 
 if TYPE_CHECKING:
@@ -97,7 +98,19 @@ class ControlCenter:
         self._random_play = False
         self._record_source: Literal["input", "monitor"] = "input"
         self._record_status = RecorderStatus()
+        self._record_start_pending = False
         self._xplayer_status = XPlayerStatus()
+        self._xplayer_recorded_path = ""
+        self._xplayer_waveforms: tuple[tuple[float, ...], ...] = ()
+        self._xplayer_record_error = ""
+        self._xplayer_record_revision = 0
+        self._xplayer_record_attempt_revision: int | None = None
+        self._xplayer_record_owner_revision: int | None = None
+        self._xplayer_record_owner_path = ""
+        self._xplayer_recorder_active = False
+        self._waveform_jobs: queue.Queue = queue.Queue()
+        self._waveform_thread = threading.Thread(target=self._make_recording_waveforms, daemon=True,
+                                                 name="RecordingWaveforms")
         self._random_remaining: list[int] | None = None
         self._seek_remaining: list[int] | None = None
         self._repeat_current_allowed = True
@@ -131,6 +144,7 @@ class ControlCenter:
     def start(self) -> None:
         self._player.start()
         self._duration_thread.start()
+        self._waveform_thread.start()
         self._recorder.start()
         self._xplayer.start()
         if self._playlist_store is not None:
@@ -140,6 +154,7 @@ class ControlCenter:
     def shutdown(self) -> None:
         self._duration_cancel.set()
         self._duration_jobs.put(None)
+        self._waveform_jobs.put(None)
         self._commands.put(None)
         self._thread.join()
         self._recorder.shutdown()
@@ -326,6 +341,9 @@ class ControlCenter:
     def search_xplayer(self, text: str) -> None:
         self._xplayer.search(text)
 
+    def clear_xplayer_recording(self) -> None:
+        self._commands.put(("clear_xplayer_recording",))
+
     def _start_xplayer_recording(self) -> None:
         self._commands.put(("xplayer_record_start",))
 
@@ -349,7 +367,7 @@ class ControlCenter:
             self.scan_xplayers()
         elif action in XPLAYER_CONTROL_ACTIONS:
             if action == "xplayer_record":
-                self._xplayer.record_track()
+                self._commands.put(("xplayer_record_attempt",))
             else:
                 self._xplayer.control(action.removeprefix("xplayer_"))
         elif action not in (
@@ -441,6 +459,22 @@ class ControlCenter:
                     self._restamp_status()
             elif kind == "record_status":
                 self._record_status = command[1]
+                self._record_start_pending = False
+                if self._xplayer_record_owner_revision is not None:
+                    if self._record_status.state == "recording" and self._record_status.path:
+                        self._xplayer_record_owner_path = self._record_status.path
+                    elif self._record_status.state == "stopped":
+                        if (self._record_status.successful and self._record_status.path
+                                and self._record_status.path == self._xplayer_record_owner_path
+                                and self._xplayer_record_owner_revision == self._xplayer_record_revision):
+                            self._waveform_jobs.put((
+                                self._xplayer_record_revision,
+                                str(Path(self._record_status.path).resolve()),
+                            ))
+                        self._xplayer_record_owner_revision = None
+                        self._xplayer_record_owner_path = ""
+                if self._record_status.state == "stopped":
+                    self._xplayer_recorder_active = False
                 self._restamp_status()
             elif kind == "xplayer_status":
                 self._xplayer_status = command[1]
@@ -448,17 +482,43 @@ class ControlCenter:
             elif kind == "xplayer_action":
                 if not self._exiting:
                     self._xplayer.select(command[1])
+            elif kind in ("xplayer_record_attempt", "clear_xplayer_recording"):
+                self._xplayer_record_revision += 1
+                self._xplayer_recorded_path = ""
+                self._xplayer_waveforms = ()
+                self._xplayer_record_error = ""
+                self._restamp_status()
+                if kind == "xplayer_record_attempt" and not self._exiting:
+                    self._xplayer_record_attempt_revision = self._xplayer_record_revision
+                    self._xplayer.record_track()
             elif kind == "xplayer_record_start" and not self._exiting:
-                self._record_source = "monitor"
-                self._recorder.select_source("monitor")
-                self._recorder.record("monitor")
+                if self._record_status.state == "stopped" and not self._record_start_pending:
+                    self._xplayer_record_owner_revision = self._xplayer_record_attempt_revision
+                    self._xplayer_record_owner_path = ""
+                    self._xplayer_recorder_active = True
+                    self._record_start_pending = True
+                    self._record_source = "monitor"
+                    self._recorder.select_source("monitor")
+                    self._recorder.record("monitor")
+                else:
+                    self._xplayer_record_error = "XPlayer recording could not start: the recorder is already in use"
                 self._restamp_status()
             elif kind == "xplayer_record_stop" and not self._exiting:
-                self._recorder.stop()
+                if self._xplayer_recorder_active:
+                    self._recorder.stop()
+            elif kind == "xplayer_waveforms":
+                _, revision, path, waveforms, error = command
+                if revision == self._xplayer_record_revision:
+                    self._xplayer_recorded_path = path
+                    self._xplayer_waveforms = waveforms
+                    self._xplayer_record_error = f"Recording waveform unavailable: {error}" if error else ""
+                    self._restamp_status()
             elif kind == "record_action":
                 if not self._exiting:
                     action = command[1]
                     if action == "record":
+                        if self._record_status.state == "stopped":
+                            self._record_start_pending = True
                         self._recorder.record(self._record_source)
                     elif action == "pause_recording":
                         self._recorder.pause()
@@ -737,6 +797,21 @@ class ControlCenter:
                     duration = None
                 if not cancel.is_set():
                     self._commands.put(("duration", cancel, path, duration))
+
+    def _make_recording_waveforms(self) -> None:
+        while True:
+            job = self._waveform_jobs.get()
+            if job is None:
+                return
+            revision, path = job
+            try:
+                waveforms = recording_waveforms(Path(path))
+                error = ""
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                log.warning("Recording waveform unavailable for %s: %s", path, exc)
+                waveforms = ()
+                error = str(exc)
+            self._commands.put(("xplayer_waveforms", revision, path, waveforms, error))
 
     def _schedule_playlist_durations(self, files: tuple[str, ...]) -> None:
         if files == self._duration_files:
@@ -1472,7 +1547,7 @@ class ControlCenter:
         interfaces_text = " and ".join(parts) + " open" if parts else "no interface open"
         messages = [message for message in
                     (self._app_message, self._playlist_error_message, self._state_error_message,
-                     self._record_status.message) if message]
+                     self._record_status.message, self._xplayer_record_error) if message]
         return " \u2014 ".join([interfaces_text, *messages])
 
     def _restamp_status(self) -> None:
@@ -1515,6 +1590,8 @@ class ControlCenter:
             xplayer1_state=self._xplayer_status.xplayer1_state,
             xplayer_input_active=self._xplayer_status.input_active,
             xplayer_search_clear_revision=self._xplayer_status.search_clear_revision,
+            xplayer_recorded_path=self._xplayer_recorded_path,
+            xplayer_waveforms=self._xplayer_waveforms,
             playlist_a=self._playlist_a, playlist_b=self._playlist_b, playlists=self._playlists,
         )
         with self._lock:

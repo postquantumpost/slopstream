@@ -750,6 +750,10 @@ class WebUI:
                     web._control.scan_xplayers()
                     self._send_json(202, {"accepted": "scan_xplayers"})
                     return
+                if self.path == "/api/clear_xplayer_recording":
+                    web._control.clear_xplayer_recording()
+                    self._send_json(202, {"accepted": "clear_xplayer_recording"})
+                    return
                 if self.path == "/api/xplayer_search":
                     try:
                         value = json.loads(body)

@@ -209,6 +209,8 @@ class PlayerStatus:
     ] = "unknown"
     xplayer_input_active: bool = False
     xplayer_search_clear_revision: int = 0
+    xplayer_recorded_path: str = ""
+    xplayer_waveforms: tuple[tuple[float, ...], ...] = ()
     playlist_a: tuple[str, str] | None = None
     playlist_b: tuple[str, str] | None = None
     playlists: tuple[tuple[str, str], ...] = ()
@@ -280,6 +282,8 @@ class PlayerStatus:
             "xplayer1_state": self.xplayer1_state,
             "xplayer_input_active": self.xplayer_input_active,
             "xplayer_search_clear_revision": self.xplayer_search_clear_revision,
+            "xplayer_recorded_path": self.xplayer_recorded_path,
+            "xplayer_waveforms": self.xplayer_waveforms,
             "toggles": {action: getattr(self, action) for action in TOGGLE_ACTIONS},
             "interface_controls": list(INTERFACE_ACTIONS),
             "button_labels": dict(BUTTON_LABELS),

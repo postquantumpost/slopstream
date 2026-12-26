@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import queue
 import shutil
+import struct
 import subprocess
 import threading
 from pathlib import Path
@@ -26,6 +28,42 @@ class RecorderStatus:
 
 
 RecorderListener = Callable[[RecorderStatus], None]
+
+WAVEFORM_WIDTH = 128
+WAVEFORM_SECONDS = 3
+WAVEFORM_SAMPLE_RATE = 4096
+
+
+def recording_waveforms(path: Path) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Return peak amplitudes for the first and last three seconds of a recording."""
+    from slopstream_backend import probe_duration_seconds
+
+    duration_seconds = probe_duration_seconds(path)
+    if duration_seconds is None or not math.isfinite(duration_seconds) or duration_seconds <= 0:
+        raise ValueError(f"could not determine recording duration: {path}")
+    waveforms = []
+    for start_seconds in (0.0, max(0.0, duration_seconds - WAVEFORM_SECONDS)):
+        result = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(start_seconds),
+                "-i", str(path), "-t", str(WAVEFORM_SECONDS), "-ac", "1",
+                "-ar", str(WAVEFORM_SAMPLE_RATE), "-f", "s16le", "-",
+            ],
+            stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=30,
+            creationflags=NO_CONSOLE_WINDOW,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.decode("utf-8", errors="replace").strip()
+                               or f"could not decode recording: {path}")
+        if not result.stdout or len(result.stdout) % 2:
+            raise ValueError(f"recording produced no audio samples: {path}")
+        samples = struct.unpack(f"<{len(result.stdout) // 2}h", result.stdout)
+        samples_per_column = WAVEFORM_SAMPLE_RATE * WAVEFORM_SECONDS // WAVEFORM_WIDTH
+        waveforms.append(tuple(
+            max((abs(sample) for sample in samples[start:start + samples_per_column]), default=0) / 32768
+            for start in range(0, WAVEFORM_WIDTH * samples_per_column, samples_per_column)
+        ))
+    return waveforms[0], waveforms[1]
 
 
 class AudioRecorder:

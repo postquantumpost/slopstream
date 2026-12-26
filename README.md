@@ -425,10 +425,15 @@ to deselect it; deselecting a playlist does not change the showing playlist.
   after stop pauses the track, checks whether elapsed time is already `0:00`,
   and restarts it with Previous only when needed, then selects monitor
   recording when available, starts playback, waits for the elapsed time to
-  cycle back to `0:00`, pauses playback, and then stops recording.
+  cycle back to `0:00`, ensures playback is paused, and then stops recording.
+  Playback is also paused if the recording cycle is interrupted.
   During playback, elapsed time is OCR-read directly from the footer every
   100 ms plus the OCR execution time; zero is accepted only after a positive
   elapsed time was observed.
+  Completed xplayer recordings show their full path and waveforms of their first
+  and last three seconds. Switching away from xplayer in any interface or
+  attempting another xplayer recording clears these displays in every interface.
+  The four trim buttons are placeholders and are disabled.
   A submitted search waits for the overlay, OCRs the right-side result labels
   from top to bottom, and selects the first result labeled `Track`. If XPlayer
   1 is playing, Slopstream pauses it before typing. When the
@@ -549,6 +554,8 @@ shared colors in `COLORS` in `src/slopstream_common.py`.
   control recording
 - `POST /api/done_recording` opens a successfully completed recording in the
   player
+- `POST /api/clear_xplayer_recording` clears the shared xplayer recorded path
+  and waveforms, including any pending result
 - `POST /api/quit_all` - close every interface and exit
 - `GET /api/browse` - browse home; `?path=<absolute directory>` lists a directory
 - `GET /api/browse_search` - search browse entries with `path`, `terms`, and

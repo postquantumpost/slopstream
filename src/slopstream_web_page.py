@@ -42,6 +42,8 @@ WEB_PAGE = """<!DOCTYPE html>
   .xplayer_search { display: flex; align-items: center; gap: 6px; align-self: flex-start; margin-bottom: 6px; }
   .xplayer_search input { color: var(--text); background: var(--button_background);
     border: 1px solid var(--button_border); font: inherit; }
+  .xplayer_waveforms { display: flex; gap: 6px; margin: 6px 0; }
+  .xplayer_waveforms canvas { width: 128px; height: 64px; }
   #xplayer_preview { max-width: 256px; max-height: 256px; align-self: flex-start; }
   .xplayer_row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
   button { padding: 4px 8px; font-size: 1em; color: var(--text); background: var(--button_background);
@@ -255,6 +257,16 @@ WEB_PAGE = """<!DOCTYPE html>
 <div id="xplayer_controls"></div>
 <label class="xplayer_search" for="xplayer_search_text">search
 <input id="xplayer_search_text" type="text" disabled></label>
+<label class="xplayer_search" for="xplayer_recorded_path">recorded
+<input id="xplayer_recorded_path" type="text" readonly></label>
+<div class="player_button_row">
+<button disabled>left trim 1</button><button disabled>left trim 2</button>
+<button disabled>right trim 2</button><button disabled>right trim 1</button>
+</div>
+<div class="xplayer_waveforms">
+<canvas id="xplayer_waveform_first" width="128" height="64" aria-label="First three seconds"></canvas>
+<canvas id="xplayer_waveform_last" width="128" height="64" aria-label="Last three seconds"></canvas>
+</div>
 <img id="xplayer_preview" alt="Selected external player capture" hidden>
 <div id="xplayer_window_state" class="tab_message"></div>
 </div>
@@ -554,6 +566,9 @@ function selectTab(tab) {
     byId("record_path").textContent = "";
   }
   if (previous !== tab && playlistEdit) { finishPlaylistEdit(true); }
+  if (previous === "xplayer" && tab !== "xplayer" && !closedMessage) {
+    perform("clear_xplayer_recording");
+  }
   selectedTab = tab;
   for (const page of byId("tab_panel").children) { page.hidden = page.dataset.tab !== tab; }
   for (const button of byId("tab_bar").children) { button.classList.toggle("active", button.dataset.tab === tab); }
@@ -1322,6 +1337,17 @@ function renderXPlayers(s) {
   byId("xplayer_window_state").textContent =
     "state: " + (s.xplayer_selected === "xplayer1" ? s.xplayer1_state : "unknown");
   byId("xplayer_search_text").disabled = !s.xplayer_search_available || !!closedMessage;
+  byId("xplayer_recorded_path").value = s.xplayer_recorded_path;
+  for (const [index, id] of ["xplayer_waveform_first", "xplayer_waveform_last"].entries()) {
+    const canvas = byId(id);
+    const context = canvas.getContext("2d");
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = getComputedStyle(canvas).getPropertyValue("--timeline").trim();
+    for (const [x, amplitude] of (s.xplayer_waveforms[index] || []).entries()) {
+      const height = amplitude * 31;
+      context.fillRect(x, 32 - height, 1, Math.max(1, height * 2));
+    }
+  }
   if (s.xplayer_search_clear_revision !== xplayerSearchClearRevision) {
     xplayerSearchClearRevision = s.xplayer_search_clear_revision;
     byId("xplayer_search_text").value = "";

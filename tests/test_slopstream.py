@@ -8,11 +8,13 @@ import ipaddress
 import http.cookiejar
 import io
 import json
+import math
 import os
 import queue
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tarfile
@@ -24,6 +26,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -363,6 +366,56 @@ class StateStoreTest(TempDirTestCase):
 
 
 class AudioRecorderTest(TempDirTestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_recording_waveforms_show_first_and_last_three_seconds(self):
+        path = self.tmp_dir / "waveform.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(4096)
+            audio.writeframes(struct.pack("<h", 4096) * (4096 * 3))
+            audio.writeframes(struct.pack("<h", 24576) * (4096 * 3))
+        first, last = slopstream_recorder.recording_waveforms(path)
+        self.assertEqual((len(first), len(last)), (128, 128))
+        self.assertTrue(all(0.12 <= peak <= 0.13 for peak in first))
+        self.assertTrue(all(0.74 <= peak <= 0.76 for peak in last))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_recording_waveforms_pad_short_audio(self):
+        path = self.tmp_dir / "short.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(4096)
+            audio.writeframes(struct.pack("<h", 16384) * 4096)
+        first, last = slopstream_recorder.recording_waveforms(path)
+        self.assertEqual(first, last)
+        self.assertGreater(first[0], 0.49)
+        self.assertEqual(first[-1], 0)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_recording_waveforms_decode_mp3(self):
+        source = self.tmp_dir / "source.wav"
+        path = self.tmp_dir / "recording.mp3"
+        with wave.open(str(source), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(44100)
+            for amplitude in (4096, 24576):
+                samples = [
+                    round(amplitude * math.sin(2 * math.pi * 440 * index / 44100))
+                    for index in range(44100 * 3)
+                ]
+                audio.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(source), str(path)],
+            check=True, capture_output=True, timeout=WAIT_SECONDS,
+        )
+        first, last = slopstream_recorder.recording_waveforms(path)
+        self.assertEqual((len(first), len(last)), (128, 128))
+        self.assertTrue(all(0.08 < peak < 0.2 for peak in first[10:110]))
+        self.assertTrue(all(0.6 < peak < 0.9 for peak in last[10:110]))
+
     def make_fake_ffmpeg(self):
         path = self.tmp_dir / "fake_ffmpeg.py"
         path.write_text(
@@ -905,6 +958,118 @@ class PlaylistStoreTest(TempDirTestCase):
 
 
 class ControlChainTest(TempDirTestCase):
+    def test_xplayer_record_does_not_take_over_an_existing_recording(self):
+        class FakeRecorder:
+            def __init__(inner, listener):
+                inner.listener = listener
+                inner.operations = []
+
+            def start(inner):
+                pass
+
+            def shutdown(inner):
+                pass
+
+            def select_source(inner, source):
+                inner.operations.append(("source", source))
+
+            def record(inner, source):
+                inner.operations.append(("record", source))
+                inner.listener(slopstream_recorder.RecorderStatus(
+                    state="recording", path=str(self.media),
+                ))
+
+            def stop(inner):
+                inner.operations.append(("stop",))
+
+        control, waiter = self.start_control(recorder_factory=FakeRecorder)
+        with mock.patch.object(control._xplayer, "record_track"):
+            control.perform("record")
+            control.perform("xplayer_record")
+            control._start_xplayer_recording()
+            control._stop_xplayer_recording()
+            control.report("checked recorder ownership")
+            waiter.wait_for(lambda s: "checked recorder ownership" in s.app_status)
+        self.assertEqual(control._recorder.operations, [("record", "input")])
+        self.assertEqual(control.status().xplayer_recorded_path, "")
+
+    def test_xplayer_recorded_result_is_scoped_and_cleared(self):
+        class FakeRecorder:
+            def __init__(inner, listener):
+                inner.listener = listener
+
+            def start(inner):
+                pass
+
+            def shutdown(inner):
+                pass
+
+            def select_source(inner, source):
+                pass
+
+            def record(inner, source):
+                inner.listener(slopstream_recorder.RecorderStatus(
+                    state="recording", path=str(self.media),
+                ))
+
+            def stop(inner):
+                inner.listener(slopstream_recorder.RecorderStatus(
+                    state="stopped", path=str(self.media), successful=True,
+                ))
+
+        control, waiter = self.start_control(recorder_factory=FakeRecorder)
+        waveforms = ((0.1,) * 128, (0.8,) * 128)
+        with (
+            mock.patch.object(control._xplayer, "record_track"),
+            mock.patch.object(slopstream_control, "recording_waveforms", return_value=waveforms),
+        ):
+            control.perform("record")
+            waiter.wait_for(lambda s: s.record_state == "recording")
+            control.perform("stop_recording")
+            waiter.wait_for(lambda s: s.record_successful)
+            self.assertEqual(control.status().xplayer_recorded_path, "")
+
+            control.perform("xplayer_record")
+            control._start_xplayer_recording()
+            control._stop_xplayer_recording()
+            waiter.wait_for(lambda s: s.xplayer_recorded_path == str(self.media.resolve()))
+            self.assertEqual(control.status().xplayer_waveforms, waveforms)
+            control.perform("xplayer_record")
+            control.report("new xplayer attempt")
+            waiter.wait_for(lambda s: "new xplayer attempt" in s.app_status)
+            self.assertEqual(control.status().xplayer_recorded_path, "")
+            self.assertEqual(control.status().xplayer_waveforms, ())
+
+            control._start_xplayer_recording()
+            control._stop_xplayer_recording()
+            control.report("second xplayer recording")
+            waiter.wait_for(lambda s: (
+                "second xplayer recording" in s.app_status
+                and s.xplayer_recorded_path == str(self.media.resolve())
+            ))
+            control.clear_xplayer_recording()
+            control.report("cleared xplayer")
+            waiter.wait_for(lambda s: "cleared xplayer" in s.app_status)
+            self.assertEqual(control.status().xplayer_recorded_path, "")
+            self.assertEqual(control.status().xplayer_waveforms, ())
+
+            control.perform("xplayer_record")
+            control._start_xplayer_recording()
+            control._stop_xplayer_recording()
+            control.clear_xplayer_recording()
+            control.report("cleared during completion")
+            waiter.wait_for(lambda s: "cleared during completion" in s.app_status)
+            self.assertEqual(control.status().xplayer_recorded_path, "")
+
+            control.perform("xplayer_record")
+            control.clear_xplayer_recording()
+            control._start_xplayer_recording()
+            control._stop_xplayer_recording()
+            control.report("cleared before recording")
+            waiter.wait_for(lambda s: "cleared before recording" in s.app_status and s.record_state == "recording")
+            waiter.wait_for(lambda s: "cleared before recording" in s.app_status and s.record_successful)
+            self.assertEqual(control.status().xplayer_recorded_path, "")
+
     def test_xplayer_has_no_default_selection_and_uses_worker_thread(self):
         control, waiter = self.start_control()
         self.assertEqual(slopstream_xplayer.feedback_update_seconds, 1.0)
@@ -1653,7 +1818,7 @@ class ControlChainTest(TempDirTestCase):
             mock.patch.object(controller, "_prepare_operation", return_value=playing),
             mock.patch.object(controller, "_pause_for_search", return_value=paused),
             mock.patch.object(
-                controller, "_refresh_selected_feedback", return_value=paused,
+                controller, "_refresh_selected_feedback", side_effect=[paused, playing],
             ),
             mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
             mock.patch.object(
@@ -1687,6 +1852,10 @@ class ControlChainTest(TempDirTestCase):
         with (
             mock.patch.object(controller, "_prepare_operation", return_value=paused),
             mock.patch.object(controller, "_pause_for_search", return_value=paused),
+            mock.patch.object(
+                controller, "_refresh_selected_feedback",
+                return_value={**paused, "playback_state": "playing"},
+            ),
             mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
             mock.patch.object(
                 slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=0,
@@ -1694,6 +1863,60 @@ class ControlChainTest(TempDirTestCase):
         ):
             controller._record_track()
         self.assertEqual(clicks, [(569, 945), (569, 945)])
+
+    def test_xplayer1_record_leaves_already_paused_player_paused(self):
+        paused = {
+            "handle": 11, "width": 1140, "height": 1002,
+            "play_pause_box": (554, 930, 585, 961), "playback_state": "paused",
+        }
+        clicks = []
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None,
+            image_provider=lambda _window: object(),
+            click_provider=lambda _window, x, y: clicks.append((x, y)),
+        )
+        controller.set_record_callbacks(lambda: None, lambda: None)
+        controller._tracked_windows["xplayer1"] = paused
+        controller._status = dataclasses.replace(controller._status, selected="xplayer1")
+        with (
+            mock.patch.object(controller, "_prepare_operation", return_value=paused),
+            mock.patch.object(controller, "_pause_for_search", return_value=paused),
+            mock.patch.object(controller, "_refresh_selected_feedback", return_value=paused),
+            mock.patch.object(controller, "_wait_for_track_cycle", return_value=True),
+            mock.patch.object(slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=0),
+        ):
+            controller._record_track()
+        self.assertEqual(clicks, [(569, 945)])
+
+    def test_xplayer1_record_pauses_when_cycle_is_interrupted(self):
+        paused = {
+            "handle": 11, "width": 1140, "height": 1002,
+            "play_pause_box": (554, 930, 585, 961), "playback_state": "paused",
+        }
+        playing = {**paused, "playback_state": "playing"}
+        operations = []
+        controller = slopstream_xplayer.XPlayerController(
+            lambda _status: None,
+            image_provider=lambda _window: object(),
+            click_provider=lambda _window, x, y: operations.append(("click", x, y)),
+        )
+        controller.set_record_callbacks(
+            lambda: operations.append(("start",)),
+            lambda: operations.append(("stop",)),
+        )
+        controller._tracked_windows["xplayer1"] = paused
+        controller._status = dataclasses.replace(controller._status, selected="xplayer1")
+        with (
+            mock.patch.object(controller, "_prepare_operation", return_value=paused),
+            mock.patch.object(controller, "_pause_for_search", return_value=paused),
+            mock.patch.object(controller, "_refresh_selected_feedback", return_value=playing),
+            mock.patch.object(controller, "_wait_for_track_cycle", return_value=False),
+            mock.patch.object(slopstream_xplayer, "_xplayer1_elapsed_seconds", return_value=0),
+        ):
+            controller._record_track()
+        self.assertEqual(operations, [
+            ("start",), ("click", 569, 945), ("click", 569, 945), ("stop",),
+        ])
 
     def test_xplayer1_record_elapsed_time_requires_observed_progress(self):
         controller = slopstream_xplayer.XPlayerController(
@@ -4068,6 +4291,11 @@ class WebUITest(TempDirTestCase):
             status = json.load(response)
         self.assertIn('id="page_xplayer" data-tab="xplayer"', page)
         self.assertIn('id="xplayer_window_state"', page)
+        self.assertIn('id="xplayer_recorded_path" type="text" readonly', page)
+        self.assertIn('id="xplayer_waveform_first" width="128" height="64"', page)
+        self.assertIn('id="xplayer_waveform_last" width="128" height="64"', page)
+        for label in ("left trim 1", "left trim 2", "right trim 2", "right trim 1"):
+            self.assertIn(f"<button disabled>{label}</button>", page)
         self.assertEqual(status["tabs"][-3:], ["auth", "record", "xplayer"])
         self.assertEqual(status["record_source"], "input")
         self.assertEqual(status["record_source_controls"], ["select_record_input", "select_record_monitor"])
@@ -4086,6 +4314,8 @@ class WebUITest(TempDirTestCase):
         self.assertEqual(status["xplayer1_state"], "unknown")
         self.assertFalse(status["xplayer_input_active"])
         self.assertEqual(status["xplayer_search_clear_revision"], 0)
+        self.assertEqual(status["xplayer_recorded_path"], "")
+        self.assertEqual(status["xplayer_waveforms"], [])
         for action, source in (("select_record_monitor", "monitor"), ("select_record_input", "input")):
             with self.urlopen(urllib.request.Request(
                 self.base_url + "/api/" + action, data=b"", method="POST",
@@ -4100,6 +4330,14 @@ class WebUITest(TempDirTestCase):
         ), timeout=WAIT_SECONDS) as response:
             self.assertEqual(response.status, 202)
         self.waiter.wait_for(lambda s: s.xplayer_selected == "xplayer2")
+
+    def test_xplayer_clear_recording_api(self):
+        with mock.patch.object(self.control, "clear_xplayer_recording") as clear:
+            with self.urlopen(urllib.request.Request(
+                self.base_url + "/api/clear_xplayer_recording", data=b"", method="POST",
+            ), timeout=WAIT_SECONDS) as response:
+                self.assertEqual(response.status, 202)
+            clear.assert_called_once_with()
 
     def test_xplayer_search_api(self):
         with mock.patch.object(self.control, "search_xplayer") as search:
@@ -5012,6 +5250,36 @@ class DesktopQuitTest(TempDirTestCase):
         with mock.patch("slopstream_desktop.DesktopVolume"):
             desktop = slopstream_desktop.DesktopUI(control, 640, 480)
         return control, waiter, desktop
+
+    def test_xplayer_recorded_display_and_tab_clear(self):
+        control, _, desktop = self.make_desktop()
+        try:
+            with mock.patch.object(control, "detect_xplayers"), mock.patch.object(
+                control, "clear_xplayer_recording",
+            ) as clear:
+                desktop._select_tab("xplayer")
+                desktop._root.update()
+                waveforms = ((0.5,) * 128, (0.25,) * 128)
+                desktop._render(dataclasses.replace(
+                    control.status(), xplayer_recorded_path=str(self.media), xplayer_waveforms=waveforms,
+                ))
+                self.assertEqual(desktop._xplayer_recorded_path.get(), str(self.media))
+                for canvas in desktop._xplayer_waveform_canvases:
+                    self.assertEqual((canvas.winfo_width(), canvas.winfo_height()), (128, 64))
+                    self.assertEqual(len(canvas.find_all()), 128)
+                    self.assertLessEqual(
+                        canvas.winfo_rooty() + canvas.winfo_height(),
+                        desktop._tab_pages["xplayer"].winfo_rooty()
+                        + desktop._tab_pages["xplayer"].winfo_height(),
+                    )
+                desktop._select_tab("record")
+                clear.assert_called_once_with()
+                desktop._render(control.status())
+                self.assertEqual(desktop._xplayer_recorded_path.get(), "")
+                self.assertTrue(all(not canvas.find_all() for canvas in desktop._xplayer_waveform_canvases))
+        finally:
+            desktop._root.after_idle(desktop._root.quit)
+            desktop.run()
 
     def test_record_tab_shows_shared_exclusive_source(self):
         control, waiter, desktop = self.make_desktop()

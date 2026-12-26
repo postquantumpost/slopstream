@@ -456,6 +456,7 @@ class XPlayerController:
         self._recording_active = True
         self._set_input_active(True)
         recording_started = False
+        playback_started = False
         try:
             tracked = self._prepare_operation("xplayer1", dismiss_with_activity=False)
             if tracked is None:
@@ -485,19 +486,28 @@ class XPlayerController:
             self._click_provider(
                 tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
             )
-            if not self._wait_for_track_cycle():
-                return
-            feature = self._tracked_windows.get("xplayer1", {}).get("play_pause_box")
-            if not isinstance(feature, tuple) or len(feature) != 4:
-                return
-            left, top, right, bottom = feature
-            tracked = self._tracked_windows["xplayer1"]
-            self._click_provider(
-                tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
-            )
+            playback_started = True
+            self._wait_for_track_cycle()
         except Exception:
             log.exception("xplayer1 track recording failed")
         finally:
+            if playback_started:
+                try:
+                    tracked = self._refresh_selected_feedback("xplayer1")
+                    if tracked is None or tracked.get("playback_state") not in ("playing", "paused"):
+                        log.warning("xplayer1 recording finished but playback state could not be determined")
+                    elif tracked["playback_state"] == "playing":
+                        feature = tracked.get("play_pause_box")
+                        if not isinstance(feature, tuple) or len(feature) != 4:
+                            log.warning("xplayer1 recording finished but pause control could not be found")
+                        else:
+                            left, top, right, bottom = feature
+                            self._click_provider(
+                                tracked, (int(left) + int(right)) // 2, (int(top) + int(bottom)) // 2,
+                            )
+                            self._status = dataclasses.replace(self._status, playback_state="paused")
+                except Exception:
+                    log.exception("xplayer1 playback could not be paused after recording")
             if recording_started:
                 self._record_stop()
             self._recording_active = False

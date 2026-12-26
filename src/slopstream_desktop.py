@@ -558,7 +558,7 @@ class DesktopUI:
         xplayer_page.rowconfigure(2, weight=0)
         xplayer_page.rowconfigure(3, weight=0)
         xplayer_page.rowconfigure(4, weight=0)
-        xplayer_page.rowconfigure(5, weight=1)
+        xplayer_page.rowconfigure(8, weight=1)
         self._xplayer_scan_button = tk.Button(
             xplayer_page, text=BUTTON_LABELS[XPLAYER_SCAN_ACTION],
             command=self._control.scan_xplayers,
@@ -597,11 +597,35 @@ class DesktopUI:
         self._xplayer_search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._xplayer_search_entry.bind("<Return>", self._xplayer_search)
         self._xplayer_search_clear_revision = 0
+        xplayer_recorded_line = tk.Frame(xplayer_page)
+        xplayer_recorded_line.grid(row=5, column=0, sticky="ew", pady=(0, 6))
+        tk.Label(xplayer_recorded_line, text="recorded").pack(side=tk.LEFT, padx=(0, 6))
+        self._xplayer_recorded_path = tk.StringVar()
+        tk.Entry(
+            xplayer_recorded_line, textvariable=self._xplayer_recorded_path,
+            state="readonly", readonlybackground=COLORS["button_background"],
+            foreground=COLORS["text"],
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        xplayer_trim_line = tk.Frame(xplayer_page)
+        xplayer_trim_line.grid(row=6, column=0, sticky="nw", pady=(0, 6))
+        for label in ("left trim 1", "left trim 2", "right trim 2", "right trim 1"):
+            tk.Button(xplayer_trim_line, text=label, state=tk.DISABLED).pack(side=tk.LEFT, padx=(0, 6))
+        xplayer_waveform_line = tk.Frame(xplayer_page)
+        xplayer_waveform_line.grid(row=7, column=0, sticky="nw", pady=(0, 6))
+        self._xplayer_waveform_canvases = []
+        for _ in range(2):
+            canvas = tk.Canvas(
+                xplayer_waveform_line, width=128, height=64, background=COLORS["background"],
+                highlightthickness=0, borderwidth=0,
+            )
+            canvas.pack(side=tk.LEFT, padx=(0, 6))
+            self._xplayer_waveform_canvases.append(canvas)
+        self._xplayer_waveforms = ()
         self._xplayer_preview_photo = None
         self._xplayer_preview_label = tk.Label(xplayer_page, anchor="nw")
-        self._xplayer_preview_label.grid(row=5, column=0, sticky="nw")
+        self._xplayer_preview_label.grid(row=8, column=0, sticky="nw")
         self._xplayer_window_state_label = tk.Label(xplayer_page, anchor="w")
-        self._xplayer_window_state_label.grid(row=6, column=0, sticky="nw", pady=(6, 0))
+        self._xplayer_window_state_label.grid(row=9, column=0, sticky="nw", pady=(6, 0))
 
         # The bottom line: the version, then the application-wide status in the space to its right.
         bottom_line = tk.Frame(frame)
@@ -827,6 +851,8 @@ class DesktopUI:
         """Show one tab's page; the choice belongs to this interface alone."""
         if tab == "xplayer" and self._selected_tab != "xplayer":
             self._control.detect_xplayers()
+        if self._selected_tab == "xplayer" and tab != "xplayer":
+            self._control.clear_xplayer_recording()
         if (tab == "record" and self._selected_tab != "record"
                 and self._control.status().record_successful):
             self._dismissed_record_path = self._control.status().record_path
@@ -1707,6 +1733,15 @@ class DesktopUI:
                     "button_active_background" if active else "button_background"
                 ],
             )
+        self._xplayer_recorded_path.set(status.xplayer_recorded_path)
+        if status.xplayer_waveforms != self._xplayer_waveforms:
+            self._xplayer_waveforms = status.xplayer_waveforms
+            for index, canvas in enumerate(self._xplayer_waveform_canvases):
+                canvas.delete("all")
+                if index < len(self._xplayer_waveforms):
+                    for x, amplitude in enumerate(self._xplayer_waveforms[index]):
+                        height = amplitude * 31
+                        canvas.create_line(x, 32 - height, x, 32 + height, fill=COLORS["timeline"])
         if status.xplayer_preview_data_url != self._xplayer_preview_data:
             self._xplayer_preview_data = status.xplayer_preview_data_url
             self._xplayer_preview_photo = None
